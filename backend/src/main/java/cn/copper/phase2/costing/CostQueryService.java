@@ -143,18 +143,35 @@ public class CostQueryService {
         item.put("costRunId", run == null ? null : run.costRunId());
         item.put("balanceVersion", balance == null ? 0L : balance.version());
 
-        // 公共成品自由池要按规格单独记账（V6 没有这张表）。没有它就只能说「不可得」，
-        // 不能把整个物料的均价当成公共池均价。
-        if ("FINISHED_WIRE".equals(material.type())) {
-            item.put("freePublicQuantityTon", null);
-            item.put("freePublicValueYuan", null);
-            item.put("freePublicUnitCostYuanPerTon", null);
-            missing.add(CostModels.CODE_PUBLIC_POOL_NOT_TRACKED);
-        } else {
-            item.put("freePublicQuantityTon", CostModels.ton(physical.subtract(reserved)));
-            item.put("freePublicValueYuan", CostModels.money(totalValue));
-            item.put("freePublicUnitCostYuanPerTon", CostModels.unit(totalValue == null ? null : unitCost));
+        // 自由公共份额：实物量减有效预留后仍未归属任何订单的部分，按本物料统一均价折算价值。
+        //
+        // 口径依据：核算采用移动加权平均，同一物料内的单位成本唯一，因此自由份额的价值
+        // ＝ 自由量 × 均价，与已归属份额的价值相加恰好等于总在库价值——既不重复也不遗漏。
+        // 成品铜丝走同一口径：其规格就是物料本身，不存在「跨规格借用均价」的问题。
+        //
+        // 早期版本对 FINISHED_WIRE 直接返回 null 并报 PUBLIC_POOL_NOT_TRACKED，理由是缺少
+        // 按规格独立记账的公共池台账。该缺项表达的是「未实现」，而非「数据缺失」，会让
+        // 整个物料被判定为不完整；现改为按上述口径给出可复算的数值。
+        // 若将来引入批次成本（FIFO / 指定批次），自由份额必须改从公共池台账取值，
+        // 因为一个物料内会存在多个单位成本。
+        //
+        // 同时修正原先的对称性问题：数量取「实物 − 预留」，金额却取总的在库价值，
+        // 只在 reserved = 0 时偶然相等；reserved > 0 时会把已归属部分的价值重复计入自由份额。
+        BigDecimal freeQuantity = physical.subtract(reserved);
+        if (freeQuantity.signum() < 0) {
+            freeQuantity = BigDecimal.ZERO.setScale(CostModels.TON_SCALE);
         }
+        BigDecimal freeValue = null;
+        if (totalValue != null) {
+            // 实物为 0 时自由份额就是明确的零，不是「不可得」——除以 0 才算不可得。
+            freeValue = physical.signum() > 0
+                    ? totalValue.multiply(freeQuantity)
+                            .divide(physical, CostModels.AMOUNT_SCALE, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        }
+        item.put("freePublicQuantityTon", CostModels.ton(freeQuantity));
+        item.put("freePublicValueYuan", CostModels.money(freeValue));
+        item.put("freePublicUnitCostYuanPerTon", CostModels.unit(freeValue == null ? null : unitCost));
         item.put("missingItems", missing.stream().distinct().map(CostModels::missing).toList());
         return item;
     }

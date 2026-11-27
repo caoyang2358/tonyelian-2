@@ -13,8 +13,10 @@ import './energy.css';
  *   <li><b>数量和金额不是一回事</b>。实物量来自库存余额，金额来自成本流水；没有核算运行时
  *       数量照常显示，金额和均价留空——不能给「0 元库存」。</li>
  *   <li><b>已知不等于完整</b>。缺项时只给「已知部分」，总价值与均价留空，并把缺项摊开给人看。</li>
- *   <li><b>公共自由池没记账</b>。成品铜丝的自由公共份额至今没有按规格单独记，
- *       这栏显示「未记账」而不是拿整件物料的均价顶上。</li>
+ *   <li><b>自由公共份额按统一均价折算</b>。实物量减有效预留后仍未归属订单的部分，
+ *       按本物料统一均价折算价值；移动加权平均下单位成本唯一，所以它与已归属部分相加
+ *       恰好等于总在库价值。若后端返回 null（尚无可折算的价值），这栏显示「未记账」，
+ *       而不是拿别的口径顶上。</li>
  * </ul>
  */
 
@@ -162,7 +164,7 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
       <td className="en-mono">
         {publicPoolTracked
           ? <>{ton(item.freePublicQuantityTon)}<span className="en-unit">吨</span></>
-          : <span className="en-muted" title="成品铜丝的公共自由份额尚未按规格单独记账">未记账</span>}
+          : <span className="en-muted" title="该物料的自由公共份额当前不可折算">未记账</span>}
       </td>
       <td className="en-mono">
         {item.costRunId == null
