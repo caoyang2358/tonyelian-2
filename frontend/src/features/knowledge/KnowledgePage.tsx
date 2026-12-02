@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../components/Icon";
-import type { IconName } from "../../components/Icon";
+import { CategoryCovers, KnowledgeShelf, categoryIcons } from "./KnowledgeShelf";
 import type { PendingPageProps } from "../../components/PendingPage";
 import { api } from "../../lib/api";
 import type { Equipment, ReferenceOption } from "../../lib/api";
@@ -34,14 +34,6 @@ const categoryFields: Record<string, {
 
 const actionLabels: Record<string, string> = {
   CREATE: "发起报修", REVIEW: "审核意见", REPAIR_RESULT: "维修结果", ACCEPTANCE: "验收结论", SUBMIT: "提交处理",
-};
-
-const categoryIcons: Record<string, IconName> = {
-  INTRODUCTION: "equipment",
-  OPERATION_MAINTENANCE: "check",
-  COMMON_FAULT: "alert",
-  TROUBLESHOOTING: "search",
-  REPAIR_CASE: "operations",
 };
 
 function Attachment({ id }: { id: string }) {
@@ -192,6 +184,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
     knowledgeApi
       .list(filter, page, c.signal)
       .then((r) => {
+        if (c.signal.aborted) return;
         setItems(r.items);
         setTotal(r.total);
       })
@@ -435,6 +428,10 @@ export function KnowledgePage({ back }: PendingPageProps) {
         <>
           <div className="knowledge-filters">
             <label>
+              <span className="knowledge-filter-label"><Icon name="search" size={15} />关键词 / 故障现象</span>
+              <span className="knowledge-search-field"><Icon name="search" size={16} /><input placeholder="搜索标题、故障现象或正文" value={filter.keyword} onChange={(e) => change("keyword", e.target.value)} /></span>
+            </label>
+            <label>
               <span className="knowledge-filter-label"><Icon name="equipment" size={15} />设备</span>
               <select
                 value={filter.equipmentId}
@@ -462,25 +459,8 @@ export function KnowledgePage({ back }: PendingPageProps) {
                 ))}
               </select>
             </label>
-            <label>
-              <span className="knowledge-filter-label"><Icon name="knowledge" size={15} />分类</span>
-              <select
-                value={filter.category}
-                onChange={(e) => change("category", e.target.value)}
-              >
-                <option value="">全部分类</option>
-                {Object.entries(categories).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="knowledge-filter-label"><Icon name="search" size={15} />关键词 / 故障现象</span>
-              <span className="knowledge-search-field"><Icon name="search" size={16} /><input value={filter.keyword} onChange={(e) => change("keyword", e.target.value)} /></span>
-            </label>
           </div>
+          <CategoryCovers value={filter.category} onChange={value => change("category", value)} />
           {loading ? (
             <p role="status">正在读取知识…</p>
           ) : error ? (
@@ -504,62 +484,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
                   </p>
                 </div>
               ) : (
-                <div
-                  className="table-region"
-                  role="region"
-                  aria-label="知识条目表，可横向滚动"
-                  tabIndex={0}
-                >
-                  <table className="knowledge-list">
-                    <thead>
-                      <tr>
-                        <th>知识标题 / 内容摘要</th>
-                        <th>分类</th>
-                        <th>适用范围</th>
-                        <th>更新时间</th>
-                        <th>操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {items.map((a) => (
-                        <tr key={a.articleId}>
-                          <td>
-                            <button
-                              className="knowledge-title-link"
-                              data-article-id={a.articleId}
-                              onClick={() => void read(a.articleId)}
-                            >
-                              {a.title}
-                            </button>
-                            <p className="knowledge-fault">
-                              {a.faultPhenomenon || (a.category === "INTRODUCTION" ? "设备用途、结构组成与运行要点" : "查看正文与执行要点")}
-                            </p>
-                          </td>
-                          <td>
-                            <span className={`knowledge-badge knowledge-badge-${a.category.toLowerCase()}`}>
-                              <Icon name={categoryIcons[a.category] ?? "knowledge"} size={13} />
-                              {categories[a.category]}
-                            </span>
-                          </td>
-                          <td><span className="knowledge-scope"><Icon name="equipment" size={14} />{eqLabel(a.equipmentId, a.equipmentType)}</span></td>
-                          <td>
-                            <span className="knowledge-time"><Icon name="clock" size={13} />{new Date(a.updatedAt).toLocaleString("zh-CN", {
-                              hour12: false,
-                            })}</span>
-                          </td>
-                          <td>
-                            <button
-                              className="knowledge-text-button"
-                              onClick={() => void read(a.articleId)}
-                            >
-                              <span>查看详情</span><Icon name="arrow" size={13} />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <KnowledgeShelf items={items} scope={eqLabel} onRead={read} />
               )}
               <div className="table-footer knowledge-pagination">
                 <button

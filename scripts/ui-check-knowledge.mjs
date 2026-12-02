@@ -113,18 +113,22 @@ await send("Page.captureScreenshot", { format: "png" }).then((r) =>
     Buffer.from(r.result.data, "base64"),
   ),
 );
+assert.equal(await run("document.querySelectorAll('.kb-cover').length"), 5);
+await run("document.querySelector('[data-category=INTRODUCTION].kb-cover').click()");
+await wait();
+assert.ok(await run("document.querySelector('[data-category=INTRODUCTION].kb-cover').getAttribute('aria-pressed') === 'true'"));
+assert.ok(await run("[...document.querySelectorAll('.kb-card')].every(card => card.dataset.category === 'INTRODUCTION')"));
+await click("全部知识");
 const firstTitle = await run(
-  "document.querySelector('.knowledge-list .knowledge-title-link')?.textContent",
+  "document.querySelector('.kb-card-select strong')?.textContent",
 );
 assert.ok(firstTitle);
-await click(firstTitle);
+assert.equal(await run("document.querySelector('.kb-preview h4')?.textContent"), firstTitle);
+await run("document.querySelector('.kb-card [data-article-id]').click()");
+await wait();
 assert.equal(
   await run('document.querySelectorAll(".knowledge-page article").length'),
   1,
-);
-assert.equal(
-  await run('document.querySelectorAll(".knowledge-page article img").length'),
-  0,
 );
 // Rich text is sanitized before rendering; unsafe event attributes must never survive.
 assert.equal(
@@ -159,17 +163,21 @@ assert.ok(
 );
 await run("window.fetch=window.__originalFetch");
 await click("重试");
-const articles = await (
-  await fetch("http://127.0.0.1:18280/api/v1/knowledge-articles?pageSize=100")
-).json();
-const withAttachment = articles.data.items.find((a) => a.attachmentIds.length);
-assert.ok(withAttachment);
-await run(
-  `window.fetch=(input,init)=>String(input).includes('/attachments/')?Promise.reject(new TypeError('unavailable')):window.__originalFetch(input,init)`,
-);
-await run(
-  `document.querySelectorAll('.knowledge-list .knowledge-title-link')[${articles.data.items.indexOf(withAttachment)}].click()`,
-);
+// A temporary response in this tab exercises a missing attachment without writing a test article.
+await run(`(()=>{const input=document.querySelector('.knowledge-search-field input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+await wait();
+await run(`
+  window.fetch=async (input,init)=>{
+    const url=new URL(String(input), location.href);
+    if(url.pathname.includes('/attachments/')) throw new TypeError('unavailable');
+    const response=await window.__originalFetch(input,init);
+    if(!/^\\/api\\/v1\\/knowledge-articles\\/[^/]+$/.test(url.pathname)) return response;
+    const body=await response.json();
+    body.data.attachmentIds=['10000001'];
+    body.data.content='<p>安全文本</p><img src="invalid" onerror="alert(1)">';
+    return Response.json(body);
+  }`);
+await run("document.querySelector('.kb-card [data-article-id]').click()");
 await wait();
 assert.ok(
   await run(
@@ -181,6 +189,7 @@ assert.ok(
     "document.querySelector('.knowledge-page article').innerText.includes('安全文本')",
   ),
 );
+assert.equal(await run("document.querySelectorAll('.knowledge-page article img,.knowledge-page article [onerror]').length"), 0);
 await run("window.fetch=window.__originalFetch");
 await send("Emulation.setDeviceMetricsOverride", {
   width: 1440,

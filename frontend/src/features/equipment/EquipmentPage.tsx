@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 import { Icon } from '../../components/Icon';
 import type { IconName } from '../../components/Icon';
 import { api } from '../../lib/api';
@@ -220,7 +221,7 @@ export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
                     <td className="row-number">{String((currentPage - 1) * pageSize + index + 1).padStart(2, '0')}</td>
                     <td>
                       <button type="button" className="eq-row-link" onClick={() => setOpenId(row.id)}>
-                        <span className="device-symbol"><Icon name="equipment" size={20} /></span>
+                        <span className="device-symbol"><EquipmentGlyph typeCode={row.typeCode} size={28} /></span>
                         <span>
                           <strong>{row.name}</strong>
                           <span className="device-code"><span className="eq-id-tag">设备编码</span>{row.code}</span>
