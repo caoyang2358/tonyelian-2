@@ -64,6 +64,22 @@ export function CostingOrdersPanel() {
 
   const items = data?.items ?? [];
   const totalPages = data ? Math.max(1, Math.ceil(Number(data.total ?? 0) / PAGE_SIZE)) : 1;
+
+  // 本页合计：只加「能出数」的行。算不出毛利的单子不进合计，也不拿 0 顶替——
+  // 三张单里有一张缺依据，把另外两张相加说成「合计」就是在报一个不存在的数。
+  const pageTotals = (() => {
+    let settlement = 0; let cost = 0; let profit = 0;
+    let settlementN = 0; let costN = 0; let profitN = 0;
+    items.forEach(item => {
+      if (item.applicableAmountYuan != null) { settlement += Number(item.applicableAmountYuan); settlementN += 1; }
+      if (item.totalCostAmountYuan != null) { cost += Number(item.totalCostAmountYuan); costN += 1; }
+      if (item.profitDisplayable && item.estimatedProfitYuan != null) {
+        profit += Number(item.estimatedProfitYuan); profitN += 1;
+      }
+    });
+    return {settlement, settlementN, cost, costN, profit, profitN};
+  })();
+  const fmtSum = (value: number) => `¥${value.toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
   const run = data?.costRun;
   const noRun = !run || run.costRunId == null;
 
@@ -129,6 +145,38 @@ export function CostingOrdersPanel() {
               <OrderRow key={item.orderId} item={item} onDetail={() => setDetailOrderId(item.orderId)} />
             ))}
           </tbody>
+          {/* 合计行只在有多于一单时出现：只有一张单时，它和上面那行是同一组数，再看一遍没意义。 */}
+          {items.length > 1 && (
+            <tfoot>
+              <tr className="en-sum-row">
+                <td>本页合计（{items.length} 单）</td>
+                <td />
+                <td />
+                <td />
+                <td />
+                <td className="en-mono">
+                  {pageTotals.settlementN === items.length
+                    ? fmtSum(pageTotals.settlement)
+                    : <span className="en-muted">{pageTotals.settlementN}/{items.length} 单可算</span>}
+                </td>
+                <td className="en-mono">
+                  {pageTotals.costN === items.length
+                    ? fmtSum(pageTotals.cost)
+                    : <span className="en-muted">{pageTotals.costN}/{items.length} 单可算</span>}
+                </td>
+                <td className="en-mono">
+                  {pageTotals.profitN === items.length
+                    ? <span className={pageTotals.profit >= 0 ? 'en-pnl en-pnl-profit' : 'en-pnl en-pnl-loss'}>
+                        {/* 箭头与行内一致：单行用 ↑ 结余 / ↓ 缺口，合计若只给颜色，
+                            色弱用户和黑白打印就看不出方向。 */}
+                        {pageTotals.profit > 0 ? '↑ ' : pageTotals.profit < 0 ? '↓ ' : ''}{fmtSum(pageTotals.profit)}
+                      </span>
+                    : <span className="en-muted">{pageTotals.profitN}/{items.length} 单可算</span>}
+                </td>
+                <td />
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 

@@ -69,6 +69,18 @@ export function CostingStocksPanel() {
 
   // 按铜价估值那一列乘的是全库同一个铜原材料价，与行数据分开发，这里取一份传给行。
   const rawPrice = data?.copperPrices?.find(price => price.materialType === 'COPPER_RAW')?.unitPriceYuanPerTon ?? null;
+
+  // 本页合计：这一页最常被问的就是「仓库总共值多少」，原来得自己拿计算器加三行。
+  // 与订单页同一规矩：有一行算不出来就退成「2/3 项可算」，不拿 0 顶。
+  const pageTotal = (() => {
+    let value = 0; let n = 0; let qty = 0;
+    items.forEach(item => {
+      qty += Number(item.physicalQuantityTon);
+      if (item.estimatedTotalValueYuan != null) { value += Number(item.estimatedTotalValueYuan); n += 1; }
+    });
+    return {value, n, qty};
+  })();
+  const fmtSum = (v: number) => `¥${v.toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
   return (
     <div className="en-cost">
       <div className="en-toolbar">
@@ -133,6 +145,23 @@ export function CostingStocksPanel() {
                         onLedger={() => setLedger(item)} />
             ))}
           </tbody>
+          {items.length > 1 && (
+            <tfoot>
+              <tr className="en-sum-row">
+                <td>合计（{items.length} 项）</td>
+                <td className="en-mono">{pageTotal.qty.toFixed(3)}<span className="en-unit">吨</span></td>
+                <td />
+                <td />
+                <td className="en-mono">
+                  {pageTotal.n === items.length
+                    ? fmtSum(pageTotal.value)
+                    : <span className="en-muted">{pageTotal.n}/{items.length} 项可算</span>}
+                </td>
+                <td />
+                <td />
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 

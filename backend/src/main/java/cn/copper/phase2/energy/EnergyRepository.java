@@ -50,8 +50,17 @@ public class EnergyRepository {
               LEFT JOIN dim_workshop w ON w.workshop_id = p.workshop_id
             """;
 
-    /** 生效日新的在前；同一天按录入先后倒序，让"最近更正的那条"排在前面。 */
-    private static final String ORDER_PRICE = " ORDER BY p.effective_date DESC, p.energy_price_id DESC ";
+    /**
+     * 先按能源分组、再按范围、最后按生效日倒序。
+     *
+     * <p>原来只按生效日排，三种能源、两种范围的价在同一张表里交错，读的人要来回找
+     * 「这个价是电还是水」。分组之后每类能源的价从上到下就是它的价格沿革。</p>
+     *
+     * <p>{@code workshop_id IS NULL} 的通用价排在同一能源组的最前：它影响全部车间，
+     * 是这一组里的基线，专用价是它的例外。MySQL 升序时 NULL 排最前，直接用即可。</p>
+     */
+    private static final String ORDER_PRICE =
+            " ORDER BY p.energy_type, p.workshop_id, p.effective_date DESC, p.energy_price_id DESC ";
 
     private static final String SELECT_ROW = """
             SELECT energy_price_id, energy_type, workshop_id, effective_date, unit_code,

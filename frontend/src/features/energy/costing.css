@@ -75,6 +75,19 @@
    收到 26px 并把字距放开一点，让它读成一个时刻而不是一个数。 */
 .en-summary-date { font-size: 26px; letter-spacing: 0; }
 
+/* 表尾合计行：与数据行用同一条线隔开，底色压一档，字号不小——它是这张表最常被引用的一个数，
+   不该长得像脚注。 */
+.en-table tfoot .en-sum-row td,
+.en-sum-row td {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-top: 1px solid #d9e2d6;
+  background: #f7f9f6;
+  color: #1d332c;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
 .en-summary-head {
   display: flex;
   gap: 10px;

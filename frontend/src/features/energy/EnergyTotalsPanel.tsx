@@ -373,7 +373,14 @@ export function EnergyTotalsPanel({onOpenRecords}: {
                 <tr><td className="en-empty" colSpan={DAILY_COLUMN_COUNT}>读取中…</td></tr>
               )}
               {daily && daily.items.length === 0 && (
-                <tr><td className="en-empty" colSpan={DAILY_COLUMN_COUNT}>该时段无用量记录。</td></tr>
+                <tr>
+                  <td className="en-empty" colSpan={DAILY_COLUMN_COUNT}>
+                    {/* 空表最常见的原因不是「真没用量」，而是默认区间落在没有数据的日子上。
+                        只说「无记录」，用户不知道是没采、没产，还是查错了日期。 */}
+                    该时段无用量记录。若这里本该有用量，请检查上方的起止时间；
+                    最近一次有数据的日期可在「生产记录」页查看。
+                  </td>
+                </tr>
               )}
               {daily?.items.map(item => {
                 const key = `${item.actualDate}-${item.workshopId}-${item.energyType}`;
