@@ -109,7 +109,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
   );
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
-    panel.current?.scrollIntoView({ block: "start" });
+    if (view !== "list") panel.current?.scrollIntoView({ block: "start" });
     document
       .getElementById("knowledge-view-title")
       ?.focus({ preventScroll: true });
@@ -357,14 +357,14 @@ export function KnowledgePage({ back }: PendingPageProps) {
   return (
     <section
       ref={panel}
-      className={`panel knowledge-page knowledge-view-${view}`}
+      className={`knowledge-page knowledge-view-${view}`}
     >
       <header className="knowledge-header">
         <div>
-          <h2 id="knowledge-view-title" tabIndex={-1}>
-            <span className="knowledge-heading-icon"><Icon name={view === "editor" ? "edit" : view === "source" ? "operations" : view === "detail" ? "document" : "knowledge"} size={18} /></span>
+          <div className="eyebrow">设备知识与运维经验</div>
+          <h1 id="knowledge-view-title" tabIndex={-1}>
             {view === "list"
-              ? "知识条目"
+              ? "运维知识库"
               : view === "editor"
                 ? editingId
                   ? "编辑知识"
@@ -372,10 +372,10 @@ export function KnowledgePage({ back }: PendingPageProps) {
                 : view === "source"
                   ? "整理维修案例"
                   : "知识详情"}
-          </h2>
+          </h1>
           <p>
             {view === "list"
-              ? "选择设备和故障，查阅人工维护的知识与排查步骤。"
+              ? "选择设备和故障，查阅知识、人工排查步骤及已验收维修经验。"
               : view === "editor"
                 ? "完善适用范围、正文与排查步骤，核对后保存。"
                 : view === "source"
@@ -426,13 +426,17 @@ export function KnowledgePage({ back }: PendingPageProps) {
       )}
       {view === "list" && (
         <>
+          <section className="knowledge-filter-panel" aria-label="知识检索">
           <div className="knowledge-filters">
-            <label>
-              <span className="knowledge-filter-label"><Icon name="search" size={15} />关键词 / 故障现象</span>
-              <span className="knowledge-search-field"><Icon name="search" size={16} /><input placeholder="搜索标题、故障现象或正文" value={filter.keyword} onChange={(e) => change("keyword", e.target.value)} /></span>
-            </label>
-            <label>
-              <span className="knowledge-filter-label"><Icon name="equipment" size={15} />设备</span>
+            <form className="knowledge-search-field" onSubmit={event => {
+              event.preventDefault();
+              change("keyword", filter.keyword);
+            }}>
+              <Icon name="search" size={18}/>
+              <input type="search" aria-label="搜索知识" placeholder="输入知识标题、故障现象或关键词" value={filter.keyword} onChange={e => change("keyword", e.target.value)}/>
+              <button className="button button-primary" type="submit">检索</button>
+            </form>
+            <label><span>适用设备</span>
               <select
                 value={filter.equipmentId}
                 onChange={(e) => change("equipmentId", e.target.value)}
@@ -445,22 +449,14 @@ export function KnowledgePage({ back }: PendingPageProps) {
                 ))}
               </select>
             </label>
-            <label>
-              <span className="knowledge-filter-label"><Icon name="production" size={15} />设备类型</span>
-              <select
-                value={filter.equipmentType}
-                onChange={(e) => change("equipmentType", e.target.value)}
-              >
-                <option value="">全部类型</option>
-                {types.map((t) => (
-                  <option key={t.code} value={t.code}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
-          <CategoryCovers value={filter.category} onChange={value => change("category", value)} />
+          <div className="knowledge-type-chips" role="group" aria-label="设备类型">
+            <span>设备类型</span>
+            {[{code: '', name: '全部'}, ...types].map(type => <button className="button" key={type.code}
+              type="button" aria-pressed={filter.equipmentType === type.code} onClick={() => change('equipmentType', type.code)}>{type.name}</button>)}
+          </div>
+          <CategoryCovers value={filter.category} onChange={value => change("category", value)}/>
+          </section>
           {loading ? (
             <p role="status">正在读取知识…</p>
           ) : error ? (
@@ -470,9 +466,6 @@ export function KnowledgePage({ back }: PendingPageProps) {
             </p>
           ) : (
             <>
-              <div className="knowledge-count">
-                <Icon name="document" size={15} />共 <strong>{total}</strong> 篇知识
-              </div>
               {items.length === 0 ? (
                 <div className="knowledge-empty-state" role="status">
                   <span className="knowledge-empty-icon"><Icon name={Object.values(filter).some(Boolean) ? "search" : "knowledge"} size={28} /></span>
@@ -484,7 +477,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
                   </p>
                 </div>
               ) : (
-                <KnowledgeShelf items={items} scope={eqLabel} onRead={read} />
+                <KnowledgeShelf total={total} items={items} scope={eqLabel} onRead={read} />
               )}
               <div className="table-footer knowledge-pagination">
                 <button

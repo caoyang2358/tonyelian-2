@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 import { Icon } from '../../components/Icon';
-import type { IconName } from '../../components/Icon';
+import { PageHeading } from '../../components/PageHeading';
 import { api } from '../../lib/api';
 import type { Equipment, EquipmentDetail, EquipmentPageResult, EquipmentQuery, Overview, ReferenceData } from '../../lib/api';
 import { DeadlinePanel } from './DeadlinePanel';
@@ -42,16 +42,14 @@ function dueHint(row: Equipment): string {
   return days < 0 ? `已超期 ${Math.abs(days)} 天` : `剩 ${days} 天`;
 }
 
-function Metric({label, value, icon, detail}: {label: string; value: number | null; icon: IconName; detail: string}) {
-  return <section className="metric"><div className="metric-label"><span>{label}</span><Icon name={icon} size={19} /></div><div className="metric-value">{value === null ? <span className="unknown">—</span> : value.toLocaleString('zh-CN')}<span className="metric-unit">{label === '生产设备' ? '台' : '个'}</span></div><p>{detail}</p></section>;
-}
-
 export interface EquipmentPageProps {
+  initialEquipmentId?: string | null;
   overview: Overview | null;
   refreshToken: number;
+  onRefresh: () => void;
 }
 
-export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
+export function EquipmentPage({initialEquipmentId = null, overview, refreshToken, onRefresh}: EquipmentPageProps) {
   const [options, setOptions] = useState<ReferenceData | null>(null);
   const [query, setQuery] = useState<EquipmentQuery>({page: 1, pageSize: PAGE_SIZE});
   const [keyword, setKeyword] = useState('');
@@ -60,7 +58,9 @@ export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [timestamp, setTimestamp] = useState<string | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState(initialEquipmentId === null);
+  const [selectedId, setSelectedId] = useState('');
+  const [openId, setOpenId] = useState<string | null>(initialEquipmentId);
   const [formOpen, setFormOpen] = useState(false);
   const [formTarget, setFormTarget] = useState<EquipmentDetail | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -105,6 +105,8 @@ export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
     setLocalVersion(value => value + 1);
   }, []);
   const rows: Equipment[] = result?.items ?? [];
+  const selected = rows.find(row => row.id === selectedId) ?? rows[0];
+  const groups = new Set(rows.map(row => row.workshopId));
   const total = result?.total ?? rows.length;
   const pageSize = result?.pageSize ?? PAGE_SIZE;
   const currentPage = result?.page ?? 1;
@@ -120,7 +122,8 @@ export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
 
   const handleSaved = (detail: EquipmentDetail, mode: 'create' | 'edit') => {
     closeForm();
-    setOpenId(detail.id);
+    setSelectedId(detail.id);
+    if (!catalog || mode === 'create') setOpenId(detail.id);
     setNotice(mode === 'create'
       ? `已新增 ${detail.name}，当前版本 v${detail.version}。`
       : `${detail.name} 已更正，当前版本 v${detail.version}。`);
@@ -128,27 +131,17 @@ export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
   };
 
   return <>
-    <div className="metrics">
-      <Metric label="生产设备" value={overview?.counts.productionEquipment ?? (result ? total : null)} icon="equipment" detail="设备基础信息" />
-      <Metric label="生产车间" value={overview?.counts.workshops ?? null} icon="production" detail="按现有车间组织" />
-      <Metric label="关联测点" value={overview?.counts.sensors ?? null} icon="network" detail="已有采集测点" />
+    <PageHeading title="设备管理" context="系统一 · 设备资产" description="从设备档案到测点与资料，查阅车间资产底账。" actions={<>
+      <button type="button" className="button" onClick={() => setDeadlineOpen(true)}><Icon name="clock" size={15}/>期限提醒</button>
+      <button type="button" className="button button-primary" onClick={openCreate}><Icon name="plus" size={15}/>新增设备</button>
+    </>}/>
+    <div className="asset-summary">
+      <span><Icon name="equipment"/>设备档案 <b>{overview?.counts.productionEquipment ?? '—'}</b> 台</span>
+      <span><Icon name="network"/>关联测点 <b>{overview?.counts.sensors ?? '—'}</b> 个</span>
+      <span><Icon name="production"/>生产车间 <b>{overview?.counts.workshops ?? '—'}</b> 个</span>
+      <button type="button" className="button" onClick={onRefresh}><Icon name="refresh" size={14}/>刷新数据</button>
     </div>
-
-    <section className="panel equipment-panel" aria-labelledby="equipment-list-title" aria-busy={loading}>
-      <div className="panel-heading">
-        <div>
-          <h2 id="equipment-list-title">生产设备档案<span className="panel-count">{result ? `${total} 台` : '等待读取'}</span></h2>
-        </div>
-        <div className="eq-head-actions">
-          <button type="button" className="button" onClick={() => setDeadlineOpen(true)}>
-            期限提醒
-          </button>
-          <button type="button" className="eq-primary-button" onClick={openCreate}>
-            <span aria-hidden="true">＋</span> 新增设备
-          </button>
-        </div>
-      </div>
-
+    <section className="equipment-panel" aria-label="生产设备档案" aria-busy={loading}>
       {notice && <div className="eq-alert is-warn" role="status" style={{margin: '0 0 12px'}}>
         {notice}
         <button type="button" className="eq-add-param" style={{marginLeft: 10}} onClick={() => setNotice(null)}>知道了</button>
@@ -205,6 +198,28 @@ export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
           : result && rows.length === 0
             ? <div className="empty-state" role="status"><div className="empty-icon"><Icon name="search" size={28} /></div><h3>没有匹配的设备</h3><p>试试其他名称、编码或筛选条件。</p><button type="button" className="button" onClick={clearFilters}>清除筛选</button></div>
             : result && <>
+              <div className="asset-view-controls" aria-label="设备展示方式">
+                <button type="button" aria-pressed={catalog} onClick={() => setCatalog(true)}>设备目录</button>
+                <button type="button" aria-pressed={!catalog} onClick={() => setCatalog(false)}>台账表格</button>
+              </div>
+              {catalog && selected ? <div className="asset-workbench">
+                <section className="asset-directory" aria-label="设备目录">
+                  <h2><Icon name="equipment" size={16}/>设备资产 <small>本页 {rows.length} 台</small></h2>
+                  {Array.from(groups).map(id => {
+                    const devices = rows.filter(row => row.workshopId === id);
+                    return <section key={id}><h3>{devices[0].workshopName}<small>{devices.length} 台</small></h3>
+                      {devices.map(row => <button type="button" key={row.id} aria-pressed={row.id === selected.id}
+                        className="asset-entry" onClick={() => setSelectedId(row.id)}>
+                        <span className="asset-symbol"><EquipmentGlyph typeCode={row.typeCode}/></span>
+                        <span><strong>{row.name}</strong><small>{row.code} · {row.typeName ?? '类型待补'}</small></span>
+                        <Icon name="arrow" size={12}/>
+                      </button>)}
+                    </section>;
+                  })}
+                </section>
+                <EquipmentDetailDrawer key={selected.id} inline equipmentId={selected.id} options={options}
+                  refreshToken={refreshToken + localVersion} onEdit={openEdit} onDeleted={handleDeleted} onClose={() => setOpenId(null)}/>
+              </div> :
               <div className="table-region" role="region" aria-label="生产设备表，可横向滚动" tabIndex={0}>
                 <table>
                   <caption className="visually-hidden">设备档案列表，点击设备名称查看详情</caption>
@@ -257,6 +272,7 @@ export function EquipmentPage({overview, refreshToken}: EquipmentPageProps) {
                   </tr>)}</tbody>
                 </table>
               </div>
+              }
               <div className="table-footer">
                 <span role="status">共 {total} 台，第 {currentPage} / {pageCount} 页</span>
                 <span className="eq-pager">

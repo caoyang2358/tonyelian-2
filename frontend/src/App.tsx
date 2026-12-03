@@ -4,6 +4,7 @@ import type { Health, Overview } from './lib/api';
 import { useResource } from './lib/useResource';
 import type { Resource } from './lib/useResource';
 
+import { PageHeading } from './components/PageHeading';
 import { Icon } from './components/Icon';
 import type { Page } from './components/Icon';
 import { EquipmentPage } from './features/equipment/EquipmentPage';
@@ -25,9 +26,7 @@ const navigation: {id: Page; label: string; system: 1 | 2; description: string; 
 ];
 
 const pageComponents = {
-  operations: MaintenancePage,
   knowledge: KnowledgePage,
-  network: NetworkPage,
   planning: PlanningPage,
   production: ProductionPage,
   statistics: EnergyStatisticsPage,
@@ -42,18 +41,58 @@ export default function App() {
   const [page, setPage] = useState<Page>('equipment');
   const [refreshToken, setRefreshToken] = useState(0);
   const overview = useResource(api.overview), live = useResource(api.live), ready = useResource(api.ready);
-  const backToEquipment = () => setPage('equipment');
+  const [equipmentTarget, setEquipmentTarget] = useState<string | null>(null);
+  const navigate = (destination: Page) => {
+    setEquipmentTarget(null);
+    setPage(destination);
+  };
+  const backToEquipment = () => navigate('equipment');
+  const openEquipment = (equipmentId: string) => {
+    setEquipmentTarget(equipmentId);
+    setPage('equipment');
+  };
   const active = navigation.find(item => item.id === page)!;
-  const PageComponent = page === 'equipment' ? null : pageComponents[page];
+  const PageComponent = page === 'equipment' || page === 'network' || page === 'operations' ? null : pageComponents[page];
   useEffect(() => { document.title = `${active.label} · 铜冶炼二期`; }, [active.label]);
   const retry = () => { live.reload(); ready.reload(); overview.reload(); setRefreshToken(value => value + 1); };
   // 调试信息（数据库连接状态等）默认隐藏，加 ?debug=1 才显示——功能保留，不向普通用户展示。
   const debugMode = new URLSearchParams(window.location.search).has('debug');
-  return <><a className="skip-link" href="#main-content">跳到主要内容</a><div className="app-shell"><aside className="sidebar"><a className="brand" href="#main-content" onClick={() => setPage('equipment')} aria-label="铜冶炼二期，返回设备管理"><span className="brand-mark"><span /><span /><span /></span><span className="brand-copy">铜冶炼二期<small>COPPER OPERATIONS</small></span></a><div className="workspace-caption">管理工作台<span>PHASE 02</span></div><nav aria-label="主导航">{([1, 2] as const).map(system => <div className="navigation-group" key={system}><p className="navigation-label">系统{system === 1 ? '一' : '二'}<span>{system === 1 ? '区域能源管理' : '全生命周期管控'}</span></p><div className="navigation-items">{navigation.filter(item => item.system === system).map(item => <button type="button" className={`navigation-item ${page === item.id ? 'active' : ''}`} key={item.id} aria-current={page === item.id ? 'page' : undefined} onClick={() => setPage(item.id)}><Icon name={item.id} size={19} /><span>{item.label}</span>{item.id !== 'equipment' && item.id !== 'operations' && item.id !== 'network' && item.id !== 'knowledge' && item.id !== 'statistics' && item.id !== 'production' && item.id !== 'planning' && <span className="nav-pending">待开发</span>}{page === item.id && <span className="nav-active-dot" />}</button>)}</div></div>)}</nav><div className="sidebar-bottom"><div className="sidebar-lines" aria-hidden="true"><i /><i /><i /><i /></div><span>设备 · 生产 · 能源</span><p>信息连接，协同生产</p></div></aside>
-    <div className="workspace"><header className="topbar"><div className="breadcrumb"><span>管理平台</span><Icon name="arrow" size={14} /><strong>{active.label}</strong></div><div className="topbar-right"><span className="initialization-tag">欧亚铜业生产管理</span><span className="header-divider" />{debugMode && <span className={`status-pill ${ready.data?.database?.status === 'UP' && !ready.error ? 'up' : 'down'}`}><span className="status-dot" />{ready.data?.database?.status === 'UP' && !ready.error ? '业务数据正常' : '等待业务数据'}</span>}</div></header>
-      <main data-system={active.system} id="main-content" tabIndex={-1}><div className="page-heading"><div><div className="eyebrow"><span />{active.system === 1 ? '铜冶炼区域能源管理系统' : '全生命周期管控与决策支持系统'}</div><h1>{active.label}</h1><p>{page === 'equipment' ? '统一查看生产设备，建立清晰的设备信息底账。' : active.description}</p></div>{page === 'equipment' && <button className="button refresh-button" type="button" onClick={retry}><Icon name="refresh" size={17} /><span>{overview.loading ? '刷新中…' : '刷新数据'}</span></button>}</div>
-      {page === 'equipment' ? <EquipmentPage overview={overview.data} refreshToken={refreshToken} /> :
-        page === 'operations' ? <MaintenancePage /> :
-        PageComponent && <PageComponent item={{...active, id: page}} back={backToEquipment} />}
-      {debugMode && <ConnectionDetails live={live} ready={ready} overview={overview} retry={retry} />}</main></div></div></>;
+  return <>
+    <a className="skip-link" href="#main-content">跳到主要内容</a>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="#main-content" onClick={backToEquipment} aria-label="欧亚铜业，返回设备管理">
+          <span className="brand-mark" aria-hidden="true"><span/><span/><span/></span>
+          <span className="brand-copy">欧亚铜业<small>生产管理平台</small></span>
+        </a>
+        <div className="workspace-caption">铜冶炼二期</div>
+        <nav aria-label="主导航">{([1, 2] as const).map(system =>
+          <div className="navigation-group" key={system}>
+            <p className="navigation-label">系统{system === 1 ? '一' : '二'}<span>{system === 1 ? '设备与运维' : '生产协同'}</span></p>
+            <div className="navigation-items">{navigation.filter(item => item.system === system).map(item =>
+              <button type="button" key={item.id} title={item.label} aria-label={item.label}
+                className={`navigation-item ${page === item.id ? 'active' : ''}`} aria-current={page === item.id ? 'page' : undefined}
+                onClick={() => navigate(item.id)}><Icon name={item.id} size={18}/><span>{item.label}</span></button>
+            )}</div>
+          </div>
+        )}</nav>
+        <div className="sidebar-bottom"><div className="sidebar-lines" aria-hidden="true"><i/><i/><i/><i/></div>设备 · 生产 · 能源</div>
+      </aside>
+      <div className="workspace">
+        <header className="topbar"><div className="breadcrumb"><span>管理工作台</span><span aria-hidden="true">/</span><strong>{active.label}</strong></div>
+          <div className="topbar-right"><span className="initialization-tag">铜冶炼二期</span>
+            {debugMode && <span className="status-pill">{ready.data?.database?.status === 'UP' && !ready.error ? '业务数据正常' : '等待业务数据'}</span>}
+          </div>
+        </header>
+        <main data-system={active.system} id="main-content" tabIndex={-1}>
+          {active.system === 2 && <PageHeading title={active.label} context="系统二 · 生产协同" description={active.description}/>}
+          {page === 'equipment' ? <EquipmentPage initialEquipmentId={equipmentTarget} overview={overview.data} refreshToken={refreshToken} onRefresh={retry}/> :
+            page === 'network' ? <NetworkPage openEquipment={openEquipment}/> :
+            page === 'operations' ? <MaintenancePage/> :
+            PageComponent && <PageComponent item={{...active, id: page}} back={backToEquipment}/>}
+          {debugMode && <ConnectionDetails live={live} ready={ready} overview={overview} retry={retry}/>}
+        </main>
+      </div>
+    </div>
+  </>;
 }
