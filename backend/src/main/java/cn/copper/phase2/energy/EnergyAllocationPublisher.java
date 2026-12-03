@@ -157,7 +157,7 @@ public class EnergyAllocationPublisher {
                 workshopId, date, source.energyType(), meterKey,
                 source.refreshTime(),
                 source.qualityStatus() == null ? "UNKNOWN" : source.qualityStatus(),
-                snapshot(source),
+                snapshot(allocation, source),
                 source.unit(),
                 source.consumption() == null ? null : new BigDecimal(source.consumption()),
                 source.price() == null ? null : Long.parseLong(source.price().priceId()),
@@ -173,8 +173,16 @@ public class EnergyAllocationPublisher {
      * 来源快照：把「为什么是这个费用」的当场依据固化下来。
      * 之后价格改了、表计换了，这一行仍然能回答当时的判断。
      */
-    private static Map<String, Object> snapshot(EnergyDaySource source) {
+    private static Map<String, Object> snapshot(WorkshopDayAllocation allocation, EnergyDaySource source) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
+        // 规则与版本一起固化：没有版本的分摊行，明年换了算法就无法解释今年这笔钱。
+        EnergyAllocationModels.AllocationRule rule = EnergyAllocationService.allocationRule(
+                allocation.allocationBasis(), allocation.status());
+        Map<String, Object> ruleNode = new LinkedHashMap<>();
+        ruleNode.put("code", rule.code());
+        ruleNode.put("version", rule.version());
+        ruleNode.put("params", rule.params());
+        snapshot.put("allocationRule", ruleNode);
         snapshot.put("energyType", source.energyType());
         snapshot.put("consumption", source.consumption());
         snapshot.put("knownConsumption", source.knownConsumption());

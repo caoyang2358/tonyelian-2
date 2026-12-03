@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { EnergyAllocationShare, EnergyWorkshopDayAllocation } from '../../lib/api';
 import { formatPrice } from './energyPriceFormat';
+import {
+  confirmationText, moneyText, pendingTodo, quantityText, ruleNote, scopeLabel,
+  settlementHeadline, settlementState,
+} from './dayDetailText';
 import './energy.css';
 
 /**
@@ -10,24 +14,22 @@ import './energy.css';
  * <p>从总量表里点某一天进来，所以顶部固定车间与实际日，不再提供筛选——换一天就回列表点，
  * 这里再放一层日期选择只会让人忘记自己在看哪一天。</p>
  *
+ * <p>版式按「财务结算单」组织，而不是把接口字段逐个铺开：抬头 → 结论与金额 → 消耗明细 →
+ * 分摊明细 → 待办。业务员先看钱和结论，要追数的人再展开表格，两边都不用翻另一段。</p>
+ *
  * <p>三条展示规则，都来自「不能把不确定说成确定」：</p>
  * <ul>
  *   <li>分母不成立时不显示比例列，只显示「未建立分母」和缺项；</li>
  *   <li>分摊合计与源总量的差额只有在三项都算得出来时才给，缺一项就整行留空；</li>
- *   <li>核算运行没有就显示「未核算」，不拿「待核算」当「已核算」。</li>
+ *   <li>金额算不出来就写「—」，不写 ¥0.00。</li>
  * </ul>
  */
 
-const STATUS_LABELS: Record<string, string> = {
-  PENDING_INPUT: '依据未齐',
-  PENDING_COSTING: '待核算',
-  NO_OUTPUT_CONFIRMED: '确认无产出',
-  ALLOCATED: '已分摊',
-};
-
-const BASIS_LABELS: Record<string, string> = {
-  OUTPUT_WEIGHT: '按当日实际合格量分摊',
-  STOCK_COST: '按库存成本归集',
+const COST_RUN_STATUS: Record<string, string> = {
+  COMPLETED: '已完成',
+  RUNNING: '进行中',
+  FAILED: '失败',
+  NOT_RUN: '尚未核算',
 };
 
 const ENERGY_LABELS: Record<string, string> = {
@@ -36,11 +38,11 @@ const ENERGY_LABELS: Record<string, string> = {
   GAS: '煤气',
 };
 
-function statusClass(status: string): string {
-  if (status === 'NO_OUTPUT_CONFIRMED') return 'en-badge-missing';
-  if (status === 'ALLOCATED') return 'en-badge-complete';
-  return 'en-badge-partial';
-}
+const COMPLETENESS_LABELS: Record<string, string> = {
+  COMPLETE: '完整',
+  PARTIAL: '部分缺失',
+  MISSING: '无读数',
+};
 
 function percent(ratio: string | null): string {
   if (!ratio) return '—';
@@ -49,8 +51,26 @@ function percent(ratio: string | null): string {
   return `${(value * 100).toFixed(2)}%`;
 }
 
-export function EnergyDayDetail({workshopId, actualDate, onClose}: {
-  workshopId: string; actualDate: string; onClose: () => void;
+/** 确认状态对应的字色：正常绿、待确认灰、已失效砖红。 */
+const CONFIRM_TONE: Record<string, string> = {
+  ok: 'en-ok',
+  pending: 'en-muted',
+  invalid: 'en-missing',
+};
+
+/** `2026-11-15` → `11-15`：生效日期在单价下面只做补充，年份同一年里重复没有信息量。 */
+function shortenDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const hit = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  return hit ? `${hit[2]}-${hit[3]}` : null;
+}
+
+export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}: {
+  workshopId: string;
+  actualDate: string;
+  onClose: () => void;
+  /** 跳到「生产记录」并带上同一车间与实际日；不传就不显示入口，不做一个点了没反应的按钮。 */
+  onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void;
 }) {
   const [data, setData] = useState<EnergyWorkshopDayAllocation | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -67,7 +87,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose}: {
       .then(result => { if (!current.signal.aborted) setData(result.data); })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === 'AbortError') return;
-        setError(cause instanceof ApiError ? cause.message : '读取当日分摊失败，请稍后重试。');
+        setError(cause instanceof ApiError ? cause.message : '读取当天的用量与分摊失败，请稍后重试。');
       })
       .finally(() => { if (!current.signal.aborted) setLoading(false); });
     return () => current.abort();
@@ -82,243 +102,324 @@ export function EnergyDayDetail({workshopId, actualDate, onClose}: {
   const shares = data
     ? (data.publicShare ? [...data.allocations, data.publicShare] : data.allocations)
     : [];
+  // 确认状态三态各用一种颜色：正常、待办、失效。失效不能染成绿色，否则「曾确认」读起来像「已确认」。
+  const confirmation = confirmationText(data?.dayConfirmation
+    ?? {confirmed: false, confirmedBy: null, confirmedAt: null, invalidated: false});
+  const state = settlementState(data?.status ?? '', data?.allocationBasis ?? '');
+  const amount = moneyText(data?.totalAmountYuan);
+  const todo = pendingTodo(data?.missingItems.map(item => item.code) ?? []);
+  // 待办卡片只放一条主事项，其余缺项原样列在下面：合并成「数据不完整」等于把处置办法也吞掉了。
+  const restTodos = (data?.missingItems ?? []).filter(item => item.code !== todo?.code);
 
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
-      <aside className="en-drawer" onClick={event => event.stopPropagation()} aria-label="当日来源与分摊">
-        <header className="en-drawer-head">
+      <aside className="en-drawer en-sheet" onClick={event => event.stopPropagation()}
+             aria-label="当日能源费用结算单">
+        <header className="en-sheet-head">
           <div>
+            <p className="en-sheet-kicker">能源费用结算单</p>
             <h3>{data?.workshopName ?? `车间 ${workshopId}`}</h3>
-            <span className="en-section-note">{actualDate}</span>
+            <p className="en-sheet-meta">核算日 {actualDate}</p>
           </div>
           <button type="button" className="en-drawer-close" onClick={onClose} aria-label="关闭">×</button>
         </header>
 
-        <div className="en-drawer-body">
-          {loading && !data && <p className="en-hint">正在读取…</p>}
+        <div className="en-drawer-body en-sheet-body">
+          {loading && !data && <p className="en-hint">读取中…</p>}
           {error && <p className="en-error">{error}</p>}
 
           {data && (
             <>
-              <div className="en-detail-status">
-                <span className={`en-badge ${statusClass(data.status)}`}>
-                  {STATUS_LABELS[data.status] ?? data.status}
-                </span>
-                <span className="en-detail-basis">{BASIS_LABELS[data.allocationBasis] ?? data.allocationBasis}</span>
-                <p className="en-detail-note">{data.statusNote}</p>
-              </div>
+              <section className="en-summary">
+                <div className="en-summary-head">
+                  <div className="en-summary-figure">
+                    <p className="en-summary-label">当期能源费用合计</p>
+                    <p className={`en-summary-amount${amount ? '' : ' en-summary-amount-na'}`}>
+                      {/* 币种符号与小一号的数字分开：¥ 跟数字同高会把整块读成「¥」开头的一串字。 */}
+                      {amount ? <><span className="en-cur">¥</span>{amount.slice(1)}</> : '暂不可用'}
+                    </p>
+                    {!amount && <p className="en-summary-gap">当日读数未齐，补齐后重新结算</p>}
+                  </div>
+                  <span className={`en-state en-state-${state.tone}`}>{state.label}</span>
+                </div>
 
-              <section className="en-detail-block">
-                <h4>当日录全确认与分摊分母</h4>
-                <dl className="en-detail-pairs">
-                  <dt>录全确认</dt>
-                  <dd>
-                    {data.dayConfirmation.confirmed
-                      ? `已确认${data.dayConfirmation.confirmedBy ? `（${data.dayConfirmation.confirmedBy}）` : ''}`
-                      : '未确认'}
-                    {data.dayConfirmation.invalidated && <span className="en-missing">已失效</span>}
-                  </dd>
-                  <dt>分摊分母</dt>
-                  <dd>
-                    {data.denominator.quantityTon
-                      ? <>{data.denominator.quantityTon} t{data.denominator.complete ? '' : '（未确认，补录后可能变化）'}</>
-                      : '未建立'}
-                  </dd>
-                  <dt>说明</dt>
-                  <dd>{data.denominator.note}</dd>
+                <p className="en-summary-line">
+                  {settlementHeadline(data.status, data.allocationBasis)}
+                </p>
+
+                <dl className="en-summary-facts">
+                  <div>
+                    <dt>产量依据</dt>
+                    <dd>
+                      {data.denominator.quantityTon
+                        ? <>
+                            {quantityText(data.denominator.quantityTon)} 吨
+                            {!data.denominator.complete && <span className="en-fact-flag">未确认</span>}
+                          </>
+                        : <span className="en-muted">未登记</span>}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>记录确认</dt>
+                    <dd className={CONFIRM_TONE[confirmation.tone]}>{confirmation.text}</dd>
+                  </div>
+                  <div>
+                    <dt>核算批次</dt>
+                    <dd>
+                      {data.costRun.costRunId
+                        ? `第 ${data.costRun.costRunId} 次`
+                          + (COST_RUN_STATUS[data.costRun.status ?? ''] ? ` · ${COST_RUN_STATUS[data.costRun.status ?? '']}` : '')
+                          + (data.costRun.version !== null ? ` · v${data.costRun.version}` : '')
+                        : <span className="en-muted">尚未核算</span>}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>分摊口径</dt>
+                    <dd>
+                      {data.allocationBasis === 'STOCK_COST' ? '随库存成品成本计入' : '按当日合格产量分摊'}
+                      {data.allocationRule && (
+                        <span className="en-fact-rule" title={ruleNote(data.allocationRule) ?? undefined}>
+                          规则 v{data.allocationRule.version}
+                        </span>
+                      )}
+                    </dd>
+                  </div>
                 </dl>
               </section>
 
-              <section className="en-detail-block">
-                <h4>计量来源与费用</h4>
-                <div className="en-table-wrap">
-                  <table className="en-table en-table-compact">
-                    <thead>
-                      <tr>
-                        <th>能源</th>
-                        <th>表计</th>
-                        <th>消耗</th>
-                        <th>已知部分</th>
-                        <th>完整性</th>
-                        <th>单价</th>
-                        <th>费用</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.sources.map(source => (
-                        <tr key={source.energyType}>
-                          <td>{source.energyTypeName ?? ENERGY_LABELS[source.energyType] ?? source.energyType}</td>
-                          <td>
-                            {source.meter
-                              ? <><code>{source.meter.sensorCode}</code>
-                                  <span className="en-scope-detail">{source.meter.sensorName}</span></>
-                              : <span className="en-missing">未配置表计</span>}
-                          </td>
-                          <td className="en-mono">
-                            {source.consumption
-                              ? <>{source.consumption}<span className="en-unit">{source.unit}</span></>
-                              : <span className="en-muted">—</span>}
-                          </td>
-                          <td className="en-mono">
-                            {source.knownConsumption
-                              ? <>{source.knownConsumption}<span className="en-unit">{source.unit}</span></>
-                              : <span className="en-muted">—</span>}
-                          </td>
-                          <td>
-                            <span className={`en-badge en-badge-${source.completeness.toLowerCase()}`}>
-                              {source.completeness === 'COMPLETE' ? '完整'
-                                : source.completeness === 'PARTIAL' ? '部分已知' : '无可用来源'}
-                            </span>
-                          </td>
-                          <td className="en-mono">
-                            {source.price
-                              ? <>{formatPrice(source.price.unitPriceYuanPerUnit)}
-                                  <span className="en-scope-detail">
-                                    {source.price.unitCode} · 版本 {source.price.version}
-                                    {' · '}{source.price.scope === 'WORKSHOP' ? '车间专用' : '通用'}
-                                  </span></>
-                              : <span className="en-muted">无适用价格</span>}
-                          </td>
-                          <td className="en-mono">
-                            {source.amountYuan
-                              ? <>{source.amountYuan}<span className="en-unit">元</span></>
-                              : <span className="en-muted">—</span>}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <p className="en-detail-total">
-                  当日费用合计：
-                  {data.totalAmountYuan
-                    ? <strong>{data.totalAmountYuan} 元</strong>
-                    : <span className="en-missing">不可合计（有能源缺测或缺价）</span>}
-                </p>
-              </section>
-
-              <section className="en-detail-block">
-                <h4>分摊明细</h4>
-                {shares.length === 0
-                  ? <p className="en-empty">{emptyShareText(data)}</p>
-                  : (
-                    <div className="en-table-wrap">
-                      <table className="en-table en-table-compact">
-                        <thead>
-                          <tr>
-                            <th>对象</th>
-                            <th>归属合格量</th>
-                            <th>比例</th>
-                            <th>分摊消耗</th>
-                            <th>费用</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {shares.map(share => (
-                            <tr key={`${share.targetType}-${share.targetKey ?? share.orderId ?? 'PUBLIC'}`}>
-                              <td>
-                                {share.targetType === 'PUBLIC'
-                                  ? <strong>公共份额</strong>
-                                  : share.targetType === 'ROD_STOCK'
-                                    ? <>产出入库 #{share.targetKey}</>
-                                    : <>{share.orderNo ?? `订单 ${share.orderId}`}</>}
-                              </td>
-                              <td className="en-mono">
-                                {share.qualifiedQuantityTon
-                                  ? <>{share.qualifiedQuantityTon} t</>
-                                  : <span className="en-muted">—</span>}
-                              </td>
-                              <td className="en-mono">{percent(share.ratio)}</td>
-                              <td className="en-mono">
-                                {share.energies.every(item => item.allocatedConsumption === null)
-                                  ? <span className="en-muted">—</span>
-                                  : share.energies.map(item => (
-                                    <span key={item.energyType} className="en-share-line">
-                                      {ENERGY_LABELS[item.energyType] ?? item.energyType}
-                                      {' '}
-                                      {item.allocatedConsumption
-                                        ? <>{item.allocatedConsumption}<span className="en-unit">{item.unit}</span></>
-                                        : <span className="en-muted">—</span>}
-                                    </span>
-                                  ))}
-                              </td>
-                              <td className="en-mono">
-                                {share.amountYuan
-                                  ? <>{share.amountYuan}<span className="en-unit">元</span></>
-                                  : <span className="en-muted">—</span>}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                <p className="en-detail-note">
-                  {data.allocationBasis === 'STOCK_COST'
-                    ? '车间一按库存成本归集材料与能源，同次投料被分次称重引用时只归集一次。'
-                    : '按当天实际合格铜丝重量分摊全日消耗，含待机消耗，属于经营估算。'}
-                </p>
-                {shares.some(share => share.amountYuan === null) && (
-                  <p className="en-detail-note">
-                    费用为「—」表示该项缺少可计价的数量或单价，未按已知部分合计。
-                  </p>
-                )}
-              </section>
-
-              {data.reconciliation.length > 0 && (
-                <section className="en-detail-block">
-                  <h4>合计校验</h4>
+              <section className="en-sheet-section">
+                <details className="en-sheet-details">
+                  <summary>
+                    <span className="en-sheet-summary-title">能源消耗明细</span>
+                    <span className="en-sheet-summary-aside">
+                      {data.sources.length} 项{amount ? ` · 合计 ${amount}` : ''}
+                    </span>
+                  </summary>
                   <div className="en-table-wrap">
-                    <table className="en-table en-table-compact">
+                    <table className="en-table en-table-statement">
                       <thead>
                         <tr>
                           <th>能源</th>
-                          <th>源总量</th>
-                          <th>订单合计</th>
-                          <th>公共份额</th>
-                          <th>差额</th>
+                          <th>表计名称</th>
+                          <th>用量</th>
+                          <th>单价</th>
+                          <th className="en-col-money">费用</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {data.reconciliation.map(row => (
-                          <tr key={row.energyType}>
-                            <td>{ENERGY_LABELS[row.energyType] ?? row.energyType}</td>
-                            <td className="en-mono">{row.sourceConsumption}<span className="en-unit">{row.unit}</span></td>
-                            <td className="en-mono">{row.allocatedConsumption ?? '—'}</td>
-                            <td className="en-mono">{row.publicConsumption ?? '—'}</td>
-                            <td className="en-mono">
-                              {row.difference === '0.000000'
-                                ? <span className="en-ok">对齐</span>
-                                : <span className="en-missing">{row.difference ?? '—'}</span>}
-                            </td>
-                          </tr>
-                        ))}
+                        {data.sources.map(source => {
+                          const consumption = quantityText(source.consumption);
+                          const price = source.price;
+                          const priceNote = price
+                            ? [scopeLabel(price.scope), `编号 ${price.priceId}`,
+                                shortenDate(price.effectiveDate) && `${shortenDate(price.effectiveDate)} 生效`]
+                              .filter(Boolean).join(' · ')
+                            : null;
+                          // 表码起止只放进 title：追数时鼠标一悬停就够，常态摆出来是开发日志。
+                          const spanTitle = source.meterSpan
+                            ? (source.meterSpan.segments > 1
+                                ? `期间换过表，${source.meterSpan.segments} 块表分段相减`
+                                : `起 ${source.meterSpan.startCode} → 止 ${source.meterSpan.endCode}`
+                                  + (source.meterSpan.multiplier && Number(source.meterSpan.multiplier) !== 1
+                                    ? ` × 倍率 ${source.meterSpan.multiplier}` : ''))
+                            : undefined;
+                          return (
+                            <tr key={source.energyType}>
+                              <td>{source.energyTypeName ?? ENERGY_LABELS[source.energyType] ?? source.energyType}</td>
+                              <td>
+                                {source.meter
+                                  ? <>{source.meter.sensorName}
+                                      <span className="en-table-code">{source.meter.sensorCode}</span></>
+                                  : <span className="en-muted">未装表</span>}
+                              </td>
+                              <td className="en-mono" title={spanTitle}>
+                                {consumption
+                                  ? <>{consumption}<span className="en-unit">{source.unit}</span></>
+                                  : <>
+                                      <span className="en-muted">—</span>
+                                      {source.knownConsumption && (
+                                        <span className="en-table-code">
+                                          已知 {quantityText(source.knownConsumption)}{source.unit}
+                                        </span>
+                                      )}
+                                    </>}
+                                {source.completeness !== 'COMPLETE' && (
+                                  <span className="en-table-code">
+                                    {COMPLETENESS_LABELS[source.completeness] ?? '数据未齐'}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="en-mono">
+                                {price
+                                  ? <>{formatPrice(price.unitPriceYuanPerUnit)}
+                                      <span className="en-unit">元/{price.unitCode}</span>
+                                      {priceNote && <span className="en-table-code">{priceNote}</span>}
+                                    </>
+                                  : <span className="en-muted">未定价</span>}
+                              </td>
+                              <td className="en-mono en-col-money">
+                                {moneyText(source.amountYuan) ?? <span className="en-muted">—</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
-                </section>
-              )}
+                  <p className="en-sheet-foot">
+                    用量按当日两端表码差值计算；费用 = 用量 × 单价，单价按生效日期匹配。
+                  </p>
+                </details>
+              </section>
 
-              <section className="en-detail-block">
-                <h4>核算与缺项</h4>
-                <dl className="en-detail-pairs">
-                  <dt>核算运行</dt>
-                  <dd>{data.costRun.costRunId ? `#${data.costRun.costRunId}` : '未核算'}</dd>
-                  <dt>核算版本</dt>
-                  <dd>{data.costRun.version ?? '—'}</dd>
-                </dl>
-                {data.missingItems.length === 0
-                  ? <p className="en-hint">无缺项。</p>
-                  : (
-                    <ul className="en-gap-list">
-                      {data.missingItems.map((item, index) => (
-                        <li key={`${item.code}-${index}`}>
-                          <code>{item.code}</code>
-                          <span>{item.message}</span>
-                        </li>
-                      ))}
-                    </ul>
+              <section className="en-sheet-section">
+                <details className="en-sheet-details">
+                  <summary>
+                    <span className="en-sheet-summary-title">分摊明细</span>
+                    <span className="en-sheet-summary-aside">
+                      {shares.length === 0 ? '未分摊' : `${shares.length} 份`}
+                    </span>
+                  </summary>
+                  {shares.length === 0
+                    ? <p className="en-sheet-empty">{emptyShareText(data)}</p>
+                    : (
+                      <div className="en-table-wrap">
+                        <table className="en-table en-table-statement">
+                          <thead>
+                            <tr>
+                              <th>分给谁</th>
+                              <th>对应合格产量</th>
+                              <th>占比</th>
+                              <th>分到的用量</th>
+                              <th className="en-col-money">分到的费用</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {shares.map(share => (
+                              <tr key={`${share.targetType}-${share.targetKey ?? share.orderId ?? 'PUBLIC'}`}>
+                                <td>
+                                  {share.targetType === 'PUBLIC'
+                                    ? '尚未分到订单'
+                                    : share.targetType === 'ROD_STOCK'
+                                      ? <>入库单 #{share.targetKey}</>
+                                      : <>{share.orderNo ?? `订单 ${share.orderId}`}</>}
+                                </td>
+                                <td className="en-mono">
+                                  {share.qualifiedQuantityTon
+                                    ? `${quantityText(share.qualifiedQuantityTon)} 吨`
+                                    : <span className="en-muted">—</span>}
+                                </td>
+                                <td className="en-mono">{percent(share.ratio)}</td>
+                                <td className="en-mono">
+                                  {share.energies.every(item => item.allocatedConsumption === null)
+                                    ? <span className="en-muted">—</span>
+                                    : share.energies.filter(item => item.allocatedConsumption !== null).map(item => (
+                                      <span key={item.energyType} className="en-share-line">
+                                        {ENERGY_LABELS[item.energyType] ?? item.energyType}
+                                        {' '}{quantityText(item.allocatedConsumption)}
+                                        <span className="en-unit">{item.unit}</span>
+                                      </span>
+                                    ))}
+                                </td>
+                                <td className="en-mono en-col-money">
+                                  {moneyText(share.amountYuan) ?? <span className="en-muted">—</span>}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                  {data.reconciliation.length > 0 && (
+                    <>
+                      <p className="en-sheet-subtitle">用量与金额核对</p>
+                      <div className="en-table-wrap">
+                        <table className="en-table en-table-statement">
+                          <thead>
+                            <tr>
+                              <th>能源</th>
+                              <th>项目</th>
+                              <th>总量</th>
+                              <th>{data.allocationBasis === 'STOCK_COST' ? '已分到入库单' : '已分到订单'}</th>
+                              <th>{data.allocationBasis === 'STOCK_COST' ? '未分配余量' : '尚未分到订单'}</th>
+                              <th>核对</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {data.reconciliation.map(row => (
+                              <Fragment key={row.energyType}>
+                                <tr>
+                                  <td rowSpan={2} className="en-recon-energy">
+                                    {ENERGY_LABELS[row.energyType] ?? row.energyType}
+                                  </td>
+                                  <td className="en-recon-kind">用量</td>
+                                  <td className="en-mono">
+                                    {quantityText(row.sourceConsumption)}<span className="en-unit">{row.unit}</span>
+                                  </td>
+                                  <td className="en-mono">{quantityText(row.allocatedConsumption) ?? '—'}</td>
+                                  <td className="en-mono">{quantityText(row.publicConsumption) ?? '—'}</td>
+                                  <td className="en-mono">
+                                    {row.difference === '0.000000'
+                                      ? <span className="en-ok">已分完</span>
+                                      : <span className="en-missing">差 {quantityText(row.difference) ?? '—'}</span>}
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="en-recon-kind">金额</td>
+                                  <td className="en-mono">
+                                    {moneyText(row.sourceAmountYuan) ?? <span className="en-muted">—</span>}
+                                  </td>
+                                  <td className="en-mono">
+                                    {moneyText(row.allocatedAmountYuan) ?? <span className="en-muted">—</span>}
+                                  </td>
+                                  <td className="en-mono">
+                                    {moneyText(row.publicAmountYuan) ?? <span className="en-muted">—</span>}
+                                  </td>
+                                  <td className="en-mono">
+                                    {row.amountDifferenceYuan == null
+                                      ? <span className="en-muted">—</span>
+                                      : row.amountDifferenceYuan === '0.00'
+                                        ? <span className="en-ok">已分完</span>
+                                        : <span className="en-missing">差 {moneyText(row.amountDifferenceYuan)}</span>}
+                                  </td>
+                                </tr>
+                              </Fragment>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   )}
+
+                  <p className="en-sheet-foot">
+                    {data.allocationBasis === 'STOCK_COST'
+                      ? '同一次投料即使被多条记录引用也只算一次，不重复累加。'
+                      : '按当日实际合格产量分摊，包含待机时的消耗，属于经营估算。'}
+                  </p>
+                </details>
+              </section>
+
+              <section className={`en-todo${todo ? '' : ' en-todo-clear'}`}>
+                <p className="en-todo-kicker">待处理事项</p>
+                <p className="en-todo-title">{todo?.title ?? '本期无待处理事项'}</p>
+                <p className="en-todo-detail">
+                  {todo?.detail ?? '当日产量记录与价格均已齐备，能源费用已按口径结算。'}
+                </p>
+                {restTodos.length > 0 && (
+                  <ul className="en-todo-rest">
+                    {restTodos.map((item, index) => (
+                      <li key={`${item.code}-${index}`}>{item.message}</li>
+                    ))}
+                  </ul>
+                )}
+                {onOpenRecords && (
+                  <button type="button"
+                          className={`button en-todo-cta${todo ? ' button-primary' : ''}`}
+                          onClick={() => onOpenRecords({workshopId, actualDate})}>
+                    {todo ? '前往生产记录' : '查看当日生产记录'}
+                  </button>
+                )}
               </section>
             </>
           )}
@@ -330,15 +431,15 @@ export function EnergyDayDetail({workshopId, actualDate, onClose}: {
 
 function emptyShareText(data: EnergyWorkshopDayAllocation): string {
   if (data.status === 'NO_OUTPUT_CONFIRMED') {
-    return '当日确认无合格产出，能源按车间费用归集，不产生订单份额。';
+    return '当天已确认没有生产，能源费用只算车间费用，不产生订单份额。';
   }
   if (data.allocationBasis === 'STOCK_COST') {
-    return '车间一按库存成本归集，当日没有逐次称重明细，能源无法归集到产出入库。';
+    return '当天没有逐次称重记录，能源费用先随库存成品成本一起计入，暂时分不到单次入库。';
   }
   if (!data.denominator.quantityTon) {
-    return '当日未建立分摊分母，暂不能分摊。';
+    return '当天合格产量为 0，暂时不能分摊。';
   }
-  return '当日有合格量但尚无订单归属，无法拆分到订单与公共份额。';
+  return '当天有合格产量，但还没归属到订单，分不出各订单的份额。';
 }
 
 /** 单据里的比例列只在分母成立时才有意义，这一层判断由调用方保证顺序。 */

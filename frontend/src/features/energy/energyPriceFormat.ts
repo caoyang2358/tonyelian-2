@@ -2,7 +2,7 @@
  * 能源价格的展示与预校验。
  *
  * <p>独立成 .ts 是为了可测：Node 的类型剥离不处理 JSX，放在组件文件里就没法被
- * `node --test` 直接加载。这里只放纯函数，不碰 React。</p>
+ * `node --test` 直接加载。这里只放纯函数，不碰 React，也不碰网络。</p>
  */
 
 /**
@@ -32,9 +32,9 @@ export function priceError(raw: string): string | null {
   return null;
 }
 
-/** 本地日期 yyyy-MM-dd，不用 UTC 以免跨零点时把"今天"变成明天。 */
-export function localToday(): string {
-  const now = new Date();
-  const offset = now.getTimezoneOffset() * 60000;
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
-}
+/**
+ * 「今天」不在这里算：演示环境把数据的现在设在会议那天，按浏览器时钟会把价格生效日期
+ * 卡在真实的那一天，会议那几天的价格根本录不进去。改用 {@code lib/dataClock} 里的
+ * {@code today()}，全站一个来源。为了让本文件保持纯函数（可被 node --test 直接加载），
+ * 不在这里引入那条依赖。
+ */

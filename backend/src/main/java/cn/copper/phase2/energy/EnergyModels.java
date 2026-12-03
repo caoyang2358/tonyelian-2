@@ -43,6 +43,11 @@ public final class EnergyModels {
     public static final int OPERATOR_MAX = 100;
     public static final int REASON_MAX = 1000;
 
+    /** 价格已生效，影响区间内确有耗用，等待补算。 */
+    public static final String COSTING_STATUS_PENDING = "PENDING";
+    /** 价格已生效，但影响区间内没有任何耗用记录，本次变更不涉及核算区间。 */
+    public static final String COSTING_STATUS_NOT_APPLICABLE = "NOT_APPLICABLE";
+
     /**
      * E04 的一行价格。
      *
@@ -102,7 +107,14 @@ public final class EnergyModels {
      */
     public record AffectedScope(LocalDate from, LocalDate to, List<String> workshopIds) {}
 
-    /** E05 新增生效价的响应。{@code costRunId} 恒为 null：核算服务尚未实现，不伪造运行 ID。 */
+    /**
+     * E05 新增生效价的响应。
+     *
+     * @param costRunId 价格变更不自动触发补算（K05 的区间是显式入参，要不要重算由人决定），
+     *                  因此恒为 null，不伪造运行号
+     * @param status    核算状态：影响区间内确有耗用为 {@code PENDING}（待补算）；
+     *                  区间内一天耗用都没有则为 {@code NOT_APPLICABLE}（未涉及核算区间）
+     */
     public record PriceWriteResult(
             String priceId,
             long version,
@@ -113,14 +125,16 @@ public final class EnergyModels {
             String unitCode,
             String unitPriceYuanPerUnit,
             String costRunId,
-            AffectedScope affectedScope) {}
+            AffectedScope affectedScope,
+            String status) {}
 
     /**
      * E06 更正的响应。
      *
      * @param previousPriceId 被更正的原价格，仍保留在历史里
      * @param priceId         更正后生成的新价格身份
-     * @param status          核算状态；核算服务未接入前固定 PENDING，表示"待补算"而非"已完成"
+     * @param status          核算状态：影响区间内有耗用为 {@code PENDING}（待补算），
+     *                        区间内无耗用为 {@code NOT_APPLICABLE}（未涉及核算区间）
      */
     public record PriceCorrectionResult(
             String previousPriceId,

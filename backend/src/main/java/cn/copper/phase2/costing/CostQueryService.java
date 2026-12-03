@@ -365,6 +365,13 @@ public class CostQueryService {
         List<Map<String, Object>> items = new ArrayList<>();
         LinkedHashSet<String> missing = new LinkedHashSet<>();
         BigDecimal known = null;
+        RestoredSnapshot restoredSnapshot = run == null
+                ? new RestoredSnapshot(Map.of(), Map.of()) : restoredOf(run.inputSnapshot());
+        Map<String, Map<String, Object>> restoredBySource = restoredSnapshot.bySource();
+        BigDecimal restoredTotal = BigDecimal.ZERO;
+        boolean restoredSeen = false;
+        boolean restoredComplete = true;
+        LinkedHashSet<String> restoredMissing = new LinkedHashSet<>();
         if (run != null) {
             List<CostRepository.OrderItemRow> rows = repo.orderItems(run.costRunId(), orderId);
             for (CostRepository.OrderItemRow row : rows) {
@@ -378,6 +385,24 @@ public class CostQueryService {
                 item.put("energyAllocationId", row.energyAllocationId());
                 List<String> rowMissing = missingCodes(row.missingItems());
                 item.put("missingItems", rowMissing.stream().map(CostModels::missing).toList());
+                Map<String, Object> restored = restoredBySource.get(row.sourceKey());
+                if (restored != null) {
+                    item.put("restored", restoredBlock(restored));
+                    BigDecimal energy = decimal(restored.get("energyYuan"));
+                    if (energy != null) {
+                        restoredTotal = restoredTotal.add(energy);
+                        restoredSeen = true;
+                    }
+                    if (!Boolean.TRUE.equals(restored.get("complete"))) {
+                        restoredComplete = false;
+                        restoredMissing.addAll(strings(restored.get("missingItems")));
+                    }
+                } else if (CostModels.ITEM_ROD_ISSUE.equals(row.itemType())
+                        || CostModels.ITEM_PUBLIC_FINISHED.equals(row.itemType())) {
+                    // 这两类成本项里本来就含车间一能源。拆不出来不等于不含，
+                    // 所以标成「未能完整还原」，而不是当作 0 元写出去。
+                    restoredComplete = false;
+                }
                 items.add(item);
                 if (row.amountYuan() != null) {
                     known = known == null ? row.amountYuan() : known.add(row.amountYuan());
@@ -419,6 +444,20 @@ public class CostQueryService {
         costBlock.put("costRunId", run == null ? null : run.costRunId());
         data.put("cost", costBlock);
         data.put("costItems", items);
+        // 「其中：车间一能源」。它是成本项的组成部分，不再计入合计，
+        // 所以单独一块下发，且不进 missingItems——进那里会让整单的「成本合计」变成缺失。
+        if (restoredSeen) {
+            Map<String, Object> restoredBlock = new LinkedHashMap<>();
+            restoredBlock.put("code", CostModels.RESTORED_WORKSHOP1_ENERGY);
+            restoredBlock.put("label", "车间一能源");
+            restoredBlock.put("amountYuan", CostModels.money(restoredTotal));
+            restoredBlock.put("complete", restoredComplete);
+            restoredBlock.put("rule", restoredSnapshot.rule());
+            restoredBlock.put("missingItems", restoredMissing.stream().map(CostModels::missing).toList());
+            data.put("restoredCost", restoredBlock);
+        } else {
+            data.put("restoredCost", null);
+        }
         List<String> missingList = new ArrayList<>(missing);
         if (run == null) {
             missingList.add(CODE_COST_RUN_MISSING_TEXT);
@@ -468,8 +507,68 @@ public class CostQueryService {
         return result;
     }
 
-    private static List<String> missingCodes(String json) {
-        Object parsed = parseJson(json);
+    /** 还原额按成本项来源键索引；规则单独拿出来，供页面说明「这个数怎么来的」。 */
+    private record RestoredSnapshot(Map<String, Object> rule, Map<String, Map<String, Object>> bySource) {
+    }
+
+    private static RestoredSnapshot restoredOf(String inputSnapshot) {
+        Object parsed = parseJson(inputSnapshot);
+        if (!(parsed instanceof Map<?, ?> snapshot)
+                || !(snapshot.get("restoredCost") instanceof Map<?, ?> block)) {
+            return new RestoredSnapshot(Map.of(), Map.of());
+        }
+        Map<String, Object> rule = block.get("rule") instanceof Map<?, ?> raw
+                ? asMap(raw) : Map.of();
+        Map<String, Map<String, Object>> bySource = new LinkedHashMap<>();
+        if (block.get("items") instanceof List<?> items) {
+            for (Object raw : items) {
+                if (raw instanceof Map<?, ?> item && item.get("sourceKey") != null) {
+                    bySource.put(String.valueOf(item.get("sourceKey")), asMap(item));
+                }
+            }
+        }
+        return new RestoredSnapshot(rule, bySource);
+    }
+
+    private static Map<String, Object> asMap(Map<?, ?> raw) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        raw.forEach((key, entry) -> value.put(String.valueOf(key), entry));
+        return value;
+    }
+
+    private static Map<String, Object> restoredBlock(Map<String, Object> restored) {
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("code", restored.get("code"));
+        block.put("amountYuan", restored.get("energyYuan"));
+        block.put("complete", restored.get("complete"));
+        block.put("missingItems", strings(restored.get("missingItems")).stream()
+                .map(CostModels::missing).toList());
+        return block;
+    }
+
+    private static BigDecimal decimal(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return new BigDecimal(String.valueOf(value));
+        } catch (NumberFormatException notNumeric) {
+            return null;
+        }
+    }
+
+    private static List<String> strings(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>(list.size());
+        for (Object raw : list) {
+            result.add(String.valueOf(raw));
+        }
+        return result;
+    }
+
+    private static List<String> missingCodes(String json) {        Object parsed = parseJson(json);
         if (!(parsed instanceof List<?> list)) {
             return List.of();
         }

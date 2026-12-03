@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Page } from '../../components/Icon';
 import { CostingOrdersPanel } from './CostingOrdersPanel';
 import { CostingRunsPanel } from './CostingRunsPanel';
+import type { RecalcPreset } from './CostingRunsPanel';
 import { CostingStocksPanel } from './CostingStocksPanel';
 import { EnergyPricePanel } from './EnergyPricePanel';
 import { EnergyTotalsPanel } from './EnergyTotalsPanel';
@@ -10,14 +11,14 @@ import './energy.css';
 /**
  * 系统二 · 生产与能源统计。
  *
- * <p>视图划分按《页面与交互规格》第 1 节：总量统计、订单核算、库存成本、能源价格，
+ * <p>视图划分按《页面与交互规格》第 1 节：总量统计、订单成本测算、库存成本、能源价格，
  * 外加核算运行。每日分摊不单独占页签——它是总量的详情，从某车间某日点进去看。</p>
  *
  * <p>五个视图背后都是真实接口：E01/E02 用量与日来源、E03 当日分摊、E04—E06 价格、
  * K01/K02 库存成本、K03/K04 订单核算、K05/K06 补算与运行查询。</p>
  *
- * <p>补算放在独立页签而不是塞进订单核算：它对全区间重算一次成本，有副作用，
- * 且需要单独写清「同步执行、无发布指针、来源修订号未追踪」这三条边界。</p>
+ * <p>补算（界面叫「重新核算」）放在独立页签而不是塞进订单核算：它对全区间重算一次成本，有副作用。
+ * 价格页改完价会把受影响区间带过来预填，但执行仍要人在这一页确认——重不重算由人决定。</p>
  */
 
 type ViewId = 'totals' | 'costing' | 'stock' | 'price' | 'runs';
@@ -34,48 +35,64 @@ const VIEWS: View[] = [
   {
     id: 'totals',
     label: '总量统计',
-    hint: '分车间的电、水、煤气与合格产量，以及每日来源明细',
+    hint: '分车间的电、水、煤气与合格产量，以及逐日用量明细',
   },
   {
     id: 'costing',
-    label: '订单核算',
-    hint: '订单的适用金额、已知与完整成本，以及估算盈亏',
+    label: '订单成本测算',
+    hint: '各订单的结算金额与材料、能源成本合计，以及两者的差额（不含人工、折旧与租金）',
   },
   {
     id: 'stock',
     label: '库存成本',
-    hint: '铜板、铜杆与铜丝的实物量、在库价值及移动加权均价',
+    hint: '铜板、铜杆与铜丝的库存数量、库存价值与平均单价',
   },
   {
     id: 'price',
     label: '能源价格',
-    hint: '通用与车间专用单价、按用能日生效',
+    hint: '通用价与车间专用价，按用能日期生效',
   },
   {
     id: 'runs',
-    label: '核算运行',
-    hint: '执行成本补算，按运行号查看状态、影响范围与输入快照',
+    label: '重新核算',
+    hint: '数据补录或价格变更后重新核算成本，并查看历次核算结果',
   },
 ];
 
-function renderView(view: ViewId) {
+function renderView(
+  view: ViewId,
+  recalcPreset: RecalcPreset | null,
+  onRequestRecalc: (range: {from: string; to: string | null}) => void,
+  onPresetUsed: () => void,
+  onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void,
+) {
   switch (view) {
-    case 'totals': return <EnergyTotalsPanel />;
+    case 'totals': return <EnergyTotalsPanel onOpenRecords={onOpenRecords} />;
     case 'costing': return <CostingOrdersPanel />;
     case 'stock': return <CostingStocksPanel />;
-    case 'price': return <EnergyPricePanel />;
-    case 'runs': return <CostingRunsPanel />;
+    case 'price': return <EnergyPricePanel onRequestRecalc={onRequestRecalc} />;
+    case 'runs':
+      return <CostingRunsPanel preset={recalcPreset} onPresetUsed={onPresetUsed} />;
   }
 }
 
 export interface EnergyStatisticsPageProps {
   item: {id: Exclude<Page, 'equipment'>; label: string; description: string; features: string[]};
   back: () => void;
+  /** 跳「生产记录」并带上同一车间与实际日；由 App 层接线，页面自己不认路由。 */
+  onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void;
 }
 
-export function EnergyStatisticsPage({item}: EnergyStatisticsPageProps) {
+export function EnergyStatisticsPage({item, onOpenRecords}: EnergyStatisticsPageProps) {
   const [view, setView] = useState<ViewId>('totals');
+  // 价格页算出的受影响区间暂存在这一层：页签之间没有别的通道。
+  const [recalcPreset, setRecalcPreset] = useState<RecalcPreset | null>(null);
   const active = VIEWS.find(entry => entry.id === view)!;
+
+  const requestRecalc = ({from, to}: {from: string; to: string | null}) => {
+    setRecalcPreset({from, to, reason: '价格变更后重算受影响区间'});
+    setView('runs');
+  };
 
   return (
     <section className="en-panel">
@@ -110,7 +127,7 @@ export function EnergyStatisticsPage({item}: EnergyStatisticsPageProps) {
               回到总量统计
             </button>
           </div>
-        : renderView(view)}
+        : renderView(view, recalcPreset, requestRecalc, () => setRecalcPreset(null), onOpenRecords)}
     </section>
   );
 }

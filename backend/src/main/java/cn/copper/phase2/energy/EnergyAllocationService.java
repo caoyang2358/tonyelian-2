@@ -1,6 +1,7 @@
 package cn.copper.phase2.energy;
 
 import cn.copper.phase2.common.BusinessException;
+import cn.copper.phase2.energy.EnergyAllocationModels.AllocationRule;
 import cn.copper.phase2.energy.EnergyAllocationModels.AllocationShare;
 import cn.copper.phase2.energy.EnergyAllocationModels.CostRun;
 import cn.copper.phase2.energy.EnergyAllocationModels.DayConfirmation;
@@ -12,6 +13,7 @@ import cn.copper.phase2.energy.EnergyAllocationModels.ShareEnergy;
 import cn.copper.phase2.energy.EnergyAllocationModels.WorkshopDayAllocation;
 import cn.copper.phase2.energy.EnergyModels.PriceMatch;
 import cn.copper.phase2.energy.EnergySourceRepository.MeterRow;
+import cn.copper.phase2.energy.EnergyAllocationModels.MeterReadingTrace;
 import cn.copper.phase2.energy.EnergySourceRepository.OrderAttribution;
 import cn.copper.phase2.energy.EnergySourceRepository.OutputFact;
 import cn.copper.phase2.energy.EnergySourceRepository.WorkshopRow;
@@ -88,32 +90,32 @@ public class EnergyAllocationService {
         Denominator denominator;
         if (qualified != null) {
             denominator = new Denominator(format(qualified, EnergyStatModels.TON_SCALE), dayConfirmed,
-                    dayConfirmed ? "当日生产记录已确认录全，分母为当日全部合格称重"
-                            : "当日生产记录尚未确认录全，分母为已知称重合计，补录后会变");
+                    dayConfirmed ? "该日记录已确认完整，按当日全部合格称重分摊"
+                            : "该日记录尚未确认完整，当前按已称重部分合计分摊，补录后比例会变动");
             if (!dayConfirmed) {
                 missing.add(new MissingItem(EnergyAllocationModels.CODE_DAY_RECORDS_UNCONFIRMED,
                         SOURCE_PRODUCTION, null, workshopText, date, "denominator",
-                        "当日生产记录尚未确认录全，分摊分母可能随补录变化，暂不作为最终比例"));
+                        "该日生产记录尚未确认完整，分摊比例可能随补录变动，暂不作为最终结果。请在「生产记录」确认当日记录"));
             }
             if (zeroConfirmed) {
                 missing.add(new MissingItem(EnergyTotalsService.CODE_ZERO_CONFLICT_WITH_OUTPUT,
                         SOURCE_PRODUCTION, null, workshopText, date, "denominator",
-                        "当日既有明确零产出确认又有正称重，已按正称重建立分母，请核对并作废其中一条"));
+                        "该日同时存在「当天未生产」确认与称重记录，当前按称重计算。请核对后在「生产记录」作废其中一条"));
             }
         } else if (zeroConfirmed) {
             denominator = new Denominator("0.000", dayConfirmed,
-                    "已确认当日无合格产出，能源列为车间费用，不按比例分摊");
+                    "该日已确认没有生产，能源计入车间费用，不按比例分摊");
             if (!dayConfirmed) {
                 missing.add(new MissingItem(EnergyAllocationModels.CODE_DAY_RECORDS_UNCONFIRMED,
                         SOURCE_PRODUCTION, null, workshopText, date, "denominator",
-                        "零产出确认尚未经当日录全确认，补录后可能变为有产出"));
+                        "该日「当天未生产」登记尚未随当日记录一并确认，补录后可能产生产量。请在「生产记录」确认当日记录"));
             }
         } else {
             denominator = new Denominator(null, false,
-                    "当日既无合格称重也无零产出确认，未建立分摊分母");
+                    "该日无称重记录，也未确认「当天未生产」，无法确定分摊依据");
             missing.add(new MissingItem(EnergyAllocationModels.CODE_DAY_RECORDS_UNCONFIRMED,
                     SOURCE_PRODUCTION, null, workshopText, date, "denominator",
-                    "当日既未称重也未确认零产出，不能按零产量处理，也无法建立分摊分母"));
+                    "该日未登记称重，也未登记「当天未生产」，不能按零产量处理，分摊暂缓。请到「生产记录」补登"));
         }
 
         // ---------- 2. 三类能源的来源、价格与费用 ----------
@@ -145,12 +147,12 @@ public class EnergyAllocationService {
 
         if (!melting && zeroConfirmed && qualified == null) {
             status = EnergyAllocationModels.STATUS_NO_OUTPUT;
-            statusNote = "当日确认无合格产出，能源按车间费用归集，不产生订单份额";
+            statusNote = "该日已确认没有生产，能源费用计入车间费用，不产生订单份额";
         } else if (qualified == null || qualified.signum() <= 0) {
             status = EnergyAllocationModels.STATUS_PENDING_INPUT;
             statusNote = melting
-                    ? "当日尚未称重，车间一能源无法归集到各次产出入库"
-                    : "当日尚未称重或未建立分母，暂不能分摊";
+                    ? "该日没有称重记录，能源费用暂无法分摊到具体入库批次"
+                    : "该日没有称重记录，暂无可用的分摊依据";
         } else {
             if (melting) {
                 // 车间一按库存成本归集：把当日能源按各次合格铜杆重量分到产出入库，
@@ -176,9 +178,9 @@ public class EnergyAllocationService {
                     if (attributed.compareTo(qualified) > 0) {
                         missing.add(new MissingItem(EnergyAllocationModels.CODE_ATTRIBUTION_EXCEEDS_OUTPUT,
                                 SOURCE_PRODUCTION, null, workshopText, date, "orderAllocation",
-                                "订单归属合计 " + format(attributed, EnergyStatModels.TON_SCALE)
-                                        + " 吨已超过当日合格量 " + format(qualified, EnergyStatModels.TON_SCALE)
-                                        + " 吨，请核对归属记录"));
+                                "分到订单的量 " + format(attributed, EnergyStatModels.TON_SCALE)
+                                        + " 吨已超过当天合格产量 " + format(qualified, EnergyStatModels.TON_SCALE)
+                                        + " 吨，无法按订单分摊。请核对「生产记录」中的订单归属数量"));
                         attributions = List.of();
                     } else {
                         for (OrderAttribution attribution : attributions) {
@@ -209,27 +211,27 @@ public class EnergyAllocationService {
                 } else {
                     missing.add(new MissingItem(EnergyAllocationModels.CODE_ORDER_ATTRIBUTION_MISSING,
                             SOURCE_PRODUCTION, null, workshopText, date, "orderAllocation",
-                            "当日合格称重未关联订单归属，需先完成称重归属，否则无法按订单分摊"));
+                            "该日称重记录尚未归属订单，完成归属后才能按订单分摊。请在「生产记录」完成订单归属"));
                 }
             }
 
             if (allocations.isEmpty() && publicShare == null) {
                 status = EnergyAllocationModels.STATUS_PENDING_INPUT;
                 statusNote = melting
-                        ? "当日有合格量但没有逐次称重明细，无法把能源归集到产出入库"
-                        : "当日有合格产出但尚无订单归属，只能给出分母，不能拆分到订单";
+                        ? "该日有合格产量，但缺少逐次称重明细，能源费用无法分摊到具体入库批次"
+                        : "该日有合格产量，但称重记录尚未归属订单，只能算出车间总量，无法分摊到各订单";
             } else if (persisted != null) {
                 status = EnergyAllocationModels.STATUS_ALLOCATED;
-                statusNote = "分摊已写入核算运行 " + persisted.costRunId()
-                        + "，共 " + persisted.rowCount() + " 行，费用已进成本台账";
+                statusNote = "分摊结果已记入第 " + persisted.costRunId()
+                        + " 次核算，共 " + persisted.rowCount() + " 行，费用已计入成本台账";
             } else if (sourcesComplete && dayConfirmed) {
                 status = EnergyAllocationModels.STATUS_PENDING_COSTING;
                 statusNote = published == null
-                        ? "依据齐全，等待核算运行落账并生成成本版本"
-                        : "依据齐全，等待本次分摊写入成本台账后由核算运行生成成本版本";
+                        ? "该日数据齐全，等待核算落账并生成成本版本"
+                        : "该日数据齐全，本次分摊写入成本台账后，核算将生成成本版本";
             } else {
                 status = EnergyAllocationModels.STATUS_PENDING_INPUT;
-                statusNote = "比例已按当前称重给出，但能源来源或当日录全尚未确定，费用不作为最终结果";
+                statusNote = "分摊比例已按现有称重记录算出，但能源读数或当天记录尚不完整，费用暂不作为最终结果";
             }
 
             if (persisted == null) {
@@ -239,9 +241,9 @@ public class EnergyAllocationService {
                                 : "ALLOCATION_NOT_PERSISTED",
                         SOURCE_ENERGY_ALLOCATION, null, workshopText, date, "costRun",
                         published == null
-                                ? "尚未产生核算运行，分摊消耗与费用未落成本台账，也没有核算版本"
-                                : "已有核算运行 " + published.costRunId()
-                                + "，但本次分摊尚未写入分摊行，费用仍未落成本台账"));
+                                ? "该日尚未核算，分摊的用量与费用未写入成本台账。请执行核算后查看成本版本"
+                                : "该日已核算（第 " + published.costRunId()
+                                + " 次），但本次分摊尚未写入，费用仍在成本台账之外。请重新执行核算"));
             }
         }
 
@@ -250,20 +252,39 @@ public class EnergyAllocationService {
                 ? new CostRun(null, null, "NOT_RUN")
                 : new CostRun(String.valueOf(published.costRunId()), published.version(), published.status());
         String totalAmount = amountTotalComplete ? format(amountTotal, EnergyAllocationModels.AMOUNT_SCALE) : null;
+        AllocationRule rule = allocationRule(basis, status);
 
         return new WorkshopDayAllocation(
                 workshopText, workshop.workshopName(), workshop.workshopType(), date,
                 basis, status, statusNote,
                 dayConfirmed
                         ? new DayConfirmation(true, dayStatus.confirmedBy(), dayStatus.confirmedAt(), false,
-                        "当日生产记录已确认录全，分摊比例为最终依据")
+                        "当日生产记录已确认完整，分摊比例为最终依据")
                         : new DayConfirmation(false, null, null,
                         dayStatus != null && dayStatus.invalidated(),
                         dayStatus != null && dayStatus.invalidated()
-                                ? "当日曾确认录全，但之后又发生补录或更正，确认已失效；分摊比例需重新核对"
-                                : "当日生产记录尚未确认录全，分摊比例均为按现有记录的临时结果"),
+                                ? "当日曾确认完整，其后发生补录或更正，确认已失效，分摊比例需重新核对"
+                                : "当日生产记录尚未确认完整，分摊比例均基于现有记录，为临时结果"),
                 denominator, sources, totalAmount, allocations, publicShare,
-                reconciliation, costRun, missing);
+                reconciliation, costRun, rule, missing);
+    }
+
+    /** 规则码与版本。改口径必须改版本号——历史批次要能自述「当时是按哪条规则算的」。 */
+    private static final int RULE_VERSION = 1;
+
+    /** 包内共用：落库端要把同一条规则写进分摊行的来源快照。 */
+    static AllocationRule allocationRule(String basis, String status) {        if (EnergyAllocationModels.STATUS_NO_OUTPUT.equals(status)) {
+            return new AllocationRule("NO_OUTPUT_DAY_COST", RULE_VERSION,
+                    java.util.Map.of("目标", "车间费用", "说明", "当日确认无产出，能源不向订单分摊"));
+        }
+        if (EnergyAllocationModels.BASIS_STOCK_COST.equals(basis)) {
+            return new AllocationRule("QUALIFIED_OUTPUT_WEIGHT", RULE_VERSION,
+                    java.util.Map.of("分母", "当日全部合格量", "目标", "各次产出入库",
+                            "说明", "能源随入库计入铜杆成本，再由领用带到下游"));
+        }
+        return new AllocationRule("ORDER_ATTRIBUTED_WEIGHT", RULE_VERSION,
+                java.util.Map.of("分母", "当日全部合格量", "分子", "订单归属量",
+                        "余额", "计入公共份额", "说明", "未归属订单的产量对应能源留在公共成本"));
     }
 
     /**
@@ -283,15 +304,15 @@ public class EnergyAllocationService {
         if (price == null) {
             missing.add(new MissingItem(EnergyAllocationModels.CODE_PRICE_MISSING,
                     "ENERGY_PRICE", null, workshopText, date, energyType,
-                    "该车间当日没有适用单价，费用无法计算"));
+                    "该日没有生效单价，费用无法计算。请到「能源价格」补录"));
         }
 
         if (meters.isEmpty()) {
             missing.add(new MissingItem(EnergyUsageResolver.CODE_METER_NOT_CONFIGURED,
                     "ENERGY_METER", null, workshopText, date, energyType,
-                    "缺少对应车间的" + energyName + "总表计量，未以设备分表替代"));
+                    "本车间未配置" + energyName + "总表，当日该项用量无法统计。设备分表不作为车间用量顶替，请确认是否需新增总表"));
             return new EnergyDaySource(energyType, energyName, unit, null, null, null,
-                    EnergyStatModels.MISSING, null, null, null, price, null, missing);
+                    EnergyStatModels.MISSING, null, null, null, price, null, null, missing);
         }
 
         List<Long> sensorIds = meters.stream().map(MeterRow::sensorId).toList();
@@ -314,11 +335,23 @@ public class EnergyAllocationService {
                     .multiply(usage.value()), EnergyAllocationModels.AMOUNT_SCALE);
         }
 
+        // 起止表码只在「一台表、一整个天、两端读数都在」时才有意义：多表并行计量时，
+        // 起止两个表码分属不同的表，相减没有意义，宁可不显示也不给一组会对不上账的数字。
+        EnergySourceRepository.DayReading singleDay = meters.size() == 1
+                ? dayIndex.getOrDefault(meters.get(0).sensorId(), Map.of()).get(date)
+                : null;
+        MeterReadingTrace span = singleDay == null || singleDay.span() == null ? null
+                : new MeterReadingTrace(
+                        format(singleDay.span().startCode(), EnergyStatModels.CONSUMPTION_SCALE),
+                        format(singleDay.span().endCode(), EnergyStatModels.CONSUMPTION_SCALE),
+                        format(singleDay.span().multiplier(), EnergyStatModels.CONSUMPTION_SCALE),
+                        singleDay.span().segments());
+
         return new EnergyDaySource(energyType, energyName, unit, meter,
                 format(usage.value(), EnergyStatModels.CONSUMPTION_SCALE),
                 format(usage.known(), EnergyStatModels.CONSUMPTION_SCALE),
                 usage.completeness(), usage.qualityStatus(), usage.calculationMethod(),
-                usage.refreshTime(), price, amount, missing);
+                usage.refreshTime(), price, amount, span, missing);
     }
 
     /** 按比例拆一项能源的消耗与费用；源值不完整时整项留空，不用已知部分估算。 */
@@ -370,12 +403,49 @@ public class EnergyAllocationService {
             BigDecimal shared = publicShare == null ? BigDecimal.ZERO : shareOf(source.energyType(), publicShare);
             if (allocated == null || shared == null) continue;
             BigDecimal difference = new BigDecimal(source.consumption()).subtract(allocated).subtract(shared);
+
+            // 金额同口径再核一次：用量平不代表金额平，而金额才是进成本台账的那个数。
+            // 任一项算不出来就整行金额留空，不用缺测数据凑一个「差 0.00」。
+            String sourceAmount = source.amountYuan();
+            BigDecimal allocatedAmount = sumShareAmount(source.energyType(), allocations);
+            BigDecimal sharedAmount = publicShare == null ? BigDecimal.ZERO
+                    : shareAmountOf(source.energyType(), publicShare);
+            String allocatedAmountText = null;
+            String sharedAmountText = null;
+            String amountDifference = null;
+            if (sourceAmount != null && allocatedAmount != null && sharedAmount != null) {
+                allocatedAmountText = format(allocatedAmount, EnergyAllocationModels.AMOUNT_SCALE);
+                sharedAmountText = format(sharedAmount, EnergyAllocationModels.AMOUNT_SCALE);
+                amountDifference = format(new BigDecimal(sourceAmount)
+                        .subtract(allocatedAmount).subtract(sharedAmount), EnergyAllocationModels.AMOUNT_SCALE);
+            }
+
             rows.add(new EnergyReconciliation(source.energyType(), source.unit(),
                     source.consumption(), format(allocated, EnergyStatModels.CONSUMPTION_SCALE),
                     format(shared, EnergyStatModels.CONSUMPTION_SCALE),
-                    format(difference, EnergyStatModels.CONSUMPTION_SCALE)));
+                    format(difference, EnergyStatModels.CONSUMPTION_SCALE),
+                    sourceAmount, allocatedAmountText, sharedAmountText, amountDifference));
         }
         return rows;
+    }
+
+    private static BigDecimal sumShareAmount(String energyType, List<AllocationShare> allocations) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (AllocationShare share : allocations) {
+            BigDecimal value = shareAmountOf(energyType, share);
+            if (value == null) return null;
+            total = total.add(value);
+        }
+        return total;
+    }
+
+    private static BigDecimal shareAmountOf(String energyType, AllocationShare share) {
+        for (ShareEnergy energy : share.energies()) {
+            if (energy.energyType().equals(energyType)) {
+                return energy.amountYuan() == null ? null : new BigDecimal(energy.amountYuan());
+            }
+        }
+        return null;
     }
 
     private static BigDecimal sumShare(String energyType, List<AllocationShare> allocations) {

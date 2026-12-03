@@ -2,12 +2,15 @@ package cn.copper.phase2.energy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
+import java.sql.Date;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -15,6 +18,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Optional;
 
 /**
@@ -72,6 +76,23 @@ public class EnergySourceRepository {
             SELECT sensor_id, statistic_date, consumption, quality_status, refresh_time
               FROM dws_energy_day
              WHERE sensor_id IN (%s) AND statistic_date BETWEEN ? AND ?
+            """;
+
+    /**
+     * 区间内是否有日读数。筛选条件与 {@link #SELECT_METERS} 同口径：
+     * 只有车间级总表（非子表计、已启用）的读数才代表「这个车间这一天真的用了这份能源」。
+     */
+    private static final String COUNT_CONSUMPTION = """
+            SELECT COUNT(*)
+              FROM dws_energy_day d
+              JOIN dim_sensor s ON s.sensor_id = d.sensor_id
+              JOIN dim_energy_type t ON t.energy_type_id = s.energy_type_id
+             WHERE t.energy_code IN (%s)
+               AND t.enabled = 1
+               AND s.enabled = 1
+               AND s.energy_scope_type = 'WORKSHOP'
+               AND s.parent_energy_sensor_id IS NULL
+               AND d.statistic_date >= ?
             """;
 
     private static final String SELECT_HOURS = """
@@ -144,18 +165,56 @@ public class EnergySourceRepository {
              ORDER BY fa.order_id
             """;
 
-    private final JdbcTemplate jdbc;
+    /**
+     * 用量从哪里来。
+     *
+     * <p>{@code READING}（默认）：二期自己拿表计累计读数相减。这是表计本来的工作方式，
+     * 换表、倍率、漏抄都能在这里处理。</p>
+     * <p>{@code DWS}：退回读一期算好的差值结果。只在读数层出问题、需要立刻恢复页面时打开，
+     * 打开后页面上的数会不经读数差而直接来自一期，届时两个来源的差异要写清楚。</p>
+     */
+    static final String SOURCE_READING = "READING";
+    static final String SOURCE_DWS = "DWS";
 
-    public EnergySourceRepository(JdbcTemplate jdbc) {
+    private final JdbcTemplate jdbc;
+    private final MeterReadingRepository readingRepository;
+    private final String usageSource;
+
+    public EnergySourceRepository(JdbcTemplate jdbc,
+                                  MeterReadingRepository readingRepository,
+                                  @Value("${phase2.energy.usage-source:READING}") String usageSource) {
         this.jdbc = jdbc;
+        this.readingRepository = readingRepository;
+        this.usageSource = usageSource == null ? SOURCE_READING : usageSource.trim().toUpperCase();
     }
 
     public record WorkshopRow(long workshopId, String workshopName, String workshopType) {}
 
     public record MeterRow(long sensorId, String sensorCode, String sensorName, String energyCode) {}
 
+    /**
+     * 一天用量与它的来路。
+     *
+     * @param span 这一天的用量由哪两笔表码相减得来的；没有读数来路（走一期日值时）为 null
+     */
     public record DayReading(long sensorId, LocalDate statisticDate, BigDecimal consumption,
-                             String qualityStatus, OffsetDateTime refreshTime) {}
+                             String qualityStatus, OffsetDateTime refreshTime, MeterSpan span) {
+
+        /** 没有表码来路的构造：只用已知用量，页面不显示起止码。 */
+        public DayReading(long sensorId, LocalDate statisticDate, BigDecimal consumption,
+                          String qualityStatus, OffsetDateTime refreshTime) {
+            this(sensorId, statisticDate, consumption, qualityStatus, refreshTime, null);
+        }
+    }
+
+    /**
+     * 一段用量在表计上的取数位置：起止表码、差值与倍率。
+     *
+     * <p>工业现场对账时，只报「用了多少度」是说不清的，要能指出「从哪一笔读到哪一笔」。
+     * {@code segments} 大于 1 表示期间换过表，用量是几块表分段相减后累加的，
+     * 此时起止两个表码属于不同的表，不能直接相减，页面需要说明。</p>
+     */
+    public record MeterSpan(BigDecimal startCode, BigDecimal endCode, BigDecimal multiplier, int segments) {}
 
     public record HourReading(long sensorId, OffsetDateTime bucketTime, BigDecimal consumption,
                               String qualityStatus, String calculationMethod, OffsetDateTime refreshTime) {}
@@ -183,10 +242,7 @@ public class EnergySourceRepository {
      * 只在这里映射，上层一律使用二期编码，避免同一个能源在系统里出现两套名字。
      */
     public List<MeterRow> meters(long workshopId, String energyType) {
-        List<String> codes = switch (energyType) {
-            case "GAS" -> List.of("GAS", "COAL_GAS");
-            default -> List.of(energyType);
-        };
+        List<String> codes = energyCodes(energyType);
         String placeholders = String.join(",", Collections.nCopies(codes.size(), "?"));
         List<Object> args = new ArrayList<>();
         args.add(workshopId);
@@ -196,8 +252,111 @@ public class EnergySourceRepository {
                 rs.getString("energy_code")), args.toArray());
     }
 
+    /**
+     * 该能源（可选限定车间）在区间内是否真有日读数。
+     *
+     * <p>用来判断一次价格变更是否涉及已发生的核算区间：区间内一天读数都没有，
+     * 说明这个价格还没有被任何分摊用到，状态应是「未涉及核算区间」而不是「待补算」——
+     * 后者会让人去找一个根本不存在的待办。</p>
+     *
+     * <p>表计口径与 {@link #meters} 完全一致（车间级总表、非子表计、已启用），
+     * 否则会把设备分表的读数误当成「用得上这个价格」。</p>
+     *
+     * @param workshopId 为 null 表示不限车间（通用价对全部车间生效）
+     * @param to         为 null 表示不设终点（价格一直生效到下次调价）
+     */
+    public boolean hasConsumption(String energyType, Long workshopId, LocalDate from, LocalDate to) {
+        List<String> codes = energyCodes(energyType);
+        String placeholders = String.join(",", Collections.nCopies(codes.size(), "?"));
+        StringBuilder sql = new StringBuilder(COUNT_CONSUMPTION.formatted(placeholders));
+        List<Object> args = new ArrayList<>(codes);
+        args.add(Date.valueOf(from));
+        if (to != null) {
+            sql.append(" AND d.statistic_date <= ?");
+            args.add(Date.valueOf(to));
+        }
+        if (workshopId != null) {
+            sql.append(" AND s.energy_workshop_id = ?");
+            args.add(workshopId);
+        }
+        Integer count = jdbc.queryForObject(sql.toString(), Integer.class, args.toArray());
+        return count != null && count > 0;
+    }
+
+    /**
+     * 一期编码映射：煤气在部分表里叫 {@code COAL_GAS}，二期统一为 {@code GAS}。
+     * 只在这里映射，上层一律使用二期编码，避免同一个能源在系统里出现两套名字。
+     */
+    private static List<String> energyCodes(String energyType) {
+        return switch (energyType) {
+            case "GAS" -> List.of("GAS", "COAL_GAS");
+            default -> List.of(energyType);
+        };
+    }
+
+    /**
+     * 日用量：一天两端的表码相减。
+     *
+     * <p>这里刻意不用「24 个小时用量相加」。加法只有在每小时都恰好有读数时才成立，
+     * 中间漏抄一次就永远缺一格；减法只看当天 00:00 与次日 00:00 两笔读数，漏抄不影响总量。
+     * 端点缺任一笔就<b>不产生行</b>，由上层报「无读数」，而不是拿半天的小时数顶上。</p>
+     */
     public List<DayReading> dayReadings(List<Long> sensorIds, LocalDate from, LocalDate to) {
         if (sensorIds.isEmpty()) return List.of();
+        if (SOURCE_DWS.equals(usageSource)) return dwsDayReadings(sensorIds, from, to);
+
+        Map<Long, NavigableMap<LocalDateTime, MeterReadingRepository.Reading>> index =
+                readingRepository.index(sensorIds, from.atStartOfDay(), to.plusDays(1).atStartOfDay());
+        List<DayReading> out = new ArrayList<>();
+        for (Map.Entry<Long, NavigableMap<LocalDateTime, MeterReadingRepository.Reading>> entry : index.entrySet()) {
+            for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
+                LocalDate day = date;
+                MeterReadingDiff.between(entry.getValue(), day.atStartOfDay(), day.plusDays(1).atStartOfDay())
+                        .ifPresent(usage -> out.add(new DayReading(entry.getKey(), day, usage.value(),
+                                EnergyUsageResolver.GOOD, readingRepository.recordedAt(usage.end()),
+                                new MeterSpan(usage.start().cumulative(), usage.end().cumulative(),
+                                        usage.end().multiplier(), usage.segments()))));
+            }
+        }
+        return out;
+    }
+
+    /** 区间取 [from 00:00, to+1 00:00)，避免把 to 之后的小时误算进来。 */
+    public List<HourReading> hourReadings(List<Long> sensorIds, LocalDate from, LocalDate to) {
+        if (sensorIds.isEmpty()) return List.of();
+        if (SOURCE_DWS.equals(usageSource)) return dwsHourReadings(sensorIds, from, to);
+
+        LocalDateTime start = from.atStartOfDay();
+        LocalDateTime end = to.plusDays(1).atStartOfDay();
+        Map<Long, NavigableMap<LocalDateTime, MeterReadingRepository.Reading>> index =
+                readingRepository.index(sensorIds, start, end);
+        List<HourReading> out = new ArrayList<>();
+        for (Map.Entry<Long, NavigableMap<LocalDateTime, MeterReadingRepository.Reading>> entry : index.entrySet()) {
+            for (LocalDateTime hour = start; hour.isBefore(end); hour = hour.plusHours(1)) {
+                LocalDateTime bucket = hour;
+                MeterReadingDiff.between(entry.getValue(), bucket, bucket.plusHours(1))
+                        .ifPresent(usage -> out.add(new HourReading(entry.getKey(),
+                                bucket.atZone(ZONE).toOffsetDateTime(), usage.value(),
+                                EnergyUsageResolver.GOOD, EnergyUsageResolver.METHOD_READING_DIFF,
+                                readingRepository.recordedAt(usage.end()))));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 读数索引，供「窗口两端直接相减」使用。
+     *
+     * <p>时段统计不该依赖小时行：08:00 与 18:00 两端读数都在，就能直接算出这 10 小时；
+     * 哪怕抄表间隔是 4 小时、中间根本没有小时读数，也一样算得出。</p>
+     */
+    public Map<Long, NavigableMap<LocalDateTime, MeterReadingRepository.Reading>> readingIndex(
+            List<Long> sensorIds, LocalDateTime from, LocalDateTime to) {
+        if (sensorIds.isEmpty() || SOURCE_DWS.equals(usageSource)) return Map.of();
+        return readingRepository.index(sensorIds, from, to);
+    }
+
+    private List<DayReading> dwsDayReadings(List<Long> sensorIds, LocalDate from, LocalDate to) {
         List<Object> args = new ArrayList<>(sensorIds);
         args.add(from);
         args.add(to);
@@ -210,9 +369,7 @@ public class EnergySourceRepository {
                 args.toArray());
     }
 
-    /** 区间取 [from 00:00, to+1 00:00)，避免把 to 之后的小时误算进来。 */
-    public List<HourReading> hourReadings(List<Long> sensorIds, LocalDate from, LocalDate to) {
-        if (sensorIds.isEmpty()) return List.of();
+    private List<HourReading> dwsHourReadings(List<Long> sensorIds, LocalDate from, LocalDate to) {
         List<Object> args = new ArrayList<>(sensorIds);
         args.add(from.atStartOfDay(ZONE).toOffsetDateTime());
         args.add(to.plusDays(1).atStartOfDay(ZONE).toOffsetDateTime());
@@ -328,6 +485,32 @@ public class EnergySourceRepository {
                         rs.getBigDecimal("qualified_quantity_ton")),
                 workshopId, date);
     }
+
+    /**
+     * 某一能源在某车间某天的适用单价。
+     *
+     * <p>车间价优先，没有车间价才回退通用价，再按生效日取最新一条——和当日分摊、
+     * 订单成本取的是同一条价。总量统计若另写一套取价，两个页面就会对不上账，
+     * 而且没人能说清哪个才算数。</p>
+     */
+    private static final String MATCH_PRICE = """
+            SELECT unit_code, unit_price_yuan_per_unit
+              FROM p2_energy_price
+             WHERE energy_type = ? AND is_current = 1 AND effective_date <= ?
+               AND (workshop_id = ? OR workshop_id IS NULL)
+             ORDER BY (workshop_id IS NULL) ASC, effective_date DESC, energy_price_id DESC
+             LIMIT 1
+            """;
+
+    /** 当日适用单价；没有可用价时返回空，由上层明确说「费用算不出来」，不按 0 计。 */
+    public Optional<PriceHit> matchPrice(String energyType, long workshopId, LocalDate actualDate) {
+        return jdbc.query(MATCH_PRICE, (rs, row) -> new PriceHit(
+                        rs.getString("unit_code"),
+                        rs.getBigDecimal("unit_price_yuan_per_unit")),
+                energyType, Date.valueOf(actualDate), workshopId).stream().findFirst();
+    }
+
+    public record PriceHit(String unitCode, BigDecimal unitPrice) {}
 
     public record OutputDay(long workshopId, LocalDate actualDate) {}
 

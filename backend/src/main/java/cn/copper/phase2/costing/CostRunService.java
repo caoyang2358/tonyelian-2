@@ -48,7 +48,7 @@ public class CostRunService {
     public Map<String, Object> recalculate(Map<String, Object> body) {
         String requestId = text(body, "requestId");
         String operator = requiredText(body, "operatorName", "经办人为必填项。");
-        String reason = requiredText(body, "reason", "补算必须写明原因，便于追溯这次为什么重算。");
+        String reason = requiredText(body, "reason", "必须填写重算原因，以便追溯本次重算的依据。");
         if (operator.length() > 100) {
             throw BusinessException.invalid("operatorName", "经办人不得超过 100 个字符。");
         }
@@ -145,8 +145,8 @@ public class CostRunService {
         receipt.put("energyAllocationRows", allocationRows);
         receipt.put("sourceRevisionChecked", !revisionRequested ? null : Boolean.FALSE);
         receipt.put("note", revisionRequested
-                ? "本版没有来源修订号，无法核对「计算期间来源是否变化」；结果按读取时刻的事实计算，已在缺项中标明。"
-                : "同步补算：结果已提交，可直接查询。");
+                ? "上游数据无修订标识，无法确认核算期间数据是否发生变更；已在下方缺失项中标注。"
+                : "核算已完成，可查看核算结果。");
         return receipt;
     }
 
@@ -274,7 +274,42 @@ public class CostRunService {
             materialSnapshot.add(item);
         }
         snapshot.put("materials", materialSnapshot);
+        snapshot.put("restoredCost", restoredCost(outcome));
         return snapshot;
+    }
+
+    /**
+     * 订单成本项里「其中：车间一能源」的还原额。
+     *
+     * <p>写进核算批次的输入快照而不是订单计费项表：它不是一个独立的成本项，
+     * 写进 {@code p2_order_cost_item} 会被当成一笔费用再加一遍。放在这里还有两个好处：
+     * 规则与版本随之固化（明年换算法时旧批次仍能自述），并且不改表结构。</p>
+     */
+    private static Map<String, Object> restoredCost(CostEngine.Outcome outcome) {
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("code", CostModels.RESTORE_RULE_ENERGY_IN_MATERIAL);
+        rule.put("version", CostModels.RESTORE_RULE_VERSION);
+        rule.put("basis", "车间一能源按各次合格量摊入铜杆入库成本，随后按加权平均随领用、成品归属进入订单");
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (CostEngine.OrderDraft draft : outcome.orders()) {
+            CostEngine.RestoredCost restored = draft.restored();
+            if (restored == null) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("sourceKey", draft.sourceKey());
+            item.put("orderId", draft.orderId());
+            item.put("code", restored.code());
+            item.put("energyYuan", CostModels.money(restored.amountYuan()));
+            item.put("complete", restored.complete());
+            item.put("missingItems", restored.missingItems());
+            items.add(item);
+        }
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("rule", rule);
+        block.put("items", items);
+        return block;
     }
 
     private Prepared prepare(ScopeRequest request) {

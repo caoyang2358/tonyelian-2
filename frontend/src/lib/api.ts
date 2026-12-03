@@ -1071,6 +1071,8 @@ export interface EnergyPriceWriteValues {
 export interface EnergyPriceWriteResult extends EnergyPriceWriteValues {
   priceId: string; version: number; scope: EnergyScope;
   costRunId: string | null; affectedScope: AffectedScope;
+  /** 新增价格不自动补算，实际只会是「待补算」或「未涉及核算区间」。 */
+  status: CostingStatus;
 }
 
 /** E06 更正结果。原价格仍保留，新价格经 supersedesPriceId 指向它。 */
@@ -1163,15 +1165,23 @@ export function mapEnergyPriceWriteResult(value: unknown): EnergyPriceWriteResul
     unitPriceYuanPerUnit: str(data.unitPriceYuanPerUnit, '单价'),
     costRunId: data.costRunId == null ? null : str(data.costRunId, '核算运行ID'),
     affectedScope: mapAffectedScope(data.affectedScope),
+    status: costingStatusOf(data.status),
   };
+}
+
+/** 价格变更后的核算状态。三态之外的值一律视为接口契约被破坏。 */
+export type CostingStatus = 'PENDING' | 'COMPLETE' | 'NOT_APPLICABLE';
+
+function costingStatusOf(value: unknown): CostingStatus {
+  const status = str(value, '核算状态');
+  if (status !== 'PENDING' && status !== 'COMPLETE' && status !== 'NOT_APPLICABLE') {
+    throw new ApiError(`核算状态「${status}」不在约定范围内。`, 'INVALID_RESPONSE');
+  }
+  return status;
 }
 
 export function mapEnergyPriceCorrectionResult(value: unknown): EnergyPriceCorrectionResult {
   const data = record(value, '更正价格结果');
-  const status = str(data.status, '核算状态');
-  if (status !== 'PENDING' && status !== 'COMPLETE' && status !== 'NOT_APPLICABLE') {
-    throw new ApiError(`核算状态「${status}」不在约定范围内。`, 'INVALID_RESPONSE');
-  }
   return {
     previousPriceId: id(data.previousPriceId, '原价格ID'),
     priceId: id(data.priceId, '新价格ID'),
@@ -1180,7 +1190,7 @@ export function mapEnergyPriceCorrectionResult(value: unknown): EnergyPriceCorre
     changeLogId: id(data.changeLogId, '变更记录ID'),
     affectedScope: mapAffectedScope(data.affectedScope),
     costRunId: data.costRunId == null ? null : str(data.costRunId, '核算运行ID'),
-    status,
+    status: costingStatusOf(data.status),
   };
 }
 
@@ -1205,6 +1215,10 @@ export interface EnergyQuantity {
   unit: string;
   value: string | null;
   knownValue: string | null;
+  /** 费用；仅整段用量完整且每天都有单价时才有值，否则为 null（缺一天就不给，避免看着像花得少）。 */
+  amountYuan: string | null;
+  /** 按已知用量算出的费用；整段只要有一天缺价就为 null。 */
+  knownAmountYuan: string | null;
   completeness: EnergyCompleteness;
   missingItems: EnergyMissingItem[];
 }
@@ -1218,9 +1232,24 @@ export interface WorkshopEnergyTotals {
   qualifiedOutput: EnergyQuantity;
 }
 
+/**
+ * 一段统计时间窗的总量。
+ *
+ * `from`/`to` 精确到整点，`to` 含该整点小时：`2026-11-20T23:00` 表示统计到当日 24:00。
+ * `hours` 是这段窗口实际覆盖的小时数，界面直接用它说清「统计了多久」。
+ */
 export interface EnergyTotalsResult {
   from: string;
   to: string;
+  hours: number;
+  /**
+   * 能源数据的当前时刻，由服务端给出。
+   *
+   * 页面上的「今日」「本月至今」以它为准，而不读浏览器时钟：演示环境把数据的当前时刻
+   * 设在某一天，若按浏览器时钟算「今日」，会拿一个数据里早已成为历史的日期去问，
+   * 得到「今天整天已完成」这种明显不成立的结论。
+   */
+  dataNow: string;
   workshops: WorkshopEnergyTotals[];
 }
 
@@ -1228,9 +1257,16 @@ export interface EnergyTotalsQuery { from: string; to: string; workshopId?: stri
 
 export interface EnergyMeterIdentity { sensorId: string; sensorCode: string; sensorName: string }
 
-/** 一个日来源槽。meter 为 null 表示该日没有可用表计（缺计量），不是"表计信息加载失败"。 */
+/**
+ * 一个日来源槽。meter 为 null 表示该日没有可用表计（缺计量），不是"表计信息加载失败"。
+ *
+ * `windowStart`/`windowEnd` 是该行实际统计的时段（左闭右开）：区间首尾不足整天时，
+ * 这一行的数只覆盖这个时段里的小时，不是整天值。
+ */
 export interface EnergyDailyConsumption {
   actualDate: string;
+  windowStart: string;
+  windowEnd: string;
   workshopId: string;
   workshopName: string | null;
   energyType: EnergyType;
@@ -1280,6 +1316,15 @@ export interface EnergyPriceSnapshot {
 }
 
 /** 当日一类能源的来源、价格与费用。consumption 为 null 时 amountYuan 必为 null。 */
+/** 用量在表计上的取数位置：从哪一笔表码读到哪一笔。没有读数来路时为 null。 */
+export interface EnergyMeterSpan {
+  startCode: string;
+  endCode: string;
+  multiplier: string;
+  /** 大于 1 表示期间换过表，起止两个表码分属不同的表，不能直接相减。 */
+  segments: number;
+}
+
 export interface EnergyDaySource {
   energyType: EnergyType;
   energyTypeName: string | null;
@@ -1293,6 +1338,7 @@ export interface EnergyDaySource {
   refreshTime: string | null;
   price: EnergyPriceSnapshot | null;
   amountYuan: string | null;
+  meterSpan: EnergyMeterSpan | null;
   missingItems: EnergyMissingItem[];
 }
 
@@ -1303,7 +1349,7 @@ export interface EnergyShareEnergy {
   amountYuan: string | null;
 }
 
-/** 一个分摊对象；订单、公共份额与产出入库同构，靠 targetType 区分。 */
+/** 一个分摊对象；订单、未归属订单与产出入库同构，靠 targetType 区分。 */
 export interface EnergyAllocationShare {
   targetType: string;
   targetKey: string | null;
@@ -1323,6 +1369,18 @@ export interface EnergyReconciliation {
   allocatedConsumption: string | null;
   publicConsumption: string | null;
   difference: string | null;
+  /** 金额也核一遍：用量平不代表金额平，而金额才是进成本台账的那个数。 */
+  sourceAmountYuan: string | null;
+  allocatedAmountYuan: string | null;
+  publicAmountYuan: string | null;
+  amountDifferenceYuan: string | null;
+}
+
+/** 分摊规则：这一次按什么分的，以及规则版本。没有版本的分摊结果无法解释。 */
+export interface EnergyAllocationRule {
+  code: string;
+  version: number;
+  params: Record<string, string>;
 }
 
 export interface EnergyDayConfirmation {
@@ -1359,6 +1417,7 @@ export interface EnergyWorkshopDayAllocation {
   publicShare: EnergyAllocationShare | null;
   reconciliation: EnergyReconciliation[];
   costRun: {costRunId: string | null; version: number | null; status: string | null};
+  allocationRule: EnergyAllocationRule | null;
   missingItems: EnergyMissingItem[];
 }
 
@@ -1395,17 +1454,32 @@ function mapEnergyQuantity(value: unknown, name: string): EnergyQuantity {
     unit: str(row.unit, `${name}单位`),
     value: nullableStr(row.value, `${name}数值`),
     knownValue: nullableStr(row.knownValue, `${name}已知部分`),
+    amountYuan: nullableStr(row.amountYuan, `${name}费用`),
+    knownAmountYuan: nullableStr(row.knownAmountYuan, `${name}已知部分费用`),
     completeness: completenessOf(row.completeness),
     missingItems: mapMissingItems(row.missingItems),
   };
 }
 
-export function mapEnergyTotals(value: unknown): EnergyTotalsResult {
-  const data = record(value, '能源总量');
+/** 系统认为的「现在」。`pinned` 为 true 表示真实时钟还没走到这里，是演示基准时间。 */
+export interface DataClockView { dataNow: string; today: string; pinned: boolean }
+
+export function mapDataClock(value: unknown): DataClockView {
+  const data = record(value, '数据当前时刻');
+  return {
+    dataNow: str(data.dataNow, '数据当前时刻'),
+    today: str(data.today, '今天'),
+    pinned: data.pinned === true,
+  };
+}
+
+export function mapEnergyTotals(value: unknown): EnergyTotalsResult {  const data = record(value, '能源总量');
   if (!Array.isArray(data.workshops)) throw new ApiError('能源总量缺少工作车间列表。', 'INVALID_RESPONSE');
   return {
-    from: str(data.from, '起始日'),
-    to: str(data.to, '结束日'),
+    from: str(data.from, '起始时间'),
+    to: str(data.to, '结束时间'),
+    hours: integer(data.hours, '统计小时数'),
+    dataNow: str(data.dataNow, '数据当前时刻'),
     workshops: data.workshops.map((entry: unknown) => {
       const row = record(entry, '车间总量');
       return {
@@ -1429,6 +1503,8 @@ export function mapEnergyDailyConsumptionPage(value: unknown): EnergyDailyConsum
       const row = record(entry, '日来源');
       return {
         actualDate: str(row.actualDate, '实际日'),
+        windowStart: str(row.windowStart, '统计时段起点'),
+        windowEnd: str(row.windowEnd, '统计时段终点'),
         workshopId: id(row.workshopId, '车间ID'),
         workshopName: nullableStr(row.workshopName, '车间名称'),
         energyType: energyTypeOf(row.energyType),
@@ -1498,6 +1574,15 @@ function mapDaySource(value: unknown): EnergyDaySource {
     refreshTime: nullableStr(row.refreshTime, '刷新时间'),
     price: mapPriceSnapshot(row.price),
     amountYuan: nullableStr(row.amountYuan, '费用'),
+    meterSpan: row.meterSpan == null ? null : (() => {
+      const span = record(row.meterSpan, '起止表码');
+      return {
+        startCode: str(span.startCode, '起表码'),
+        endCode: str(span.endCode, '止表码'),
+        multiplier: str(span.multiplier, '倍率'),
+        segments: integer(span.segments, '换表段数'),
+      };
+    })(),
     missingItems: mapMissingItems(row.missingItems),
   };
 }
@@ -1530,7 +1615,7 @@ function mapAllocationShare(value: unknown): EnergyAllocationShare {
 export function mapWorkshopDayAllocation(value: unknown): EnergyWorkshopDayAllocation {
   const data = record(value, '当日分摊');
   const confirmation = record(data.dayConfirmation, '当日录全确认');
-  const denominator = record(data.denominator, '分摊分母');
+  const denominator = record(data.denominator, '分摊基数');
   const costRun = record(data.costRun, '核算运行');
   const reconciliation = Array.isArray(data.reconciliation) ? data.reconciliation : [];
   return {
@@ -1566,6 +1651,10 @@ export function mapWorkshopDayAllocation(value: unknown): EnergyWorkshopDayAlloc
         allocatedConsumption: nullableStr(row.allocatedConsumption, '订单合计'),
         publicConsumption: nullableStr(row.publicConsumption, '公共合计'),
         difference: nullableStr(row.difference, '差额'),
+        sourceAmountYuan: nullableStr(row.sourceAmountYuan, '来源金额'),
+        allocatedAmountYuan: nullableStr(row.allocatedAmountYuan, '订单金额合计'),
+        publicAmountYuan: nullableStr(row.publicAmountYuan, '公共金额合计'),
+        amountDifferenceYuan: nullableStr(row.amountDifferenceYuan, '金额差额'),
       };
     }),
     costRun: {
@@ -1573,11 +1662,28 @@ export function mapWorkshopDayAllocation(value: unknown): EnergyWorkshopDayAlloc
       version: costRun.version == null ? null : count(costRun.version, '核算版本'),
       status: nullableStr(costRun.status, '核算状态'),
     },
+    allocationRule: data.allocationRule == null ? null : mapAllocationRule(data.allocationRule),
     missingItems: mapMissingItems(data.missingItems),
   };
 }
 
-// ------------------------------------------------ 库存成本与订单核算（S2-K01—K04）
+/** 规则参数是「名字 → 口径」，值一律当字符串读：不参与计算，只用来解释。 */
+function mapAllocationRule(value: unknown): EnergyAllocationRule {
+  const rule = record(value, '分摊规则');
+  const params: Record<string, string> = {};
+  if (rule.params && typeof rule.params === 'object') {
+    Object.entries(rule.params as Record<string, unknown>).forEach(([key, entry]) => {
+      if (entry != null) params[key] = String(entry);
+    });
+  }
+  return {
+    code: str(rule.code, '规则代号'),
+    version: integer(rule.version, '规则版本'),
+    params,
+  };
+}
+
+// ------------------------------------------------ 库存成本与订单成本测算（S2-K01—K04）
 
 /**
  * 成本模块的缺项只有码和中文说明，不带能源缺项那套来源范围。
@@ -1663,7 +1769,7 @@ export interface CostLedgerQuery {
   from?: string; to?: string; page?: number; pageSize?: number;
 }
 
-/** 一张订单的核算行。profitDisplayable 为 false 时利润必须留空并说明原因。 */
+/** 一张订单的测算行。profitDisplayable 为 false 时差额必须留空并说明原因。 */
 export interface CostOrderItem {
   orderId: string;
   orderNo: string;
@@ -1697,6 +1803,19 @@ export interface CostOrderPage extends PageResult<CostOrderItem> {
 
 export interface CostOrderQuery { orderId?: string; accountingState?: string; page?: number; pageSize?: number }
 
+/**
+ * 成本项的「其中」还原额。
+ *
+ * <p>它不是一笔新费用：金额已包含在所属成本项里，单独列出来只为回答
+ * 「这项成本里有多少是车间一的电水气」。因此它不计入任何合计。</p>
+ */
+export interface CostRestoredCost {
+  code: string | null;
+  amountYuan: string | null;
+  complete: boolean;
+  missingItems: CostMissingItem[];
+}
+
 /** 订单下的一条计费项：领杆或车间能源，金额即该项计入订单的成本。 */
 export interface CostOrderCostItem {
   orderCostItemId: string;
@@ -1707,6 +1826,8 @@ export interface CostOrderCostItem {
   stockCostLedgerId: string | null;
   energyAllocationId: string | null;
   missingItems: CostMissingItem[];
+  /** 这一笔里含多少车间一能源；该项不涉及或拆不出来时为 null。 */
+  restored: CostRestoredCost | null;
 }
 
 export interface CostOrderDetail {
@@ -1728,6 +1849,18 @@ export interface CostOrderDetail {
   };
   cost: {knownCostAmountYuan: string | null; totalCostAmountYuan: string | null; costRunId: string | null};
   costItems: CostOrderCostItem[];
+  /**
+   * 整单「其中：车间一能源」。与 costItems 同级，不进 cost 合计、也不进 missingItems：
+   * 它拆不出来只说明拆分口径不完整，不代表成本本身缺失。
+   */
+  restoredCost: {
+    code: string;
+    label: string;
+    amountYuan: string | null;
+    complete: boolean;
+    rule: EnergyAllocationRule | null;
+    missingItems: CostMissingItem[];
+  } | null;
   missingItems: CostMissingItem[];
   /** 完整成本仍缺项时为 true：页面据此说明「补齐后重算」而不是「成本为零」。 */
   recalculationPending: boolean;
@@ -2002,11 +2135,11 @@ export function mapCostLedgerPage(value: unknown): CostLedgerPage {
 }
 
 export function mapCostOrderPage(value: unknown): CostOrderPage {
-  const data = record(value, '订单核算');
-  if (!Array.isArray(data.items)) throw new ApiError('订单核算缺少列表。', 'INVALID_RESPONSE');
+  const data = record(value, '订单成本测算');
+  if (!Array.isArray(data.items)) throw new ApiError('订单成本测算缺少列表。', 'INVALID_RESPONSE');
   return {
     items: data.items.map((entry: unknown) => {
-      const row = record(entry, '订单核算行');
+      const row = record(entry, '订单成本测算行');
       return {
         orderId: id(row.orderId, '订单ID'),
         orderNo: str(row.orderNo, '订单号'),
@@ -2023,9 +2156,9 @@ export function mapCostOrderPage(value: unknown): CostOrderPage {
         applicableAmountYuan: nullableStr(row.applicableAmountYuan, '适用金额'),
         knownCostAmountYuan: nullableStr(row.knownCostAmountYuan, '已知成本'),
         totalCostAmountYuan: nullableStr(row.totalCostAmountYuan, '完整成本'),
-        estimatedProfitYuan: nullableStr(row.estimatedProfitYuan, '估算盈亏'),
-        profitDisplayable: boolean(row.profitDisplayable, '是否可展示盈亏'),
-        profitBlockedReason: nullableStr(row.profitBlockedReason, '盈亏缺项原因'),
+        estimatedProfitYuan: nullableStr(row.estimatedProfitYuan, '材料与能源差额'),
+        profitDisplayable: boolean(row.profitDisplayable, '是否可展示差额'),
+        profitBlockedReason: nullableStr(row.profitBlockedReason, '差额不可展示原因'),
         costItemCount: integer(row.costItemCount, '计费项数量'),
         costRunId: row.costRunId == null ? null : id(row.costRunId, '核算运行ID'),
         version: integer(row.version, '版本'),
@@ -2041,10 +2174,10 @@ export function mapCostOrderPage(value: unknown): CostOrderPage {
 }
 
 export function mapCostOrderDetail(value: unknown): CostOrderDetail {
-  const data = record(value, '订单核算依据');
+  const data = record(value, '订单成本测算依据');
   const amount = record(data.amount, '金额块');
   const cost = record(data.cost, '成本块');
-  if (!Array.isArray(data.costItems)) throw new ApiError('订单核算依据缺少计费项列表。', 'INVALID_RESPONSE');
+  if (!Array.isArray(data.costItems)) throw new ApiError('订单成本测算依据缺少计费项列表。', 'INVALID_RESPONSE');
   return {
     orderId: id(data.orderId, '订单ID'),
     orderNo: str(data.orderNo, '订单号'),
@@ -2078,12 +2211,36 @@ export function mapCostOrderDetail(value: unknown): CostOrderDetail {
         stockCostLedgerId: row.stockCostLedgerId == null ? null : id(row.stockCostLedgerId, '成本流水ID'),
         energyAllocationId: row.energyAllocationId == null ? null : id(row.energyAllocationId, '能源分摊ID'),
         missingItems: mapCostMissing(row.missingItems),
+        restored: row.restored == null ? null : mapRestoredCost(row.restored),
       };
     }),
+    restoredCost: data.restoredCost == null ? null : mapOrderRestoredCost(data.restoredCost),
     missingItems: mapCostMissing(data.missingItems),
     recalculationPending: boolean(data.recalculationPending, '是否待补算'),
     calculationScope: str(data.calculationScope, '核算范围'),
     version: integer(data.version, '版本'),
+  };
+}
+
+function mapRestoredCost(value: unknown): CostRestoredCost {
+  const row = record(value, '成本项还原额');
+  return {
+    code: nullableStr(row.code, '还原项代号'),
+    amountYuan: nullableStr(row.amountYuan, '还原金额'),
+    complete: boolean(row.complete, '是否完整还原'),
+    missingItems: mapCostMissing(row.missingItems),
+  };
+}
+
+function mapOrderRestoredCost(value: unknown) {
+  const row = record(value, '订单还原额');
+  return {
+    code: str(row.code, '还原项代号'),
+    label: str(row.label, '还原项名称'),
+    amountYuan: nullableStr(row.amountYuan, '还原金额'),
+    complete: boolean(row.complete, '是否完整还原'),
+    rule: row.rule == null ? null : mapAllocationRule(row.rule),
+    missingItems: mapCostMissing(row.missingItems),
   };
 }
 
@@ -2280,6 +2437,11 @@ export const api = {
    * S2-E01 分车间四项总量。省略 workshopId 时返回全部生产车间。
    * 缺表计、覆盖未核验、产量未确认都会体现为 completeness，页面照实展示即可。
    */
+  /**
+   * 系统认为的现在。演示环境把数据的现在设在会议那天，前端判断「今天」必须以它为准，
+   * 不能读浏览器时钟，否则价格录不到那几天、今日数据也会问成已经过完的日子。
+   */
+  dataClock: (signal?: AbortSignal) => requestApi('/api/v1/data-clock', mapDataClock, {signal}),
   energyTotals: (query: EnergyTotalsQuery, signal?: AbortSignal) => {
     const params = new URLSearchParams({from: query.from, to: query.to});
     if (query.workshopId) params.set('workshopId', query.workshopId);
@@ -2324,7 +2486,7 @@ export const api = {
     if (query.pageSize !== undefined) params.set('pageSize', String(query.pageSize));
     return requestApi(`/api/v1/costing/stock-ledger?${params.toString()}`, mapCostLedgerPage, {signal});
   },
-  /** S2-K03 订单核算列表。利润是否可展示由后端判定，前端不改写这个结论。 */
+  /** S2-K03 订单成本测算列表。差额是否可展示由后端判定，前端不改写这个结论。 */
   costingOrders: (query: CostOrderQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.orderId) params.set('orderId', query.orderId);
@@ -2334,7 +2496,7 @@ export const api = {
     const text = params.toString();
     return requestApi(`/api/v1/costing/orders${text ? `?${text}` : ''}`, mapCostOrderPage, {signal});
   },
-  /** S2-K04 单订单核算依据：计费项、来源引用与缺项。 */
+  /** S2-K04 单订单成本测算依据：计费项、来源引用与缺项。 */
   costingOrderDetail: (orderId: string, signal?: AbortSignal) =>
     requestApi(`/api/v1/costing/orders/${encodeURIComponent(orderId)}`, mapCostOrderDetail, {signal}),
   /**

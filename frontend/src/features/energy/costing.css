@@ -19,15 +19,44 @@
 }
 
 /* 缺项清单在单元格里时不能再带外边距，否则行高会被撑开。 */
-.en-cost-missing { margin: 0; }
-
-/* 说明列允许换行：原因码翻译过来是一句人话，截断就失去意义。 */
-.en-cost-note {
-  max-width: 260px;
-  color: #5a6a61;
+/* 成本口径横幅：常驻在表格之前，说明「这个盈亏算的是什么」。
+   用暖色与核算运行横幅（冷绿）区分——前者限定结论边界，后者说明数据来源，两件事不能混成一行。 */
+.en-scope-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  background: #fbf1dd;
+  border: 1px solid #e8d5ab;
+  border-radius: 9px;
+  color: #6d5420;
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
+
+.en-scope-banner-tag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: #8a6a2a;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.en-scope-banner strong { color: #5a4416; font-weight: 600; }
+
+/* 差额方向：文案已带箭头与正负号，颜色是第三层冗余提示，不是唯一区分手段。
+   中国口径——结余红、缺口绿，与股市涨跌一致，不采用欧美的红跌绿涨。 */
+.en-pnl { font-weight: 600; white-space: nowrap; }
+.en-pnl-profit { color: #c0392b; }
+.en-pnl-loss { color: #1e7e34; }
+.en-pnl-flat { color: #5a6a61; }
+
+/* 差额算不出来时，原因写在破折号下面。给宽度上限，否则长句会把整列撑宽。 */
+.en-diff-note { max-width: 220px; line-height: 1.5; }
 
 /* 抽屉标题下的一行：运行号徽标与说明并排，靠 gap 分开而不是靠全角空格。 */
 .en-cost-runline {
@@ -163,3 +192,52 @@
 
 .en-run-gaps { margin: 10px 0 0; }
 
+/* 「其中」还原额：是成本项的组成部分，不是新增一笔，所以字号小一号、色退一档，
+   紧跟在金额下面，避免被读成两笔费用相加。 */
+.en-cost-within {
+  display: block;
+  margin-top: 2px;
+  color: #6b7a72;
+  font-size: 11.5px;
+}
+
+.en-cost-within-note {
+  margin-left: 8px;
+  color: #9aa49d;
+  font-size: 11px;
+}
+
+/* 「对应记录」单元格：只降颜色与字号，不要用 display:block 的那套类去改 td。 */
+.en-cost-ref { color: var(--muted); font-size: 12px; }
+
+/* 「部分还原」是拆分口径不完整，成本本身没缺，所以用中性灰蓝，不用警示色。 */
+.en-scope-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #eef2f0;
+  color: #5b6b63;
+  font-size: 11px;
+  cursor: help;
+}
+
+/* 「未确认」是要人去补的事，与「部分还原」不同，给一档琥珀底提示，但不做成警报红。 */
+.en-scope-tag-warn {
+  background: #fbf1dd;
+  color: #8a6a2a;
+  cursor: default;
+}
+
+/* 口径胶囊：挂在「成本」标题右侧，替代原先整行「计算口径」——范围在页首横幅已说全，
+   这里只留一个可悬停的短标签，既提醒又不占一行阅读成本。 */
+.en-scope-chip {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid #dfe6e2;
+  border-radius: 10px;
+  color: #6b7a72;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 2px;
+  cursor: help;
+}

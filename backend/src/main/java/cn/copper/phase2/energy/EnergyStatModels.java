@@ -1,6 +1,7 @@
 package cn.copper.phase2.energy;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -57,10 +58,25 @@ public final class EnergyStatModels {
      * @param value      只在 {@code COMPLETE} 时有值
      * @param knownValue 可追溯的已知部分；没有任何已知来源时为 null，明确零才为 "0.000000"
      */
+    /**
+     * 一项能源或产量的数量结论，能源项另带费用。
+     *
+     * @param value            用量；仅整段完整时给值
+     * @param knownValue       可追溯的已知用量
+     * @param amountYuan       费用；仅整段用量完整且每一天都有可用单价时才给值。
+     *                         缺一天就不给——少算一天的费用看着像"这个月花得少"，
+     *                         比空着更容易被误读
+     * @param knownAmountYuan  按已知用量算出的费用；只要整段没有缺价的日期就给，
+     *                         供页面说"至少这么多"。缺价时同样留空，因为不知道
+     *                         那一天折算多少钱，给出部分合计会低估
+     * @param completeness     COMPLETE / PARTIAL / MISSING
+     */
     public record EnergyQuantity(
             String unit,
             String value,
             String knownValue,
+            String amountYuan,
+            String knownAmountYuan,
             String completeness,
             List<MissingItem> missingItems) {}
 
@@ -73,7 +89,17 @@ public final class EnergyStatModels {
             EnergyQuantity gas,
             EnergyQuantity qualifiedOutput) {}
 
-    public record EnergyTotals(LocalDate from, LocalDate to, List<WorkshopTotals> workshops) {}
+    /**
+     * 一段统计时间窗的总量。
+     *
+     * @param from  窗口起点（含）
+     * @param to    窗口终点（含该整点小时），{@code 2026-11-20T23:00} 表示统计到当日 24:00
+     * @param hours 窗口覆盖的小时数，便于界面直接把「到底统计了多久」说清楚
+     */
+    public record EnergyTotals(LocalDateTime from, LocalDateTime to, int hours,
+                               /** 能源数据的当前时刻；页面的「今日」「本月至今」以它为准，不读浏览器时钟。 */
+                               LocalDateTime dataNow,
+                               List<WorkshopTotals> workshops) {}
 
     /**
      * 表计身份。一期 {@code dim_sensor} 里同时有工艺测点和能源表计，
@@ -87,6 +113,9 @@ public final class EnergyStatModels {
      */
     public record DailyConsumptionItem(
             LocalDate actualDate,
+            /** 该行实际统计的时段，左闭右开；整天为 00:00—24:00。 */
+            OffsetDateTime windowStart,
+            OffsetDateTime windowEnd,
             String workshopId,
             String workshopName,
             String energyType,
@@ -115,4 +144,9 @@ public final class EnergyStatModels {
             int pageSize,
             long total,
             DailyConsumptionSummary summary) {}
+
+    /**
+     * 窗口内的小时读数用了不止一种算法时，单一算法名会误导，标为混合。
+     */
+    public static final String METHOD_MIXED = "MIXED";
 }

@@ -8,16 +8,19 @@ import cn.copper.phase2.energy.EnergyStatModels.DailyConsumptionPage;
 import cn.copper.phase2.energy.EnergyStatModels.DailyConsumptionSummary;
 import cn.copper.phase2.energy.EnergyStatModels.MeterIdentity;
 import cn.copper.phase2.energy.EnergyStatModels.MissingItem;
+import cn.copper.phase2.energy.MeterReadingRepository.Reading;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
-import java.time.temporal.ChronoUnit;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
 
 /**
@@ -40,6 +43,7 @@ public class EnergyDailyConsumptionService {
 
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 100;
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final EnergySourceRepository repository;
     private final EnergyUsageResolver resolver;
@@ -53,16 +57,7 @@ public class EnergyDailyConsumptionService {
     public DailyConsumptionPage search(String fromText, String toText, String workshopIdText,
                                        String energyType, String qualityStatus, String completeness,
                                        Integer pageArg, Integer pageSizeArg) {
-        LocalDate from = parseDate(fromText, "from", "起始日");
-        LocalDate to = parseDate(toText, "to", "结束日");
-        if (to.isBefore(from)) {
-            throw BusinessException.invalid("to", "结束日不得早于起始日。");
-        }
-        long span = ChronoUnit.DAYS.between(from, to) + 1;
-        if (span > EnergyStatModels.MAX_RANGE_DAYS) {
-            throw BusinessException.invalid("to",
-                    "查询区间不得超过 " + EnergyStatModels.MAX_RANGE_DAYS + " 天，当前为 " + span + " 天。");
-        }
+        EnergyTimeWindow window = EnergyTimeWindow.parse(fromText, toText);
 
         String energyFilter = normalize(energyType);
         if (energyFilter != null && !EnergyModels.ENERGY_TYPES.contains(energyFilter)) {
@@ -91,7 +86,7 @@ public class EnergyDailyConsumptionService {
         List<DailyConsumptionItem> slots = new ArrayList<>();
         for (WorkshopRow workshop : workshops) {
             for (String type : energyTypes) {
-                slots.addAll(buildSlots(workshop, type, from, to));
+                slots.addAll(buildSlots(workshop, type, window));
             }
         }
 
@@ -125,7 +120,9 @@ public class EnergyDailyConsumptionService {
     }
 
     private List<DailyConsumptionItem> buildSlots(WorkshopRow workshop, String energyType,
-                                                  LocalDate from, LocalDate to) {
+                                                  EnergyTimeWindow window) {
+        LocalDate from = window.startDate();
+        LocalDate to = window.endDate();
         String energyName = EnergyModels.ENERGY_TYPE_NAMES.get(energyType);
         String unit = EnergyModels.UNIT_BY_TYPE.get(energyType);
         List<MeterRow> meters = repository.meters(workshop.workshopId(), energyType);
@@ -133,12 +130,14 @@ public class EnergyDailyConsumptionService {
         if (meters.isEmpty()) {
             List<DailyConsumptionItem> slots = new ArrayList<>();
             for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
-                slots.add(new DailyConsumptionItem(date, String.valueOf(workshop.workshopId()),
+                slots.add(new DailyConsumptionItem(date,
+                        offset(window.windowStart(date)), offset(window.windowEnd(date)),
+                        String.valueOf(workshop.workshopId()),
                         workshop.workshopName(), energyType, energyName, unit, null,
                         null, null, EnergyStatModels.MISSING, null, null, null,
                         List.of(new MissingItem(EnergyUsageResolver.CODE_METER_NOT_CONFIGURED, "ENERGY_METER",
                                 null, String.valueOf(workshop.workshopId()), date, energyType,
-                                "车间未配置" + energyName + "总表计量，该日无来源可采纳"))));
+                                "本车间未配置" + energyName + "总表，当日该项用量无法统计。请确认是否需新增总表"))));
             }
             return slots;
         }
@@ -148,13 +147,18 @@ public class EnergyDailyConsumptionService {
                 EnergyUsageResolver.indexDays(repository.dayReadings(sensorIds, from, to));
         Map<Long, Map<LocalDate, List<EnergySourceRepository.HourReading>>> hourIndex =
                 EnergyUsageResolver.indexHours(repository.hourReadings(sensorIds, from, to));
+        Map<Long, NavigableMap<LocalDateTime, Reading>> readingIndex =
+                repository.readingIndex(sensorIds, from.atStartOfDay(), to.plusDays(1).atStartOfDay());
 
         List<DailyConsumptionItem> slots = new ArrayList<>();
         for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
-            EnergyUsageResolver.DayUsage usage = resolver.resolve(energyType, energyName, unit, meters,
-                    dayIndex, hourIndex, workshop.workshopId(), date);
+            EnergyUsageResolver.DayUsage usage = resolver.resolveWindow(energyType, energyName, unit, meters,
+                    dayIndex, hourIndex, readingIndex, workshop.workshopId(), date,
+                    window.windowStart(date), window.windowEnd(date));
             MeterIdentity identity = usage.meters().size() == 1 ? toIdentity(usage.meters().get(0)) : null;
-            slots.add(new DailyConsumptionItem(date, String.valueOf(workshop.workshopId()),
+            slots.add(new DailyConsumptionItem(date,
+                    offset(window.windowStart(date)), offset(window.windowEnd(date)),
+                    String.valueOf(workshop.workshopId()),
                     workshop.workshopName(), energyType, energyName, unit, identity,
                     EnergyUsageResolver.format(usage.value(), EnergyStatModels.CONSUMPTION_SCALE),
                     EnergyUsageResolver.format(usage.known(), EnergyStatModels.CONSUMPTION_SCALE),
@@ -162,6 +166,10 @@ public class EnergyDailyConsumptionService {
                     usage.refreshTime(), usage.missingItems()));
         }
         return slots;
+    }
+
+    private static OffsetDateTime offset(LocalDateTime moment) {
+        return moment.atZone(ZONE).toOffsetDateTime();
     }
 
     private static MeterIdentity toIdentity(MeterRow meter) {
@@ -186,16 +194,5 @@ public class EnergyDailyConsumptionService {
 
     private static String normalize(String value) {
         return value == null || value.isBlank() ? null : value.trim().toUpperCase();
-    }
-
-    private static LocalDate parseDate(String text, String field, String label) {
-        if (text == null || text.isBlank()) {
-            throw BusinessException.invalid(field, label + "不能为空。");
-        }
-        try {
-            return LocalDate.parse(text.trim());
-        } catch (DateTimeParseException ex) {
-            throw BusinessException.invalid(field, label + "格式应为 yyyy-MM-dd，例如 2026-11-17。");
-        }
     }
 }

@@ -26,8 +26,10 @@ import java.util.Map;
  * 并把原行退出当前有效集合。原价格、原版本、原经办人全部保留，因为已核定的核算版本
  * 引用着它们——删掉或覆盖会让历史账无法复算。</p>
  *
- * <p>{@code costRunId} 与 {@code status} 是核算服务的产物。核算模块尚未实现，
- * 这里返回 null 与 PENDING，表示"已排队待补算"，而不是伪造一个运行号。</p>
+ * <p>{@code costRunId} 恒为 null：价格变更不自动触发补算，K05 的区间是显式入参，
+ * 要不要重算由人决定，这里不伪造运行号。{@code status} 回答的是「有没有待办」——
+ * 影响区间内确有该能源耗用标 {@code PENDING}（待补算），一天耗用都没有则标
+ * {@code NOT_APPLICABLE}（未涉及核算区间）。</p>
  */
 @Service
 public class EnergyPriceWriteService {
@@ -48,12 +50,14 @@ public class EnergyPriceWriteService {
     private static final BigDecimal MAX_PRICE = new BigDecimal("100000000000000");
 
     private final EnergyRepository repository;
+    private final EnergySourceRepository sourceRepository;
     private final ChangeLogRepository changeLog;
     private final IdempotencyService idempotency;
 
-    public EnergyPriceWriteService(EnergyRepository repository, ChangeLogRepository changeLog,
-                                   IdempotencyService idempotency) {
+    public EnergyPriceWriteService(EnergyRepository repository, EnergySourceRepository sourceRepository,
+                                   ChangeLogRepository changeLog, IdempotencyService idempotency) {
         this.repository = repository;
+        this.sourceRepository = sourceRepository;
         this.changeLog = changeLog;
         this.idempotency = idempotency;
     }
@@ -90,7 +94,8 @@ public class EnergyPriceWriteService {
         return new PriceWriteResult(String.valueOf(priceId), 0, request.energyType(),
                 idOrNull(request.workshopId()),
                 scopeName(request.workshopId()), request.effectiveDate(), request.unitCode(),
-                EnergyRepository.plain(request.unitPrice()), null, scope);
+                EnergyRepository.plain(request.unitPrice()), null, scope,
+                statusOf(request.energyType(), scope));
     }
 
     private PriceCorrectionResult doCorrect(long priceId, CorrectionRequest request) {
@@ -141,7 +146,24 @@ public class EnergyPriceWriteService {
 
         AffectedScope scope = affectedScope(energyType, workshopId, effectiveDate, newPriceId);
         return new PriceCorrectionResult(String.valueOf(priceId), String.valueOf(newPriceId), 0,
-                String.valueOf(priceId), String.valueOf(changeLogId), scope, null, "PENDING");
+                String.valueOf(priceId), String.valueOf(changeLogId), scope, null,
+                statusOf(energyType, scope));
+    }
+
+    /**
+     * 这次价格变更的核算状态。
+     *
+     * <p>价格变更不自动触发补算（K05 的区间是显式入参，要不要重算由人决定），所以这里
+     * 只回答「有没有待办」：影响区间内确有该能源耗用，就标 {@code PENDING} 等人补算；
+     * 一天耗用都没有（例如价格自未来某日生效、或该车间根本没装表），则如实标
+     * {@code NOT_APPLICABLE}，不让人去找一个不存在的待办。</p>
+     */
+    private String statusOf(String energyType, AffectedScope scope) {
+        Long workshopId = scope.workshopIds().isEmpty()
+                ? null : Long.valueOf(scope.workshopIds().get(0));
+        return sourceRepository.hasConsumption(energyType, workshopId, scope.from(), scope.to())
+                ? EnergyModels.COSTING_STATUS_PENDING
+                : EnergyModels.COSTING_STATUS_NOT_APPLICABLE;
     }
 
     /**
@@ -240,7 +262,7 @@ public class EnergyPriceWriteService {
             errors.put("operatorName", "经办人为必填项。");
         }
         if (reason == null) {
-            errors.put("reason", "更正原因不得为空，它要进入变更记录。");
+            errors.put("reason", "更正原因不得为空，该内容将写入变更记录。");
         } else if (reason.length() > EnergyModels.REASON_MAX) {
             errors.put("reason", "更正原因不得超过 " + EnergyModels.REASON_MAX + " 个字符。");
         }

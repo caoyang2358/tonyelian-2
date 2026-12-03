@@ -85,7 +85,16 @@ class EnergyPriceWriteServiceTest {
 
     private static EnergyPriceWriteService service(EnergyRepository repository,
                                                    ChangeLogRepository changeLog) {
-        return new EnergyPriceWriteService(repository, changeLog, passThrough());
+        // 默认「影响区间内有耗用」，保持需要 PENDING 语义的用例；无耗用场景单独构造。
+        EnergySourceRepository source = mock(EnergySourceRepository.class);
+        when(source.hasConsumption(anyString(), any(), any(), any())).thenReturn(true);
+        return service(repository, source, changeLog);
+    }
+
+    private static EnergyPriceWriteService service(EnergyRepository repository,
+                                                   EnergySourceRepository source,
+                                                   ChangeLogRepository changeLog) {
+        return new EnergyPriceWriteService(repository, source, changeLog, passThrough());
     }
 
     @Test
@@ -109,8 +118,10 @@ class EnergyPriceWriteServiceTest {
         // 后面没有更晚的价：影响一直向后生效，不编造一个结束日。
         assertNull(result.affectedScope().to());
         assertEquals(java.util.List.of("2"), result.affectedScope().workshopIds());
-        // 核算服务未接入，不能伪造运行号。
+        // 价格变更不自动触发补算，不能伪造运行号。
         assertNull(result.costRunId());
+        // 影响区间内有耗用（默认 mock 为 true），状态为待补算。
+        assertEquals("PENDING", result.status());
     }
 
     @Test
@@ -250,6 +261,37 @@ class EnergyPriceWriteServiceTest {
         assertEquals(LocalDate.parse("2027-01-31"), result.affectedScope().to());
         // 原行只退出"当前有效"，不能被物理删除。
         verify(repository).deactivate(9201L);
+    }
+
+    @Test
+    void 影响区间内一天耗用都没有时状态为未涉及核算区间() {
+        EnergyRepository repository = mock(EnergyRepository.class);
+        EnergySourceRepository source = mock(EnergySourceRepository.class);
+        ChangeLogRepository changeLog = mock(ChangeLogRepository.class);
+        when(repository.lockRow(9201L)).thenReturn(Optional.of(
+                row(9201L, "ELECTRICITY", 2L, "2027-01-01", "1.0000000000", 0)));
+        when(repository.existsCurrent(anyString(), any(), any(), eq(9201L))).thenReturn(false);
+        when(repository.workshopExists(2L)).thenReturn(true);
+        when(repository.insert(anyString(), any(), any(), anyString(), any(), eq(9201L), any(), anyString()))
+                .thenReturn(9203L);
+        when(repository.nextEffectiveDate(anyString(), any(), any(), eq(9203L)))
+                .thenReturn(Optional.of(LocalDate.parse("2027-02-01")));
+        when(changeLog.insert(any())).thenReturn(9602L);
+        // 未来生效的协议价：区间内还没有任何读数，不存在待补算的核算。
+        when(source.hasConsumption(anyString(), any(), any(), any())).thenReturn(false);
+
+        PriceCorrectionResult result = service(repository, source, changeLog).correct("9201", json("""
+                {
+                  "requestId": "30000000-0000-4000-8000-000000000003",
+                  "expectedVersion": 0,
+                  "changes": {"unitPriceYuanPerUnit": "0.9500000000"},
+                  "reason": "提前录入下一年度协议价",
+                  "operatorName": "张工"
+                }
+                """));
+
+        // 报「待补算」会让人去找一个不存在的待办，这里必须如实说未涉及核算区间。
+        assertEquals("NOT_APPLICABLE", result.status());
     }
 
     @Test

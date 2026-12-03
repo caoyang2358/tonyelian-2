@@ -10,15 +10,28 @@ import {MATERIAL_LABELS} from './TasksTab';
 
 const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
 
-export function RecordsTab() {
-  const [actualFrom, setActualFrom] = useState(today());
-  const [actualTo, setActualTo] = useState(today());
-  const [workshopId, setWorkshopId] = useState('');
+/**
+ * 从别的页面带着条件跳进来时用的入参。
+ *
+ * <p>只用于首次挂载：进来之后车间、日期都是用户自己的了，不再被外部覆盖——
+ * 否则用户刚改完筛选，一次后台刷新就会把它弹回去。</p>
+ */
+export interface RecordsSeed {
+  workshopId: string;
+  actualDate: string;
+  /** 直接展开「核对当日记录」，省掉「进来一次、再点一次」的两步。 */
+  openDayCheck?: boolean;
+}
+
+export function RecordsTab({initial}: {initial?: RecordsSeed} = {}) {
+  const [actualFrom, setActualFrom] = useState(initial?.actualDate ?? today());
+  const [actualTo, setActualTo] = useState(initial?.actualDate ?? today());
+  const [workshopId, setWorkshopId] = useState(initial?.workshopId ?? '');
   const [recordType, setRecordType] = useState('');
   const [source, setSource] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [unplannedOpen, setUnplannedOpen] = useState(false);
-  const [dayCheckOpen, setDayCheckOpen] = useState(false);
+  const [dayCheckOpen, setDayCheckOpen] = useState(Boolean(initial?.openDayCheck));
   const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
 
   const load = useCallback((signal: AbortSignal) => fetchRecords({

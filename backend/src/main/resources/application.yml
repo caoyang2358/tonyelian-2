@@ -51,6 +51,21 @@ spring:
 
 phase2:
   environment: ${APP_ENV:development}
+  # 系统认为的「现在」，形如 2026-12-06T18:00:00；留空则完全跟随系统时钟。
+  #
+  # 演示需要页面看到会议那天的数据时，把基准设到那天，而不是把读数造成未来时间——
+  # 读数一旦带未来时间戳，页面就会出现「今天整天已完成」。取「基准与真实时钟的较晚者」，
+  # 所以会议当天及以后会自动回归真实时间。真实采集接通后清空。
+  data-now: ${PHASE2_DATA_NOW:2026-12-06T18:00:00}
+  energy:
+    # 用量从哪里来。READING（默认）：二期自己拿表计累计读数相减；DWS：退回读一期算好的差值结果。
+    # 只在读数层出问题、需要立刻恢复页面时才切 DWS，切了之后页面上的数不再经读数差。
+    usage-source: ${PHASE2_ENERGY_USAGE_SOURCE:READING}
+    meter-reading:
+      # 模拟抄表：每小时给各能源车间总表追加一笔累计读数，数据随服务运行自行增长。
+      # 一期真实采集接通后关掉它，改成从采集原始值落读数。
+      enabled: ${PHASE2_METER_READING_ENABLED:true}
+      cron: "${PHASE2_METER_READING_CRON:0 5 * * * *}"
   monitoring:
     # 最新值超过该分钟数未刷新即视为数据过期（STALE）。这是展示口径，不是设备状态：
     # 过期只说明采集停了，不推断测点损坏或机械故障。

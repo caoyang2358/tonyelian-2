@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  confirmationText, methodLabel, moneyText, pendingTodo, priceSnapshotText, qualityLabel,
+  quantityText, refreshText, ruleNote, scopeLabel, settlementHeadline, settlementState,
+  sourceTraceText, stampText,
+} from '../src/features/energy/dayDetailText.ts';
+
+test('质量码翻成业务话，不把 GOOD/PARTIAL 露给业务员', () => {
+  assert.equal(qualityLabel('GOOD'), '数据正常');
+  assert.equal(qualityLabel('PARTIAL'), '部分有效');
+  assert.equal(qualityLabel('BAD'), '数据异常');
+  assert.equal(qualityLabel('NO_DATA'), '暂无数据');
+  // 没见过的码不给空，也不原样回显，写「质量未知」让人去查。
+  assert.equal(qualityLabel('WHATEVER'), '质量未知');
+  assert.equal(qualityLabel(null), null);
+});
+
+test('算法名只在库里认得的那三种里翻译，未知返回 null（格子留空）', () => {
+  assert.equal(methodLabel('READING_DIFF'), '表码相减');
+  assert.equal(methodLabel('HOUR_ROLLUP'), '小时合计');
+  assert.equal(methodLabel('MIXED'), '多种来源');
+  assert.equal(methodLabel('SOMETHING_NEW'), null);
+  assert.equal(methodLabel(null), null);
+});
+
+test('来源小字把质量与算法拼成一行，两段都缺就不显示', () => {
+  assert.equal(sourceTraceText('GOOD', 'READING_DIFF'), '数据正常 · 表码相减');
+  // 算法未知时只留质量，不拼出「数据正常 · null」。
+  assert.equal(sourceTraceText('GOOD', null), '数据正常');
+  assert.equal(sourceTraceText(null, null), null);
+});
+
+test('价格范围只有本车间价与通用价两种说法', () => {
+  assert.equal(scopeLabel('WORKSHOP'), '本车间价');
+  assert.equal(scopeLabel('GENERAL'), '通用价');
+  assert.equal(scopeLabel('OTHER'), null);
+});
+
+test('机器时间直取字面量，不换算时区，避免跨零点看成前一天', () => {
+  assert.equal(stampText('2026-11-19T20:49:07.188+08:00'), '11-19 20:49');
+  assert.equal(stampText('2026-12-06T00:00:00'), '12-06 00:00');
+  assert.equal(stampText(null), null);
+  assert.equal(stampText('不是时间'), null);
+});
+
+test('刷新时间带「更新」，只有日期时就写日期', () => {
+  assert.equal(refreshText('2026-11-20T00:00:00+08:00'), '更新 11-20 00:00');
+  assert.equal(refreshText('2026-11-20'), '更新 11-20');
+  assert.equal(refreshText(null), null);
+});
+
+test('价格快照要能拿着回价格页对上同一条记录：生效日、编号、版本都写出来', () => {
+  assert.equal(
+    priceSnapshotText({priceId: '16', scope: 'WORKSHOP', effectiveDate: '2026-11-15', unitCode: 'kWh', version: 0}),
+    '2026-11-15 起 · 价 #16 · v0',
+  );
+  // 版本号缺失时整段省略，不写 vnull。
+  assert.equal(
+    priceSnapshotText({priceId: '16', scope: 'GENERAL', effectiveDate: '2026-11-15', unitCode: 'kWh', version: null}),
+    '2026-11-15 起 · 价 #16',
+  );
+  assert.equal(priceSnapshotText(null), null);
+});
+
+test('确认三态：已确认、未确认、确认后又被补录推翻', () => {
+  const ok = confirmationText({
+    confirmed: true, confirmedBy: '开发演示', confirmedAt: '2026-11-19T20:49:07.188+08:00', invalidated: false,
+  });
+  assert.deepEqual(ok, {text: '已确认（开发演示 · 11-19 20:49）', tone: 'ok'});
+
+  assert.deepEqual(
+    confirmationText({confirmed: false, confirmedBy: null, confirmedAt: null, invalidated: false}),
+    {text: '未确认', tone: 'pending'},
+  );
+
+  // 失效不能染成「正常」：旧确认已不是依据，处理方式也不同。
+  const invalid = confirmationText({
+    confirmed: true, confirmedBy: '开发演示', confirmedAt: '2026-11-19T20:49:07.188+08:00', invalidated: true,
+  });
+  assert.equal(invalid.tone, 'invalid');
+  assert.match(invalid.text, /已失效/);
+  assert.match(invalid.text, /开发演示/);
+});
+
+test('确认人缺失时不留空括号', () => {
+  assert.deepEqual(
+    confirmationText({confirmed: true, confirmedBy: null, confirmedAt: null, invalidated: false}),
+    {text: '已确认', tone: 'ok'},
+  );
+});
+
+test('金额带币种符号与千分位，缺值返回 null 而不是 ¥0.00', () => {
+  assert.equal(moneyText('743.71'), '¥743.71');
+  assert.equal(moneyText('1234.5'), '¥1,234.50');
+  assert.equal(moneyText('0'), '¥0.00');
+  // 算不出来和「花了 0 元」是两件事，这一格绝不能兜底成 0。
+  assert.equal(moneyText(null), null);
+  assert.equal(moneyText(''), null);
+  assert.equal(moneyText('abc'), null);
+});
+
+test('用量保留两位并加千分位，六位小数的表码差值不该原样铺在表里', () => {
+  assert.equal(quantityText('584.506446'), '584.51');
+  // 一律两位：同一列里「1,000」和「584.51」混排会让小数点对不齐。
+  assert.equal(quantityText('1000'), '1,000.00');
+  assert.equal(quantityText('0.000000'), '0.00');
+  assert.equal(quantityText(null), null);
+});
+
+test('结算状态说结果不说过程码', () => {
+  assert.deepEqual(settlementState('PENDING_INPUT', 'STOCK_COST'), {label: '暂缓分摊', tone: 'warn'});
+  assert.deepEqual(settlementState('PENDING_COSTING', 'OUTPUT_WEIGHT'), {label: '待计入成本', tone: 'warn'});
+  // 确认没生产是口径上不计入，不是出了问题，不能染成警示色。
+  assert.deepEqual(settlementState('NO_OUTPUT_CONFIRMED', 'OUTPUT_WEIGHT'), {label: '不计入分摊', tone: 'muted'});
+  assert.deepEqual(settlementState('ALLOCATED', 'STOCK_COST'), {label: '已计入库存成本', tone: 'ok'});
+  assert.deepEqual(settlementState('ALLOCATED', 'OUTPUT_WEIGHT'), {label: '已分摊到订单', tone: 'ok'});
+});
+
+test('结论句按分摊口径分岔：只有走库存成本的口径才说记进公共成本', () => {
+  assert.match(settlementHeadline('PENDING_INPUT', 'STOCK_COST'), /库存公共成本/);
+  const byWeight = settlementHeadline('PENDING_INPUT', 'OUTPUT_WEIGHT');
+  assert.match(byWeight, /产量/);
+  assert.doesNotMatch(byWeight, /库存公共成本/);
+  assert.match(settlementHeadline('NO_OUTPUT_CONFIRMED', 'OUTPUT_WEIGHT'), /不产生订单份额/);
+  assert.match(settlementHeadline('ALLOCATED', 'OUTPUT_WEIGHT'), /分摊/);
+  // 车间一：能源确实随铜杆进了订单，只是没有一笔按比例分摊的记录。
+  // 写成「未向订单分摊」会和订单详情里「其中：车间一能源」那一行直接打架。
+  assert.match(settlementHeadline('ALLOCATED', 'STOCK_COST'), /不单独向订单分摊/);
+});
+
+test('待办按卡住结算的程度取一件，认不出的码不硬编', () => {
+  // 产量没确认比单价更靠前：没产量连分母都没有。
+  assert.equal(pendingTodo(['PRICE_MISSING', 'DAY_RECORDS_UNCONFIRMED'])?.title, '缺失当日产量登记');
+  assert.equal(pendingTodo(['DAY_RECORDS_UNCONFIRMED'])?.target, 'RECORDS');
+  // 缺单价要去「能源价格」，这里不给「前往生产记录」按钮。
+  assert.equal(pendingTodo(['ENERGY_PRICE_MISSING'])?.target, null);
+  assert.equal(pendingTodo([]), null);
+  assert.equal(pendingTodo(['SOMETHING_NEW']), null);
+});
+
+test('分摊规则说明带上代号与版本，参数逐条列出，回答「这个比例怎么来的」', () => {
+  assert.equal(
+    ruleNote({code: 'ORDER_ATTRIBUTED_WEIGHT', version: 1, params: {分母: '当日全部合格量', 余额: '计入公共份额'}}),
+    '规则 ORDER_ATTRIBUTED_WEIGHT · v1；分母：当日全部合格量；余额：计入公共份额',
+  );
+  assert.equal(ruleNote(null), null);
+  assert.equal(ruleNote({code: 'NO_OUTPUT_DAY_COST', version: 1, params: {}}), '规则 NO_OUTPUT_DAY_COST · v1');
+});

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { CostRecalcReceipt, CostRunDetail, CostRunSummary } from '../../lib/api';
 import {
-  COST_MISSING_LABELS, RUN_STATUS_LABELS, TRIGGER_TYPE_LABELS, labelOf, money, ton,
+  RUN_STATUS_LABELS, TRIGGER_TYPE_LABELS, labelOf, missingText, money, ton,
 } from './costingFormat';
 import './costing.css';
 import './energy.css';
@@ -10,26 +10,37 @@ import './energy.css';
 /**
  * 「核算运行」视图：S2-K05 受控补算 + S2-K06 运行查询。
  *
- * <p>这个页签最容易骗人，所以先把边界写在页面上：</p>
- * <ul>
- *   <li><b>同步执行</b>。提交后结果就在响应里，没有「执行中」中间态，也没有 `FAILED`
- *       记录可查——写入要么整套可见，要么一行不留。</li>
- *   <li><b>没有发布指针</b>。「当前运行」取的是最近一次已完成的运行，不是「已发布版本」；
- *       因此也没有「候选结果与当前有效结果」的对比。</li>
- *   <li><b>来源修订号未落地</b>。带上并发版本参数不会拦住冲突，只会在缺项里多一条
- *       `SOURCE_REVISION_NOT_TRACKED`。页面上如实标出，不假装校验过。</li>
- *   <li><b>补算不重做数量</b>。它只重算成本投影：不再投料、产出、领用，也不改库存与订单事实。</li>
- * </ul>
+ * <p>页面上的说明只讲用户能感知的事：点一次出结果、失败不留半成品、留下一条可查的记录。
+ * 同步执行、没有发布指针、来源修订号未落地这些实现细节留在注释里，不印在界面上——
+ * 用户既无法据此操作，也读不懂。</p>
  */
 
-export function CostingRunsPanel() {
+/** 从价格页带过来的待补算区间。人仍需点确认，这里只填好范围与原因。 */
+export interface RecalcPreset {
+  from: string;
+  to: string | null;
+  reason: string;
+}
+
+export function CostingRunsPanel({preset, onPresetUsed}: {
+  preset?: RecalcPreset | null;
+  /** 预设被表单取走后通知上层清掉，避免切走再切回又填一遍、导致重复提交。 */
+  onPresetUsed?: () => void;
+} = {}) {
   const [current, setCurrent] = useState<CostRunSummary | null>(null);
   const [currentReady, setCurrentReady] = useState(false);
+  // 快照只存物料编号，界面上「物料 #9002」没人认得出是哪批货，所以要拿一次物料名来对照。
+  const [materialNames, setMaterialNames] = useState<Record<string, string>>({});
 
   const loadCurrent = useCallback(() => {
-    // 只为拿「当前运行」这一行，pageSize 取最小；失败不影响补算本身。
-    api.costingStocks({pageSize: 1})
-      .then(result => setCurrent(result.data.costRun))
+    // 顺带取物料清单：只多一次请求，换来运行详情里能显示名称而不是内部编号。
+    api.costingStocks({pageSize: 50})
+      .then(result => {
+        setCurrent(result.data.costRun);
+        const names: Record<string, string> = {};
+        result.data.items.forEach(item => { names[item.materialId] = item.materialName; });
+        setMaterialNames(names);
+      })
       .catch(() => setCurrent(null))
       .finally(() => setCurrentReady(true));
   }, []);
@@ -41,24 +52,31 @@ export function CostingRunsPanel() {
       {/* 用独立的块级说明类，不复用 .en-notice：后者是 flex，为「一句话 + 一个按钮」设计，
           装多句说明会把文本拆成各自独立的 flex 项。 */}
       <p className="en-run-note">
-        补算按真实来源重新计算成本，并生成一次新的核算运行。提交后在同一次请求内完成，没有「执行中」的中间状态；
-        任一步失败则整批不写入，不会留下半成品数据。
-        页面上的「当前运行」指最近一次完成的运行，系统不保留多套并行结果。
+        重新核算将按当前数据整体重算成本，并生成一条新记录。提交后即时返回，无需排队；
+        中途出错则整批不写入，不会产生部分结果。同一时间仅最近一次核算结果有效。
       </p>
 
-      <RecalcForm onDone={() => loadCurrent()} />
+      <RecalcForm onDone={() => loadCurrent()} preset={preset} onPresetUsed={onPresetUsed} />
 
-      <RunLookup current={current} currentReady={currentReady} />
+      <RunLookup current={current} currentReady={currentReady} materialNames={materialNames} />
     </div>
   );
 }
 
 // ------------------------------------------------------------------ 补算
 
-function RecalcForm({onDone}: {onDone: () => void}) {
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [reason, setReason] = useState('');
+function RecalcForm({onDone, preset, onPresetUsed}: {
+  onDone: () => void; preset?: RecalcPreset | null; onPresetUsed?: () => void;
+}) {
+  // 从价格页过来时带好受影响区间：范围已经算出来了，不该让人再自己回想。
+  const [from, setFrom] = useState(preset?.from ?? '');
+  const [to, setTo] = useState(preset?.to ?? '');
+  const [reason, setReason] = useState(preset?.reason ?? '');
+  // 预设只消费一次：初始值已取走，通知上层清空，切回来不会再填一遍。
+  useEffect(() => {
+    if (preset) onPresetUsed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [operator, setOperator] = useState('');
   const [materialIds, setMaterialIds] = useState('');
   const [orderIds, setOrderIds] = useState('');
@@ -73,9 +91,9 @@ function RecalcForm({onDone}: {onDone: () => void}) {
   const submit = async () => {
     const operatorName = operator.trim();
     const why = reason.trim();
-    if (!operatorName) { setError('请填写经办人，补算要能追溯到人。'); return; }
-    if (!why) { setError('请写明补算原因，否则事后无法解释这次为什么重算。'); return; }
-    if (from && to && from > to) { setError('起始日期不能晚于结束日期。'); return; }
+    if (!operatorName) { setError('请填写经办人，重算须可追溯至操作人。'); return; }
+    if (!why) { setError('请填写重算原因，以便事后追溯。'); return; }
+    if (from && to && from > to) { setError('开始日期不能晚于结束日期。'); return; }
 
     const materials = splitIds(materialIds);
     const orders = splitIds(orderIds);
@@ -102,7 +120,7 @@ function RecalcForm({onDone}: {onDone: () => void}) {
       setArmed(false);
       onDone();
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : '补算未完成，请稍后重试。');
+      setError(cause instanceof ApiError ? cause.message : '重算未完成，请稍后重试。');
       setArmed(false);
     } finally {
       setSubmitting(false);
@@ -112,15 +130,15 @@ function RecalcForm({onDone}: {onDone: () => void}) {
   return (
     <section className="en-run-form">
       <header className="en-run-form-head">
-        <h3>执行补算</h3>
+        <h3>重新核算成本</h3>
         <p>
-          影响范围按真实来源追溯确定，此处只能缩小范围，不能指定金额；留空表示重算全部历史数据。
+          核算范围由系统按来源自动追溯，此处仅可缩小范围，不能指定金额；日期留空表示重算全部历史。
         </p>
       </header>
 
       <div className="en-run-fields">
         <label className="en-field">
-          <span>起始日期（可空）</span>
+          <span>开始日期（可空）</span>
           <input type="date" value={from} onChange={event => { setFrom(event.target.value); touch(); }} />
         </label>
         <label className="en-field">
@@ -128,8 +146,8 @@ function RecalcForm({onDone}: {onDone: () => void}) {
           <input type="date" value={to} onChange={event => { setTo(event.target.value); touch(); }} />
         </label>
         <label className="en-field en-field-wide">
-          <span>补算原因（必填）</span>
-          <input value={reason} placeholder="例如：补齐 11-18 铜板投料金额后重算"
+          <span>重算原因（必填）</span>
+          <input value={reason} placeholder="例如：补录 11-18 铜板投料金额后重算"
                  onChange={event => { setReason(event.target.value); touch(); }} />
         </label>
         <label className="en-field">
@@ -140,7 +158,7 @@ function RecalcForm({onDone}: {onDone: () => void}) {
       </div>
 
       <details className="en-run-advanced">
-        <summary>只重算指定物料或订单（可空）</summary>
+        <summary>指定物料或订单范围（可选）</summary>
         <div className="en-run-fields">
           <label className="en-field">
             <span>物料编号，逗号分隔</span>
@@ -153,7 +171,7 @@ function RecalcForm({onDone}: {onDone: () => void}) {
                    onChange={event => { setOrderIds(event.target.value); touch(); }} />
           </label>
         </div>
-        <p className="en-hint">这些是内部编号，通常无需填写；仅用于定位个别物料的成本重算。</p>
+        <p className="en-hint">此处需填写系统内部编号，仅排查个别物料时使用。</p>
       </details>
 
       {error && <p className="en-error" role="alert">{error}</p>}
@@ -164,23 +182,23 @@ function RecalcForm({onDone}: {onDone: () => void}) {
             <>
               <button type="button" className="button button-small en-run-confirm"
                       onClick={submit} disabled={submitting}>
-                {submitting ? '补算进行中…' : '确认执行，重算成本'}
+                {submitting ? '核算中…' : '确认，开始核算'}
               </button>
               <button type="button" className="button button-small" onClick={() => setArmed(false)}
                       disabled={submitting}>
                 取消
               </button>
-              <span className="en-hint">确认后会新增一个核算运行；原运行的台账与计费项保留，不会被覆盖。</span>
+              <span className="en-hint">将新增一条核算记录；上一次的记录与结果保留，不被覆盖。</span>
             </>
           )
           : (
             <>
               <button type="button" className="button button-small button-primary"
                       onClick={() => { setError(null); setArmed(true); }} disabled={submitting}>
-                执行补算
+                重新核算
               </button>
               <span className="en-hint">
-                补算只重算成本，不重复投料、产出或领用。二次确认用于避免误生成新的核算运行。
+                仅重算成本与分摊，不会重复生成投料、产出或领用。需二次确认，以免误生成记录。
               </span>
             </>
           )}
@@ -196,21 +214,20 @@ function RecalcReceiptCard({receipt, onDismiss}: {receipt: CostRecalcReceipt; on
     <div className="en-run-receipt" role="status">
       <header>
         <span className={`en-badge ${statusBadge(receipt.status)}`}>{labelOf(RUN_STATUS_LABELS, receipt.status)}</span>
-        <strong>已生成核算运行 #{receipt.costRunId}</strong>
-        {receipt.previousCostRunId && <span className="en-muted">上一运行 #{receipt.previousCostRunId}</span>}
+        <strong>已生成核算记录 #{receipt.costRunId}</strong>
+        {receipt.previousCostRunId && <span className="en-muted">上一次 #{receipt.previousCostRunId}</span>}
         <button type="button" className="en-link" onClick={onDismiss}>收起</button>
       </header>
       <dl className="en-run-grid">
-        <div><dt>成本台账行数</dt><dd className="en-mono">{receipt.ledgerRows}</dd></div>
-        <div><dt>订单计费项行数</dt><dd className="en-mono">{receipt.orderItemRows}</dd></div>
-        <div><dt>写入分摊行数</dt><dd className="en-mono">{receipt.energyAllocationRows}</dd></div>
-        <div><dt>规则版本</dt><dd className="en-mono">{receipt.ruleVersion}</dd></div>
+        <div><dt>库存成本记录</dt><dd className="en-mono">{receipt.ledgerRows} 条</dd></div>
+        <div><dt>订单成本明细</dt><dd className="en-mono">{receipt.orderItemRows} 条</dd></div>
+        <div><dt>能源分摊记录</dt><dd className="en-mono">{receipt.energyAllocationRows} 条</dd></div>
         <div>
-          <dt>来源修订号核对</dt>
+          <dt>上游数据版本校验</dt>
           <dd>
             {receipt.sourceRevisionChecked === false
-              ? <span className="en-missing">未核对（暂无来源修订号）</span>
-              : <span className="en-muted">本次未要求核对</span>}
+              ? <span className="en-missing">未做（上游没有版本号）</span>
+              : <span className="en-muted">本次未要求</span>}
           </dd>
         </div>
       </dl>
@@ -222,7 +239,9 @@ function RecalcReceiptCard({receipt, onDismiss}: {receipt: CostRecalcReceipt; on
 
 // ------------------------------------------------------------------ 查询
 
-function RunLookup({current, currentReady}: {current: CostRunSummary | null; currentReady: boolean}) {
+function RunLookup({current, currentReady, materialNames}: {
+  current: CostRunSummary | null; currentReady: boolean; materialNames: Record<string, string>;
+}) {
   const [runIdInput, setRunIdInput] = useState('');
   const [detail, setDetail] = useState<CostRunDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -231,7 +250,7 @@ function RunLookup({current, currentReady}: {current: CostRunSummary | null; cur
 
   const open = useCallback(async (rawId: string) => {
     const target = rawId.trim();
-    if (!target) { setError('请输入运行号。'); return; }
+    if (!target) { setError('请输入核算记录号。'); return; }
     setLoading(true);
     setError(null);
     try {
@@ -257,14 +276,14 @@ function RunLookup({current, currentReady}: {current: CostRunSummary | null; cur
   return (
     <section className="en-run-lookup">
       <header className="en-run-form-head">
-        <h3>运行查询</h3>
-        <p>按运行号查询。当前运行号与库存成本视图一致。</p>
+        <h3>查询核算记录</h3>
+        <p>输入记录号可查阅任一次核算的核算范围、数据来源与结果。</p>
       </header>
 
       <div className="en-toolbar">
         <label className="en-field">
-          <span>核算运行号</span>
-          <input value={runIdInput} placeholder="例如 21"
+          <span>核算记录号</span>
+          <input value={runIdInput} placeholder="例如 29"
                  onChange={event => { setRunIdInput(event.target.value); setError(null); }}
                  onKeyDown={event => { if (event.key === 'Enter') void open(runIdInput); }} />
         </label>
@@ -276,40 +295,41 @@ function RunLookup({current, currentReady}: {current: CostRunSummary | null; cur
           <button type="button" className="button button-small en-run-current"
                   onClick={() => void open(String(current.costRunId))}
                   disabled={loading || detail?.costRunId === current.costRunId}>
-            查看当前运行 #{current.costRunId}
+            查看最近一次 #{current.costRunId}
           </button>
         )}
         {currentReady && !current?.costRunId && (
-          <span className="en-hint">暂无核算运行。完成一次补算后即可查询。</span>
+          <span className="en-hint">尚无核算记录。完成一次重新核算后即可查询。</span>
         )}
       </div>
 
       {error && <p className="en-error" role="alert">{error}</p>}
-      {detail && <RunDetailCard run={detail} onOpen={id => void open(id)} />}
+      {detail && <RunDetailCard run={detail} materialNames={materialNames} onOpen={id => void open(id)} />}
       {!detail && !error && (
         <p className="en-notice">
-          暂无可展示的运行。补算完成或输入运行号后，此处显示状态、影响范围、输入规模与各物料期末完整性。
+          暂无可查看的记录。执行一次重新核算，或输入记录号，此处将显示核算范围、结果与缺失项。
         </p>
       )}
     </section>
   );
 }
 
-function RunDetailCard({run, onOpen}: {run: CostRunDetail; onOpen: (id: string) => void}) {
+function RunDetailCard({run, materialNames, onOpen}: {
+  run: CostRunDetail; materialNames: Record<string, string>; onOpen: (id: string) => void;
+}) {
   const snapshot = run.inputSnapshot;
   return (
     <article className="en-run-card">
       <header className="en-run-card-head">
         <div>
-          <h3>核算运行 #{run.costRunId}</h3>
+          <h3>核算记录 #{run.costRunId}</h3>
           <p className="en-cost-runline">
             <span className={`en-badge ${statusBadge(run.status)}`}>{labelOf(RUN_STATUS_LABELS, run.status)}</span>
             <span>{labelOf(TRIGGER_TYPE_LABELS, run.triggerType)}</span>
-            <span className="en-muted">核算规则 {run.ruleVersion} · 记录版本 {run.version}</span>
             {/* 后端 retryable 的语义是「补齐后可再算」，本版没有重试按钮，别让人去找。 */}
             {run.retryable && (
-              <span className="en-badge en-badge-partial" title="补齐缺项后重新执行补算即可">
-                补齐后可重算
+              <span className="en-badge en-badge-partial" title="补齐缺失项后重新核算即可">
+                可重新核算
               </span>
             )}
           </p>
@@ -331,56 +351,53 @@ function RunDetailCard({run, onOpen}: {run: CostRunDetail; onOpen: (id: string) 
       </header>
 
       <dl className="en-run-grid">
-        <div><dt>请求时间</dt><dd className="en-mono">{when(run.requestedAt)}</dd></div>
+        <div><dt>提交时间</dt><dd className="en-mono">{when(run.requestedAt)}</dd></div>
         <div><dt>开始时间</dt><dd className="en-mono">{when(run.startedAt)}</dd></div>
         <div><dt>完成时间</dt><dd className="en-mono">{when(run.completedAt)}</dd></div>
         <div><dt>经办人</dt><dd>{run.operatorName}</dd></div>
-        <div className="en-run-grid-wide"><dt>补算原因</dt><dd>{run.reason ?? '—'}</dd></div>
+        <div className="en-run-grid-wide"><dt>重算原因</dt><dd>{run.reason ?? '—'}</dd></div>
       </dl>
 
-      <h4 className="en-run-subtitle">受影响范围</h4>
+      <h4 className="en-run-subtitle">核算范围</h4>
       <dl className="en-run-grid">
-        <div><dt>物料</dt><dd className="en-mono">{idList(run.affectedScope.materialIds)}</dd></div>
-        <div><dt>订单</dt><dd className="en-mono">{idList(run.affectedScope.orderIds)}</dd></div>
+        <div><dt>物料</dt><dd className="en-mono">{nameList(run.affectedScope.materialIds, materialNames)}</dd></div>
+        <div><dt>订单</dt><dd className="en-mono">{orderList(run.affectedScope.orderIds)}</dd></div>
         <div>
-          <dt>日期区间</dt>
+          <dt>日期范围</dt>
           <dd className="en-mono">
             {run.affectedScope.from || run.affectedScope.to
               ? `${run.affectedScope.from ?? '最早'} 至 ${run.affectedScope.to ?? '最新'}`
               : '全部'}
           </dd>
         </div>
-        <div><dt>来源引用数</dt><dd className="en-mono">{run.affectedScope.sourceReferenceCount} 条</dd></div>
       </dl>
 
-      <h4 className="en-run-subtitle">本次写入</h4>
+      <h4 className="en-run-subtitle">核算结果</h4>
       <dl className="en-run-grid">
-        <div><dt>成本台账行数</dt><dd className="en-mono">{run.result.ledgerRows}</dd></div>
-        <div><dt>订单计费项行数</dt><dd className="en-mono">{run.result.orderItemRows}</dd></div>
-        <div><dt>期末在库价值合计</dt><dd className="en-mono">{money(run.result.costDeltaYuan)}</dd></div>
+        <div><dt>库存成本记录</dt><dd className="en-mono">{run.result.ledgerRows} 条</dd></div>
+        <div><dt>订单成本明细</dt><dd className="en-mono">{run.result.orderItemRows} 条</dd></div>
+        <div><dt>期末库存价值</dt><dd className="en-mono">{money(run.result.costDeltaYuan)}</dd></div>
         <div><dt>订单成本合计</dt><dd className="en-mono">{money(run.result.orderAmountYuan)}</dd></div>
-        <div><dt>涉及物料</dt><dd className="en-mono">{run.result.materialCount} 件</dd></div>
+        <div><dt>涉及物料</dt><dd className="en-mono">{run.result.materialCount} 种</dd></div>
         <div>
-          <dt>缺项</dt>
+          <dt>缺失项</dt>
           <dd>{run.result.missingRows > 0
-            ? <span className="en-missing">{run.result.missingRows} 行流水带缺项</span>
+            ? <span className="en-missing">{run.result.missingRows} 笔成本记录存在缺失</span>
             : <span className="en-muted">无</span>}</dd>
         </div>
       </dl>
 
       {run.missingItems.length > 0 && <GapList items={run.missingItems} />}
 
-      <h4 className="en-run-subtitle">读到的输入</h4>
+      <h4 className="en-run-subtitle">读取的源数据</h4>
       <dl className="en-run-grid">
-        <div><dt>库存流水</dt><dd className="en-mono">{countText(snapshot.movementCount)}</dd></div>
+        <div><dt>库存出入库</dt><dd className="en-mono">{countText(snapshot.movementCount)}</dd></div>
         <div><dt>产出记录</dt><dd className="en-mono">{countText(snapshot.outputCount)}</dd></div>
         <div><dt>投料记录</dt><dd className="en-mono">{countText(snapshot.plateInputCount)}</dd></div>
         <div><dt>铜杆交接</dt><dd className="en-mono">{countText(snapshot.handoverCount)}</dd></div>
-        <div className="en-run-grid-wide">
-          <dt>计价顺序</dt>
-          <dd className="en-mono">{snapshot.valuationOrder ?? '—'}</dd>
-        </div>
       </dl>
+
+      <p className="en-hint">以下为各物料核算后的期末数量与价值。名称取自当前物料主数据，数量与金额为当时核算结果。</p>
 
       <div className="en-table-wrap">
         <table className="en-table en-table-compact">
@@ -388,24 +405,27 @@ function RunDetailCard({run, onOpen}: {run: CostRunDetail; onOpen: (id: string) 
             <tr>
               <th>物料</th>
               <th>期末数量</th>
-              <th>已知价值</th>
-              <th>完整性</th>
-              <th>缺项</th>
+              <th>已归集价值</th>
+              <th>是否完整</th>
+              <th>缺失项</th>
             </tr>
           </thead>
           <tbody>
             {snapshot.materials.length === 0 && (
-              <tr><td className="en-empty" colSpan={5}>本次运行未读到物料。</td></tr>
+              <tr><td className="en-empty" colSpan={5}>本次核算未读取到物料。</td></tr>
             )}
             {snapshot.materials.map(item => (
               <tr key={item.materialId} className={item.complete ? undefined : 'en-row-gap'}>
-                <td className="en-mono">物料 #{item.materialId}</td>
+                <td>
+                  {materialNames[item.materialId] ?? `物料 #${item.materialId}`}
+                  <span className="en-scope-detail">编号 {item.materialId}</span>
+                </td>
                 <td className="en-mono">{ton(item.endQuantityTon)}<span className="en-unit">吨</span></td>
                 <td className="en-mono">{snapshotMoney(item)}</td>
                 <td>
                   {item.complete
                     ? <span className="en-badge en-badge-complete">完整</span>
-                    : <span className="en-badge en-badge-partial">有缺项</span>}
+                    : <span className="en-badge en-badge-partial">存在缺失</span>}
                 </td>
                 <td>
                   {item.missingItems.length === 0
@@ -414,8 +434,7 @@ function RunDetailCard({run, onOpen}: {run: CostRunDetail; onOpen: (id: string) 
                       <ul className="en-gap-list en-cost-missing">
                         {item.missingItems.map(code => (
                           <li key={code}>
-                            <code>{code}</code>
-                            <span>{COST_MISSING_LABELS[code] ?? '未登记的缺项'}</span>
+                            <span title={code}>{missingText(code)}</span>
                           </li>
                         ))}
                       </ul>
@@ -426,9 +445,6 @@ function RunDetailCard({run, onOpen}: {run: CostRunDetail; onOpen: (id: string) 
           </tbody>
         </table>
       </div>
-      <p className="en-hint">
-        快照只记录物料编号及当时的数量与金额，不保存名称：名称可能后续修改，快照需复原当时的判断。
-      </p>
     </article>
   );
 }
@@ -439,7 +455,9 @@ function GapList({items}: {items: {code: string; message: string}[]}) {
   return (
     <ul className="en-gap-list en-cost-missing en-run-gaps">
       {items.map((item, index) => (
-        <li key={`${item.code}-${index}`}><code>{item.code}</code><span>{item.message}</span></li>
+        <li key={`${item.code}-${index}`}>
+          <span title={item.code}>{missingText(item.code, item.message)}</span>
+        </li>
       ))}
     </ul>
   );
@@ -472,8 +490,14 @@ function splitIds(text: string): string[] {
   return text.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean);
 }
 
-function idList(ids: string[]): string {
-  return ids.length === 0 ? '全部' : ids.map(value => `#${value}`).join('、');
+/** 物料优先显示名称：光给编号，看的人还得去别的页面查这是哪批货。 */
+function nameList(ids: string[], names: Record<string, string>): string {
+  if (ids.length === 0) return '全部';
+  return ids.map(value => names[value] ?? `物料 #${value}`).join('、');
+}
+
+function orderList(ids: string[]): string {
+  return ids.length === 0 ? '全部订单' : ids.map(value => `订单 #${value}`).join('、');
 }
 
 function countText(value: number | null): string {

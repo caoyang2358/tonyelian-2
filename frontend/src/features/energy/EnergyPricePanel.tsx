@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, ENERGY_SCOPE_LABELS, ENERGY_TYPES, api } from '../../lib/api';
 import type {
-  EnergyPricePageResult, EnergyPriceSummary, EnergyType, WorkshopOption,
+  AffectedScope, CostingStatus, EnergyPricePageResult, EnergyPriceSummary, EnergyType, WorkshopOption,
 } from '../../lib/api';
-import { formatPrice, localToday, priceError } from './energyPriceFormat';
+import { formatPrice, priceError } from './energyPriceFormat';
+import { today } from '../../lib/dataClock';
 import './energy.css';
 
 /**
@@ -23,9 +24,9 @@ const OPERATOR_STORAGE_KEY = 'en-operator-name';
 
 /** 更正后受影响区间的核算状态。三值来自接口校验，未知值原样回退，不吞信息。 */
 const CORRECTION_STATUS_LABELS: Record<string, string> = {
-  PENDING: '待补算',
-  COMPLETE: '已核算',
-  NOT_APPLICABLE: '未涉及核算区间',
+  PENDING: '该区间需重新核算',
+  COMPLETE: '该区间已核算',
+  NOT_APPLICABLE: '该区间无能源消耗记录',
 };
 
 function newRequestId(): string {
@@ -57,7 +58,17 @@ const EMPTY_FILTERS: Filters = {
   energyType: '', scope: '', effectiveFrom: '', effectiveTo: '', includeHistory: false,
 };
 
-export function EnergyPricePanel() {
+export interface EnergyPricePanelProps {
+  /**
+   * 把「这次改动影响到哪一段」变成可执行的动作：带着范围与原因跳到补算页。
+   *
+   * <p>价格变更不自动触发补算——重不重算由人决定（K05 的区间是显式入参）。
+   * 这里只负责把人需要的信息递过去，不替他按下执行。</p>
+   */
+  onRequestRecalc?: (range: {from: string; to: string | null}) => void;
+}
+
+export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) {
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = useState(1);
   const [matchWorkshop, setMatchWorkshop] = useState('');
@@ -65,7 +76,9 @@ export function EnergyPricePanel() {
   const [data, setData] = useState<EnergyPricePageResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string; scope: AffectedScope; status: CostingStatus;
+  } | null>(null);
   const [workshops, setWorkshops] = useState<WorkshopOption[]>([]);
   const [dialog, setDialog] = useState<{mode: 'create'} | {mode: 'correct'; row: EnergyPriceSummary} | null>(null);
 
@@ -126,9 +139,9 @@ export function EnergyPricePanel() {
     },
     [workshops]);
 
-  const handleSaved = (message: string) => {
+  const handleSaved = (message: string, scope: AffectedScope, status: CostingStatus) => {
     setDialog(null);
-    setNotice(message);
+    setNotice({text: message, scope, status});
     setPage(1);
     reload(1);
   };
@@ -145,7 +158,7 @@ export function EnergyPricePanel() {
           </select>
         </label>
         <label className="en-field">
-          <span>价格范围</span>
+          <span>适用范围</span>
           <select value={filters.scope}
             onChange={event => { setFilters({...filters, scope: event.target.value}); setPage(1); }}>
             <option value="">全部范围</option>
@@ -154,19 +167,19 @@ export function EnergyPricePanel() {
           </select>
         </label>
         <label className="en-field">
-          <span>生效日起</span>
+          <span>生效日期起</span>
           <input type="date" value={filters.effectiveFrom}
             onChange={event => { setFilters({...filters, effectiveFrom: event.target.value}); setPage(1); }} />
         </label>
         <label className="en-field">
-          <span>生效日止</span>
+          <span>生效日期止</span>
           <input type="date" value={filters.effectiveTo}
             onChange={event => { setFilters({...filters, effectiveTo: event.target.value}); setPage(1); }} />
         </label>
         <label className="en-checkbox">
           <input type="checkbox" checked={filters.includeHistory}
             onChange={event => { setFilters({...filters, includeHistory: event.target.checked}); setPage(1); }} />
-          <span>含已更正的历史价</span>
+          <span>含被更正的旧价格</span>
         </label>
         <button type="button" className="button button-primary en-add" onClick={() => setDialog({mode: 'create'})}>
           新增价格
@@ -174,11 +187,11 @@ export function EnergyPricePanel() {
       </div>
 
       <p className="en-hint en-scope-note">
-        「通用」对所有车间生效，作为兜底价；「车间专用」只对所选车间生效，匹配时优先于通用价。
+        「通用」对所有车间生效，车间未单独定价时适用；「车间专用」仅对所选车间生效，优先级高于通用价。
       </p>
 
       <div className="en-match">
-        <p className="en-match-title">按实际用能日查适用价</p>
+        <p className="en-match-title">查询指定日期适用价格</p>
         <div className="en-match-controls">
           <label className="en-field">
             <span>车间</span>
@@ -188,8 +201,8 @@ export function EnergyPricePanel() {
             </select>
           </label>
           <label className="en-field">
-            <span>实际用能日</span>
-            <input type="date" value={matchDate} max={localToday()}
+            <span>用能日期</span>
+            <input type="date" value={matchDate} max={today()}
               onChange={event => setMatchDate(event.target.value)} />
           </label>
           {matchWorkshop && matchDate && (
@@ -202,31 +215,39 @@ export function EnergyPricePanel() {
         <div className="en-match-result">
           {!filters.energyType
             ? <span className="en-muted">
-                请先在上方选择能源类型。价格按能源分别维护，未选能源无法匹配单价。
+                请先选择能源类型。价格按能源分别维护，未选择则无法匹配。
               </span>
             : !matchWorkshop || !matchDate
-              ? <span className="en-muted">选择车间与日期后，显示当天适用的价格。</span>
+              ? <span className="en-muted">选择车间与日期后，此处显示当日适用价格。</span>
               : loading
                 ? <span className="en-muted">查询中…</span>
                 : matched
                   ? <span>
                       适用价 <strong>{formatPrice(matched.unitPriceYuanPerUnit)}</strong> 元/{matched.unitCode}
                       <span className="en-match-meta">
-                        {ENERGY_SCOPE_LABELS[matched.scope]} · 自 {matched.effectiveDate} 生效 · 价格编号 {matched.priceId}
+                        {ENERGY_SCOPE_LABELS[matched.scope]} · 自 {matched.effectiveDate} 起生效 · 价格编号 {matched.priceId}
                       </span>
                     </span>
-                  : <span className="en-missing">该日无适用价格：用量保留，单价与费用为空，请先录入价格。</span>}
+                  : <span className="en-missing">当日无可用价格：用量照常记录，单价与费用暂为空，请先录入价格。</span>}
         </div>
         {matchWorkshop && matchDate && filters.energyType && (
           <p className="en-match-hint">
             {filters.scope === 'GENERAL'
-              ? '当前范围选的是通用价，下方列表不再按车间过滤；要只看该车间的专价，把「价格范围」改为车间专用。'
-              : '选定车间后，下方列表只显示该车间的价格；点「清除」恢复全部车间。'}
+              ? '当前筛选为通用价，下方列表不按车间过滤；如需查看本车间专用价，请将「适用范围」改为车间专用。'
+              : '选择车间后，下方列表仅显示该车间价格；点击「清除」恢复全部车间。'}
           </p>
         )}
       </div>
 
-      {notice && <p className="en-notice" role="status">{notice}
+      {notice && <p className="en-notice" role="status">{notice.text}
+        {/* 只有确有耗用的区间才有可补的核算。未涉及核算区间时不放这个按钮，
+            否则会把人引向一次什么都不改变的空补算。 */}
+        {notice.status === 'PENDING' && onRequestRecalc && (
+          <button type="button" className="en-link"
+            onClick={() => onRequestRecalc({from: notice.scope.from, to: notice.scope.to})}>
+            重新核算该区间
+          </button>
+        )}
         <button type="button" className="en-link" onClick={() => setNotice(null)}>关闭</button>
       </p>}
       {error && <p className="en-error" role="alert">{error}</p>}
@@ -236,28 +257,28 @@ export function EnergyPricePanel() {
           <thead>
             <tr>
               <th scope="col">能源</th>
-              <th scope="col">范围</th>
-              <th scope="col">生效日</th>
+              <th scope="col">适用范围</th>
+              <th scope="col">生效日期</th>
               <th scope="col">单价</th>
               <th scope="col">状态</th>
               <th scope="col">经办人</th>
-              <th scope="col">说明</th>
+              <th scope="col">变更原因</th>
               <th scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
             {loading && !data && (
-              <tr><td colSpan={8} className="en-empty">正在读取…</td></tr>
+              <tr><td colSpan={8} className="en-empty">读取中…</td></tr>
             )}
             {!loading && data && data.items.length === 0 && (
               <tr><td colSpan={8} className="en-empty">
                 {hasFilter
                   ? <>
-                      当前筛选条件下没有价格记录。上方的适用价按实际用能日单独匹配，不受这里筛选影响；
-                      可放宽能源类型、价格范围或生效日
-                      {filtersByWorkshop ? '，或点「清除」恢复全部车间' : ''}后再看。
+                      当前筛选条件下无价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
+                      可放宽能源类型、适用范围或生效日期
+                      {filtersByWorkshop ? '，或点击「清除」恢复全部车间' : ''}后重试。
                     </>
-                  : '尚未录入价格。建议先建通用价，再按车间细化；没有价格时，用能记录停留在待核算。'}
+                  : '尚未录入价格。建议先录入一条通用价，再按车间细化；无价格时，用能记录将停留在待核算状态。'}
               </td></tr>
             )}
             {data?.items.map(row => (
@@ -317,7 +338,7 @@ interface PriceDialogProps {
   workshops: WorkshopOption[];
   origin?: EnergyPriceSummary;
   onClose: () => void;
-  onSaved: (message: string) => void;
+  onSaved: (message: string, scope: AffectedScope, status: CostingStatus) => void;
 }
 
 /**
@@ -328,7 +349,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
   const correcting = origin !== undefined;
   const [energyType, setEnergyType] = useState<EnergyType>(origin?.energyType ?? 'ELECTRICITY');
   const [workshopId, setWorkshopId] = useState<string>(origin?.workshopId ?? '');
-  const [effectiveDate, setEffectiveDate] = useState(origin?.effectiveDate ?? localToday());
+  const [effectiveDate, setEffectiveDate] = useState(origin?.effectiveDate ?? today());
   const [unitPrice, setUnitPrice] = useState(origin?.unitPriceYuanPerUnit ?? '');
   const [reason, setReason] = useState('');
   const [operatorName, setOperatorName] = useState(rememberedOperator());
@@ -342,9 +363,9 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
     const errors: Record<string, string> = {};
     const priceProblem = priceError(unitPrice);
     if (priceProblem) errors.unitPriceYuanPerUnit = priceProblem;
-    if (!effectiveDate) errors.effectiveDate = '生效日为必填项。';
+    if (!effectiveDate) errors.effectiveDate = '生效日期为必填项。';
     if (!operatorName.trim()) errors.operatorName = '经办人为必填项。';
-    if (correcting && !reason.trim()) errors.reason = '更正原因不得为空，它会进入变更记录。';
+    if (correcting && !reason.trim()) errors.reason = '更正原因不得为空，该内容将写入变更记录。';
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
@@ -353,7 +374,10 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
     rememberOperator(operatorName.trim());
     const requestId = newRequestId();
 
-    const done = (message: string) => { setSaving(false); onSaved(message); };
+    const done = (message: string, scope: AffectedScope, status: CostingStatus) => {
+      setSaving(false);
+      onSaved(message, scope, status);
+    };
     const fail = (cause: unknown) => {
       setSaving(false);
       setFailure(cause instanceof ApiError ? cause.message : '保存失败，请稍后重试。');
@@ -371,8 +395,9 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
         .then(result => {
           const scope = result.data.affectedScope;
           const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
-          done(`已更正：原价格编号 ${result.data.previousPriceId} 退出当前有效，新价格编号 ${result.data.priceId} 自 ${range} 生效；`
-            + `核算状态 ${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`);
+          done(`已更正：原价格 ${result.data.previousPriceId} 不再适用，新价格 ${result.data.priceId} 自 ${range} 起用；`
+            + `${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`,
+            scope, result.data.status);
         })
         .catch(fail);
     } else {
@@ -386,7 +411,9 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
         .then(result => {
           const scope = result.data.affectedScope;
           const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
-          done(`已新增价格编号 ${result.data.priceId}，自 ${range} 生效。已核定的历史核算保留原价格依据。`);
+          done(`已新增价格 ${result.data.priceId}，自 ${range} 起用；`
+            + `${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`
+            + '已经算过的历史成本仍按原价格，不会跟着变。', scope, result.data.status);
         })
         .catch(fail);
     }
@@ -402,9 +429,9 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
 
         {correcting && (
           <div className="en-origin">
-            <p>原价格编号 {origin.priceId}：{formatPrice(origin.unitPriceYuanPerUnit)} 元/{origin.unitCode}，
-              自 {origin.effectiveDate} 生效，{ENERGY_SCOPE_LABELS[origin.scope]}。</p>
-            <p className="en-muted">保存后原价格保留在历史里，只退出「当前有效」，不会被删除。</p>
+            <p>原价格 {origin.priceId}：{formatPrice(origin.unitPriceYuanPerUnit)} 元/{origin.unitCode}，
+              自 {origin.effectiveDate} 起用，{ENERGY_SCOPE_LABELS[origin.scope]}。</p>
+            <p className="en-muted">保存后旧价格会留在历史里，只是不再适用，不会被删掉。</p>
           </div>
         )}
 
@@ -423,7 +450,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
             </select>
           </label>
           <label className="en-field">
-            <span>生效日</span>
+            <span>生效日期</span>
             <input type="date" value={effectiveDate} onChange={event => setEffectiveDate(event.target.value)} />
             {fieldErrors.effectiveDate && <em className="en-field-error">{fieldErrors.effectiveDate}</em>}
           </label>
@@ -453,8 +480,8 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
 
         <p className="en-dialog-note">
           {correcting
-            ? '更正会生成一条新价格，并让原价格退出当前有效；受影响范围的核算需要重新补算。'
-            : '按实际用能日生效；已核定的历史核算保留原价格依据，不会被这次新增改写。'}
+            ? '更正会生成一条新价格，旧价格不再适用；受影响的那段成本需要重新核算。'
+            : '按用能日期起用；已经算过的历史成本仍按原价格，不会被这次新增改掉。'}
         </p>
 
         {failure && <p className="en-error" role="alert">{failure}</p>}

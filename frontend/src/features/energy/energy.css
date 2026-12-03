@@ -75,6 +75,14 @@
   align-items: flex-end;
 }
 
+/* 快捷时间范围：整点区间手选容易差一小时，常用范围给成一点即达的按钮。 */
+.en-quick-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .en-field { display: flex; flex-direction: column; gap: 5px; min-width: 132px; }
 .en-field > span { color: #5a6a61; font-size: 12.5px; }
 
@@ -92,6 +100,19 @@
 .en-field input:focus,
 .en-field select:focus,
 .en-field textarea:focus { border-color: #8db9a2; }
+
+/*
+ * 时间范围拆成「日期 + 整点」两段。
+ *
+ * datetime-local 的日历弹层选完日期不会自己收起，得点别处才消失，而且允许敲出
+ * 08:30 这种非整点值到后端被拒。精度只到整点，就交给两个原生控件各选各的：
+ * 选完即生效、即收起，非法值也产生不了。
+ */
+.en-moment { display: flex; gap: 6px; }
+.en-moment input[type="date"] { flex: 1 1 auto; min-width: 116px; }
+.en-moment select { flex: 0 0 78px; }
+/* 日期与小时并排，比普通字段宽，别让工具栏把它压回到一半。 */
+.en-field-moment { min-width: 208px; }
 
 .en-field-wide { grid-column: 1 / -1; }
 .en-field-error { color: #b23b3b; font-size: 12px; font-style: normal; }
@@ -188,6 +209,14 @@
 .en-mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .en-unit { margin-left: 4px; color: var(--muted); font-size: 12px; }
 .en-scope-detail { display: block; color: var(--muted); font-size: 12px; }
+/* 用量下面那行表码：是给人对账用的，字号比数字小、颜色淡，不跟用量抢注意力。 */
+.en-meter-span {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: normal;
+}
 
 .en-badge {
   display: inline-block;
@@ -371,7 +400,9 @@
 /* 左侧色条只说明完整度，不替代文字徽标——颜色不能是唯一信息。 */
 .en-quantity-complete { border-left: 3px solid #4f8a68; }
 .en-quantity-partial { border-left: 3px solid #c99a3c; }
-.en-quantity-missing { border-left: 3px solid #b9695c; }
+/* 「数据未齐」不是故障，是还没数。用中性灰而不是红：红色一出现，人先以为系统坏了，
+   而这里要说明的只是这一格暂时没有可用值。真正采不到数据的情况由下方缺项明细交代。 */
+.en-quantity-missing { border-left: 3px solid #9aa4ad; }
 
 .en-quantity-head {
   display: flex;
@@ -397,9 +428,19 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 费用紧跟用量：看量的同时就要看到钱，两处分开摆会让人以为只管量。 */
+.en-quantity-amount {
+  margin: 2px 0 0;
+  color: #1d332c;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 .en-badge-complete { background: #e8f3ec; color: #24704f; }
 .en-badge-partial { background: #fbf1dd; color: #8a6a2a; }
-.en-badge-missing { background: #fbeceb; color: #9c3a2c; }
+/* 中性灰蓝，与「部分缺失」的琥珀区分开：一个是只采到一部分，一个是完全没有可用值，
+   两格并排时要能一眼看出不同，所以不能都用黄。 */
+.en-badge-missing { background: #eaeef2; color: #4d5866; }
 
 .en-gap { margin-top: 10px; }
 
@@ -423,7 +464,13 @@
   line-height: 1.7;
 }
 
-.en-gap-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+/*
+ * 一条缺项一行：日期在上、文案在下。
+ * 之前是「文案 + 日期」同一行 flex 换行，文案一长日期就被挤到下一行，
+ * 看起来像属于下一条——二十几条同文只差日期的缺项根本对不上号。
+ */
+.en-gap-list li { display: block; margin-top: 8px; }
+.en-gap-list li:first-child { margin-top: 0; }
 
 .en-gap-list code {
   padding: 1px 6px;
@@ -433,7 +480,16 @@
   font-size: 11px;
 }
 
-.en-gap-date { color: var(--muted); font-variant-numeric: tabular-nums; }
+.en-gap-msg { display: block; }
+
+/* 日期独立成行并靠前，等宽数字以便上下对齐辨认。 */
+.en-gap-date {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+}
 
 .en-row-gap td { background: #fdfaf3; }
 .en-row-gap .en-gap-list { margin: 0; }
@@ -474,6 +530,16 @@
 }
 
 .en-drawer-head h3 { margin: 0 0 2px; color: #1d332c; font-size: 16px; font-weight: 600; }
+
+/* 抽屉顶栏窄，入口按钮和关闭键并排放：按钮不换行，关闭键始终贴右边。 */
+.en-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.en-drawer-actions .button { white-space: nowrap; font-size: 12.5px; }
 
 .en-drawer-close {
   border: 0;
@@ -533,8 +599,10 @@
 .en-detail-pairs dt { color: var(--muted); }
 .en-detail-pairs dd { margin: 0; color: #33443c; }
 
+/* 全局样式里 td 有固定高（宽屏 84px，为设备列表留的），紧凑表必须显式放开，
+   否则抽屉里每行都撑到 84px，一屏放不下四行。 */
 .en-table-compact { font-size: 12px; }
-.en-table-compact th, .en-table-compact td { padding: 7px 8px; vertical-align: top; }
+.en-table-compact th, .en-table-compact td { height: auto; padding: 7px 8px; vertical-align: top; }
 
 .en-detail-total {
   margin: 10px 0 0;
@@ -551,3 +619,199 @@
 }
 
 .en-ok { color: #24704f; }
+
+.en-form-actions { display: flex; align-items: center; align-self: flex-end; }
+
+/* ------------------------------------------- 当日结算单（抽屉的财务单据版式） */
+
+/*
+ * 抽屉从「字段清单」改成「一张单据」：抬头 → 金额与结论 → 明细（折叠）→ 待办。
+ * 版式目标只有一个：业务员从上往下读三行就知道这笔钱分没分、卡在哪，追数的人再展开表格。
+ */
+
+.en-sheet { width: min(820px, 96vw); }
+
+.en-sheet-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 20px 22px 15px;
+  border-bottom: 1px solid var(--line);
+}
+
+.en-sheet-kicker {
+  margin: 0 0 6px;
+  color: #8d9a93;
+  font-size: 11px;
+  letter-spacing: .18em;
+}
+
+.en-sheet-head h3 { margin: 0; color: #1d332c; font-size: 18px; font-weight: 600; }
+.en-sheet-meta { margin: 5px 0 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.en-sheet-body { padding: 18px 22px 30px; }
+
+/* 金额区：一个数是这张单的主角，字号和留白都先给它。 */
+.en-summary {
+  padding: 18px 20px 14px;
+  border: 1px solid #e6ece3;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fcfdfb, #f5f8f3);
+}
+
+.en-summary-head {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.en-summary-label { margin: 0; color: #6f7d74; font-size: 12px; letter-spacing: .04em; }
+
+.en-summary-amount {
+  margin: 6px 0 0;
+  color: #16302a;
+  font-size: 38px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 算不出来时改用一句话，不用 38px 的破折号：一根灰横杠读起来像渲染坏了。 */
+.en-summary-amount-na { margin-top: 10px; color: #6f7d74; font-size: 24px; font-weight: 500; line-height: 1.5; letter-spacing: 0; }
+
+/* 币种符号小一号并略微抬起，让「¥743.71」读成一个金额而不是一串字符。 */
+.en-cur { margin-right: 2px; color: #4a5c53; font-size: .62em; font-weight: 500; vertical-align: .12em; }
+
+.en-summary-gap { margin: 5px 0 0; color: #8a6a2a; font-size: 12px; }
+
+.en-summary-line {
+  margin: 12px 0 0;
+  color: #42544c;
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.en-summary-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid #e6ece3;
+}
+
+.en-summary-facts > div {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 0;
+  font-size: 12px;
+}
+
+.en-summary-facts dt { flex: 0 0 58px; margin: 0; color: #8d9a93; }
+.en-summary-facts dd { margin: 0; color: #2f423a; min-width: 0; overflow-wrap: anywhere; }
+
+.en-fact-flag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #fbf1dd;
+  color: #8a6a2a;
+  font-size: 11px;
+}
+
+/* 规则版本跟在口径后面，是给对账的人看的注脚，不抢正文。 */
+.en-fact-rule {
+  margin-left: 6px;
+  color: #8d9a93;
+  font-size: 11px;
+  cursor: help;
+}
+
+/* 核对表：一类能源占两行（用量、金额），能源名跨两行。 */
+.en-recon-energy { vertical-align: middle; color: #2f423a; }
+.en-recon-kind { color: #8d9a93; font-size: 11px; }
+
+/* 状态标签：警示用暖砖红而不是正红，红线只留给真故障（见界面用词对照）。 */
+.en-state {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.en-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+.en-state-warn { background: #fdf1e7; color: #a8542c; box-shadow: inset 0 0 0 1px #f3ddc9; }
+.en-state-ok { background: #eaf4ee; color: #24704f; box-shadow: inset 0 0 0 1px #d5e8dd; }
+.en-state-muted { background: #eef1f3; color: #4d5866; box-shadow: inset 0 0 0 1px #e1e6ea; }
+
+.en-sheet-section { margin-top: 14px; border-top: 1px solid var(--line); }
+
+.en-sheet-details > summary {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 2px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.en-sheet-details > summary::-webkit-details-marker { display: none; }
+
+.en-sheet-summary-title { color: #1d332c; font-size: 14px; font-weight: 600; }
+.en-sheet-summary-title::before { content: '▸'; margin-right: 8px; color: #9aa79f; font-size: 11px; }
+.en-sheet-details[open] .en-sheet-summary-title::before { content: '▾'; }
+
+.en-sheet-summary-aside {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.en-table-statement { font-size: 12.5px; }
+.en-table-statement th { padding: 8px; background: #f8faf7; color: #8d9a93; font-size: 11px; font-weight: 500; }
+/* height:auto 是必需的：全局 td 给了 77px 行高，明细表照抄会把三行撑成一屏。 */
+.en-table-statement td { height: auto; padding: 9px 8px; color: #2f423a; }
+
+/* 金额列靠右，和表头对齐：单据上数字不齐右边就没法一眼比大小。 */
+.en-table-statement .en-col-money { text-align: right; }
+
+/* 单元格第二行（表计编号、单价来源、异常标记）统一走这一档，不用再加别的类。 */
+.en-table-code { display: block; margin-top: 2px; color: #8d9a93; font-size: 11px; }
+
+.en-sheet-subtitle { margin: 14px 0 4px; color: #6f7d74; font-size: 12px; }
+.en-sheet-foot { margin: 10px 0 0; color: #8d9a93; font-size: 11.5px; line-height: 1.7; }
+.en-sheet-empty { margin: 6px 0 0; color: #5a6a61; font-size: 12.5px; line-height: 1.7; }
+
+/* 待办卡片：单据的落款，位置固定在最后一块，不折叠。 */
+.en-todo {
+  margin-top: 22px;
+  padding: 16px 18px 17px;
+  border: 1px solid #f0e2d0;
+  border-left: 3px solid #d9a05b;
+  border-radius: 10px;
+  background: #fdf9f3;
+}
+
+.en-todo-clear { border-color: #e3ece5; border-left-color: #8fb69c; background: #f7faf7; }
+
+.en-todo-kicker { margin: 0; color: #a9734a; font-size: 11px; letter-spacing: .14em; }
+.en-todo-clear .en-todo-kicker { color: #6f8f7a; }
+.en-todo-title { margin: 6px 0 0; color: #3a2b1c; font-size: 15px; font-weight: 600; }
+.en-todo-clear .en-todo-title { color: #22453a; }
+.en-todo-detail { margin: 6px 0 0; color: #5c5347; font-size: 12.5px; line-height: 1.75; }
+.en-todo-clear .en-todo-detail { color: #5a6a61; }
+.en-todo-rest { margin: 10px 0 0; padding-left: 16px; color: #7c7266; font-size: 12px; line-height: 1.7; }
+.en-todo-cta { margin-top: 14px; }
+
+

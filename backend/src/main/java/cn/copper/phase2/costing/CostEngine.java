@@ -99,7 +99,24 @@ public final class CostEngine {
 
     /** 一次铜丝产出入库的估值结果，用于按归属重量拆成本。 */
     private record WireReceipt(long movementId, LocalDate businessDate, BigDecimal quantityTon,
-                               BigDecimal costYuan, boolean complete, List<String> missingItems) {
+                               BigDecimal costYuan, boolean complete, List<String> missingItems,
+                               /** 这份入库成本里含多少车间一能源；链条断了就是 null，不补 0。 */
+                               BigDecimal energyYuan, boolean energyComplete,
+                               List<String> energyMissingItems) {
+    }
+
+    /**
+     * 成本项里的「其中」还原额。
+     *
+     * <p>它<b>不是</b>一笔新的费用：金额已经包含在所属成本项里，单独列出来只为回答
+     * 「这项成本里有多少是车间一的电水气」。所以它永远不参与合计，也不写进
+     * {@code p2_order_cost_item}——那样会被当成本项再加一遍。</p>
+     *
+     * @param complete 整条流转链都有依据时为 true；期初铜杆没有能源依据时为 false，
+     *                 此时 {@code amountYuan} 只是已知部分
+     */
+    public record RestoredCost(String code, BigDecimal amountYuan, boolean complete,
+                               List<String> missingItems) {
     }
 
     /**
@@ -119,7 +136,15 @@ public final class CostEngine {
     /** 待写入的一行订单计费项；{@code movementId} 用来回填成本流水主键，能源项则回填分摊行主键。 */
     public record OrderDraft(long orderId, String itemType, String sourceKey, LocalDate businessDate,
                              Long movementId, Long energyAllocationId, BigDecimal amountYuan,
-                             List<String> missingItems) {
+                             List<String> missingItems, RestoredCost restored) {
+
+        /** 没有「其中」可拆的计费项，例如车间二能源本身就是能源费。 */
+        public OrderDraft(long orderId, String itemType, String sourceKey, LocalDate businessDate,
+                          Long movementId, Long energyAllocationId, BigDecimal amountYuan,
+                          List<String> missingItems) {
+            this(orderId, itemType, sourceKey, businessDate, movementId, energyAllocationId,
+                    amountYuan, missingItems, null);
+        }
     }
 
     public record MaterialResult(long materialId, StockValuation.Result result, List<LedgerDraft> ledger,
@@ -183,6 +208,12 @@ public final class CostEngine {
         }
 
         Map<Long, BigDecimal> rodUnitCostByMovement = new HashMap<>();
+        // 车间一能源的「影子流水」：同一批数量、只记能源那一部分，单独再回放一次。
+        // 这样铜杆每吨含多少能源费，直接由同一套加权均价规则算出，不用写第二套算法。
+        Map<Long, BigDecimal> rodEnergyUnitByMovement = new HashMap<>();
+        Map<Long, BigDecimal> rodEnergyAmountByMovement = new HashMap<>();
+        boolean rodEnergyComplete = true;
+        List<String> rodEnergyMissing = List.of();
 
         List<MaterialResult> results = new ArrayList<>();
         List<OrderDraft> orderDrafts = new ArrayList<>();
@@ -216,6 +247,26 @@ public final class CostEngine {
             }
 
             List<LedgerDraft> ledger = new ArrayList<>(movements.size());
+            // 铜杆：把「能源那一部分」单独回放一遍。得到的出库单价就是每吨铜杆里含的车间一能源，
+            // 拿它去还原订单成本，与材料金额走的是同一条均价轨迹，不会出现两套口径各算各的。
+            if (material != null && material.kind() == Kind.ROD) {
+                StockValuation.Result energy = StockValuation.replay(
+                        energyEvents(movements, outputByMovement, rodEnergyByOutput));
+                rodEnergyComplete = rodEnergyComplete && energy.complete();
+                if (!energy.complete()) {
+                    rodEnergyMissing = energy.missingItems();
+                }
+                for (int index = 0; index < movements.size(); index++) {
+                    if (movements.get(index).quantityDelta().signum() >= 0) {
+                        continue;
+                    }
+                    StockValuation.Valued valued = energy.events().get(index);
+                    rodEnergyUnitByMovement.put(movements.get(index).movementId(),
+                            valued.unitCostAppliedYuanPerTon());
+                    rodEnergyAmountByMovement.put(movements.get(index).movementId(),
+                            CostModels.amount(valued.knownCostYuan()));
+                }
+            }
             for (int index = 0; index < movements.size(); index++) {
                 Movement movement = movements.get(index);
                 StockValuation.Valued valued = result.events().get(index);
@@ -238,14 +289,18 @@ public final class CostEngine {
                         wireReceiptByOutput.put(output.outputId(),
                                 new WireReceipt(movement.movementId(), output.actualDate(),
                                         valued.quantityTon(), valued.knownCostYuan(),
-                                        valued.complete(), valued.missingItems()));
+                                        valued.complete(), valued.missingItems(),
+                                        wireEnergyYuan(output, handoverById, rodEnergyUnitByMovement),
+                                        rodEnergyComplete, rodEnergyMissing));
                     }
                 }
 
                 if (entryType.equals(CostModels.ENTRY_ISSUE)) {
                     rodUnitCostByMovement.put(movement.movementId(), valued.unitCostAppliedYuanPerTon());
                     if (material != null && material.kind() == Kind.ROD) {
-                        OrderDraft item = rodIssueItem(draft, movement);
+                        OrderDraft item = rodIssueItem(draft, movement,
+                                restoredEnergy(rodEnergyAmountByMovement.get(movement.movementId()),
+                                        rodEnergyComplete, rodEnergyMissing));
                         if (item != null) {
                             orderDrafts.add(item);
                         }
@@ -278,9 +333,14 @@ public final class CostEngine {
             BigDecimal amount = receipt.costYuan() == null ? null
                     : CostModels.amount(receipt.costYuan().multiply(ratio));
             List<String> itemMissing = receipt.complete() ? List.of() : receipt.missingItems();
+            // 「其中：车间一能源」按同一比例拆：它本来就是这笔入库成本的一部分，
+            // 归属多少吨就带走多少能源，不能另按别的口径再算一遍。
             orderDrafts.add(new OrderDraft(fact.orderId(), CostModels.ITEM_PUBLIC_FINISHED,
                     "ALLOC:" + fact.allocationId(), receipt.businessDate(),
-                    receipt.movementId(), null, amount, itemMissing));
+                    receipt.movementId(), null, amount, itemMissing,
+                    restoredEnergy(receipt.energyYuan() == null ? null
+                                    : CostModels.amount(receipt.energyYuan().multiply(ratio)),
+                            receipt.energyComplete(), receipt.energyMissingItems())));
             if (!itemMissing.isEmpty()) {
                 runMissing.addAll(itemMissing);
                 runComplete = false;
@@ -438,7 +498,7 @@ public final class CostEngine {
                 CostModels.CODE_MATERIAL_AMOUNT_MISSING);
     }
 
-    private static OrderDraft rodIssueItem(LedgerDraft draft, Movement movement) {
+    private static OrderDraft rodIssueItem(LedgerDraft draft, Movement movement, RestoredCost restored) {
         if (movement.orderId() == null) {
             return null;
         }
@@ -446,7 +506,82 @@ public final class CostEngine {
                 "ROD_ISSUE:" + movement.movementId(), movement.businessDate(), movement.movementId(),
                 null,
                 draft.costDeltaYuan() == null ? null : draft.costDeltaYuan().negate(),
-                draft.missingItems());
+                draft.missingItems(), restored);
+    }
+
+    /**
+     * 只含车间一能源的一笔数量事件。
+     *
+     * <p>入的是「这次产出分到的能源」，出的是原数量。期初、调入这些没有能源依据的入库，
+     * 记成未知而不是 0：把期初铜杆当作不含能源，算出来的每吨能源费会偏低，
+     * 而它看起来又恰好是个正常数字，最难被发现。</p>
+     */
+    private static List<StockValuation.Event> energyEvents(List<Movement> movements,
+                                                           Map<Long, OutputFact> outputByMovement,
+                                                           Map<Long, BigDecimal> rodEnergyByOutput) {
+        List<StockValuation.Event> events = new ArrayList<>(movements.size());
+        for (Movement movement : movements) {
+            String key = "E" + movement.movementId();
+            String quantity = movement.quantityDelta().abs()
+                    .setScale(CostModels.TON_SCALE, RoundingMode.UNNECESSARY).toPlainString();
+            if (movement.quantityDelta().signum() < 0) {
+                events.add(StockValuation.Event.out(key, quantity));
+                continue;
+            }
+            OutputFact output = "PRODUCTION_RECEIPT".equals(movement.movementType())
+                    ? outputByMovement.get(movement.movementId()) : null;
+            BigDecimal energy = output == null ? null : rodEnergyByOutput.get(output.outputId());
+            if (energy != null) {
+                events.add(StockValuation.Event.in(key, quantity,
+                        CostModels.amount(energy).toPlainString()));
+            } else if (output != null) {
+                events.add(StockValuation.Event.inWithUnknownCost(key, quantity,
+                        CostModels.CODE_WORKSHOP1_ENERGY_MISSING));
+            } else {
+                events.add(StockValuation.Event.inWithUnknownCost(key, quantity,
+                        CostModels.CODE_ROD_ENERGY_BASIS_MISSING));
+            }
+        }
+        return events;
+    }
+
+    /**
+     * 一次铜丝入库里含多少车间一能源：按领用份额逐笔取「每吨能源费 × 发出吨数」。
+     *
+     * <p>与材料成本用的是同一组领用引用、同一条铜杆均价轨迹，所以两边不会各说各话。
+     * 任一笔取不到就整项返回 null——把已知的几笔加起来会更像真的，其实少了一截。</p>
+     */
+    private static BigDecimal wireEnergyYuan(OutputFact output, Map<Long, HandoverFact> handoverById,
+                                             Map<Long, BigDecimal> rodEnergyUnitByMovement) {
+        if (output == null || output.rodRefs().isEmpty()) {
+            return null;
+        }
+        BigDecimal total = BigDecimal.ZERO;
+        for (RodUseRef ref : output.rodRefs()) {
+            HandoverFact handover = handoverById.get(ref.handoverId());
+            BigDecimal unit = handover == null ? null
+                    : rodEnergyUnitByMovement.get(handover.movementId());
+            if (unit == null) {
+                return null;
+            }
+            total = total.add(unit.multiply(ref.sentQuantityTon())
+                    .setScale(CostModels.AMOUNT_SCALE, RoundingMode.HALF_UP));
+        }
+        return CostModels.amount(total);
+    }
+
+    private static RestoredCost restoredEnergy(BigDecimal amountYuan, boolean complete,
+                                               List<String> missingItems) {
+        if (amountYuan == null) {
+            return null;
+        }
+        // 「已知 0 元」且整条链不完整，等于什么也没还原出来：写 ¥0.00 会被读成
+        // 「这项成本里没有车间一能源」，而事实是「不知道有多少」。这种情形整块不给。
+        if (!complete && amountYuan.signum() == 0) {
+            return null;
+        }
+        return new RestoredCost(CostModels.RESTORED_WORKSHOP1_ENERGY, amountYuan, complete,
+                complete ? List.of() : missingItems);
     }
 
     private static String entryType(Movement movement) {

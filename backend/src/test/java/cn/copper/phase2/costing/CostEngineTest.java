@@ -312,6 +312,114 @@ class CostEngineTest {
         assertThat(plate.complete()).isTrue();
     }
 
+    @Test
+    @DisplayName("铜杆领用：能还原出这一笔里含多少车间一能源，期初那部分没有依据只算已知部分")
+    void rodIssueRestoresWorkshop1EnergyAsKnownPart() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(ROD),
+                List.of(
+                        movementWithCost(9313, 2, null, null, "OPENING", "2026-11-19", "4.000", "252506.67"),
+                        movement(9315, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-19", "2.400"),
+                        movement(9316, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-19", "3.600"),
+                        movement(9317, 2, 7L, 1L, "PRODUCTION_ISSUE", "2026-11-19", "-10.000")),
+                List.of(output(9213, 2, 1L, "T:1:2026-11-19", "2.400", 9315),
+                        output(9214, 2, 1L, "T:1:2026-11-19", "3.600", 9316)),
+                List.of(new CostEngine.PlateInputFact(1L, "T:1:2026-11-19", DAY,
+                        new BigDecimal("378000.00"))),
+                List.of(),
+                List.of(new CostEngine.EnergyFact(152, 1, DAY, "ELECTRICITY", "ROD_STOCK",
+                                null, 9213L, new BigDecimal("2.400"), new BigDecimal("304.00")),
+                        new CostEngine.EnergyFact(153, 1, DAY, "ELECTRICITY", "ROD_STOCK",
+                                null, 9214L, new BigDecimal("3.600"), new BigDecimal("456.00"))));
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs);
+
+        CostEngine.OrderDraft issue = outcome.orders().stream()
+                .filter(item -> item.itemType().equals(CostModels.ITEM_ROD_ISSUE))
+                .findFirst().orElseThrow();
+        // 池子＝期初 4 吨 25.25 万 + 当天 6 吨（材料 37.8 万＋能源 760），10 吨全部领走。
+        // 成本仍然完整：不能因为「拆不出期初那部分能源」就把材料成本一起标成缺项。
+        assertThat(issue.amountYuan()).isEqualByComparingTo("631266.67");
+        assertThat(issue.missingItems()).isEmpty();
+
+        CostEngine.RestoredCost restored = issue.restored();
+        assertThat(restored).isNotNull();
+        assertThat(restored.code()).isEqualTo(CostModels.RESTORED_WORKSHOP1_ENERGY);
+        // 期初 4 吨没有能源依据，已知的 760 元全部来自当天两次称重。
+        assertThat(restored.amountYuan()).isEqualByComparingTo("760.00");
+        assertThat(restored.complete()).isFalse();
+        assertThat(restored.missingItems()).containsExactly(CostModels.CODE_ROD_ENERGY_BASIS_MISSING);
+        // 还原额是「其中」，绝不加进成本项：加进去就等于算了两遍。
+        assertThat(restored.amountYuan()).isLessThan(issue.amountYuan());
+    }
+
+    @Test
+    @DisplayName("成品归属订单：车间一能源随铜杆、铜丝一路带到订单，按归属重量占比拆")
+    void finishedAllocationCarriesWorkshop1EnergyToOrders() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(ROD, WIRE),
+                List.of(
+                        movement(72, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movement(73, 2, null, 2L, "PRODUCTION_ISSUE", "2026-11-17", "-10.000"),
+                        movement(74, 3, null, 2L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000")),
+                List.of(
+                        output(801, 2, 1L, "T:1:2026-11-17", "10.000", 72),
+                        new CostEngine.OutputFact(802, 3, 2L, "T:2:2026-11-17", DAY,
+                                new BigDecimal("10.000"), "QUALIFIED_OUTPUT", 74,
+                                List.of(new CostEngine.RodUseRef(910, new BigDecimal("10.000"))))),
+                List.of(new CostEngine.PlateInputFact(1L, "T:1:2026-11-17", DAY,
+                        new BigDecimal("600000.00"))),
+                List.of(new CostEngine.HandoverFact(910, 73, new BigDecimal("10.000"))),
+                List.of(
+                        new CostEngine.EnergyFact(701, 1, DAY, "ELECTRICITY", "ROD_STOCK",
+                                null, 801L, new BigDecimal("10.000"), new BigDecimal("2000.00")),
+                        new CostEngine.EnergyFact(702, 2, DAY, "ELECTRICITY", "ORDER",
+                                null, null, null, new BigDecimal("1000.00"))));
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs, List.of(
+                new CostEngine.FinishedAllocationFact(1, 9302, 3, 802, new BigDecimal("3.000")),
+                new CostEngine.FinishedAllocationFact(2, 9303, 3, 802, new BigDecimal("4.000"))));
+
+        // 铜丝入库 60 万 + 车间一能源 2000 + 车间二能源 1000
+        assertThat(material(outcome, 3).ledger().get(0).costDeltaYuan())
+                .isEqualByComparingTo("603000.00");
+
+        assertThat(outcome.orders())
+                .filteredOn(item -> item.itemType().equals(CostModels.ITEM_PUBLIC_FINISHED))
+                .hasSize(2)
+                .anySatisfy(item -> {
+                    assertThat(item.orderId()).isEqualTo(9302L);
+                    // 2000 × 3/10：车间二能源不算在「其中：车间一能源」里，它本来就是独立成本项。
+                    assertThat(item.restored().amountYuan()).isEqualByComparingTo("600.00");
+                    assertThat(item.restored().complete()).isTrue();
+                })
+                .anySatisfy(item -> {
+                    assertThat(item.orderId()).isEqualTo(9303L);
+                    assertThat(item.restored().amountYuan()).isEqualByComparingTo("800.00");
+                });
+    }
+
+    @Test
+    @DisplayName("能源分摊还没落库：还原额整块不给，不写 ¥0.00 冒充「这项成本里没有能源」")
+    void restoredEnergyIsOmittedWhenNothingKnown() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(ROD),
+                List.of(
+                        movement(82, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movement(83, 2, 7L, 1L, "PRODUCTION_ISSUE", "2026-11-17", "-10.000")),
+                List.of(output(803, 2, 1L, "T:1:2026-11-17", "10.000", 82)),
+                List.of(new CostEngine.PlateInputFact(1L, "T:1:2026-11-17", DAY,
+                        new BigDecimal("600000.00"))),
+                List.of(),
+                List.of());
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs);
+
+        CostEngine.OrderDraft issue = outcome.orders().get(0);
+        assertThat(issue.itemType()).isEqualTo(CostModels.ITEM_ROD_ISSUE);
+        assertThat(issue.restored()).isNull();
+    }
+
     // ---------------------------------------------------------------- 构造器
 
     private static CostEngine.Movement movement(long movementId, long materialId, Long orderId, Long taskId,
