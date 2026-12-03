@@ -353,27 +353,11 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                       但上格已经写过金额、有约定金额时也写了「已确认」，这一格只是把同一件事
                       换个说法；没有约定金额时它又变成「合同金额（未填约定金额）」这种半句话。
                       取哪个数取决于有没有约定金额，这本身就是显而易见的，撤掉。 */}
-                  {/* 「车间一能源」是成本合计里的一块，不是另一笔钱，所以写在「其中」。
-                      原来还挂着「部分还原」牌子与规则版本号，前者要读三遍才懂，后者是审计用的，
-                      都收进悬停说明；行内只留一句人话。 */}
-                  {data.restoredCost && (
-                    <div className="en-fact-wide">
-                      <dt>其中车间一能源</dt>
-                      <dd>
-                        <span className="en-mono">{money(data.restoredCost.amountYuan)}</span>
-                        {/* 行内只留「含在铜杆成本里」这一条必须说的；规则版本、哪一段拆不出来
-                            都收进悬停。原来把「部分金额无法拆分」也印在行里，一句话变成两句，
-                            挤得那个数字后面几乎没留白。 */}
-                        <span className="en-fact-rule"
-                              title={`已含在铜杆成本里，不另计一笔。规则 v${data.restoredCost.rule?.version ?? 1}`
-                                + (data.restoredCost.complete
-                                  ? ''
-                                  : `。部分金额无法拆分：${data.restoredCost.missingItems.map(item => item.message).join('；')}`)}>
-                          含在铜杆成本内
-                        </span>
-                      </dd>
-                    </div>
-                  )}
+                  {/* 「其中车间一能源」已撤（2026-12-03 评审）：它要说的是一件反直觉的事——
+                      车间一的电水气不在本单的「车间能源」里，而是摊进了铜杆、随材料成本进来。
+                      但「其中」指向不明（读者以为是成本合计里的 ¥228 单列）、铜杆已清零
+                      （说「含在铜杆成本内」让人去找铜杆）、且金额只是可追溯部分需加限定，
+                      三层解释没地方放。数据仍在接口 restoredCost 里，需要时按 K04 查。 */}
                 </dl>
               </section>
 
@@ -441,8 +425,6 @@ function CostItemRow({line}: {line: CostOrderCostItem}) {
       <td>{labelOf(COST_ITEM_LABELS, line.itemType)}</td>
       <td className="en-mono">{line.businessDate}</td>
       <td className="en-mono" title={line.sourceKey}>{sourceKeyText(line.sourceKey)}</td>
-      {/* 金额格只放一个数。「其中车间一能源」是这一笔的构成说明，属依据不属金额，
-          挪到依据列里做成小注：原来挤在金额下面，五列宽度被撑歪，数字还容易读串。 */}
       <td className="en-mono en-col-money">{money(line.amountYuan)}
         {line.missingItems.length > 0 && <span className="en-scope-detail en-missing">已知部分</span>}
       </td>
@@ -454,11 +436,6 @@ function CostItemRow({line}: {line: CostOrderCostItem}) {
         {line.stockCostLedgerId && <span>成本流水 #{line.stockCostLedgerId}</span>}
         {line.energyAllocationId && <span>能源分摊 #{line.energyAllocationId}</span>}
         {!line.stockCostLedgerId && !line.energyAllocationId && <span className="en-muted">无</span>}
-        {line.restored && (
-          <span className="en-cost-within" title="这笔金额里含的车间一能源；已包含在里面，不另计一笔">
-            其中能源 {money(line.restored.amountYuan)}
-          </span>
-        )}
       </td>
     </tr>
   );

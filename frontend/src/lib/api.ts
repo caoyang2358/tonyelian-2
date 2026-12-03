@@ -1959,6 +1959,9 @@ export interface CostOrderDetail {
   /**
    * 整单「其中：车间一能源」。与 costItems 同级，不进 cost 合计、也不进 missingItems：
    * 它拆不出来只说明拆分口径不完整，不代表成本本身缺失。
+   *
+   * <p>2026-12-03 起界面不再展示（评审认为它要说的口径太绕），但接口照常返回：
+   * 它回答的是「车间一的电水气去哪了」，被问到时要能按 K04 查出来。</p>
    */
   restoredCost: {
     code: string;
