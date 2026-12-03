@@ -611,12 +611,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 一份份额里的电、水、煤气并排一行：三项各自成行时，一份份额就撑成三行，
+   三份叠起来半屏都是同一列。 */
 .en-share-line {
-  display: block;
+  display: inline;
   color: #33443c;
   font-variant-numeric: tabular-nums;
   line-height: 1.7;
 }
+
+.en-share-line + .en-share-line::before { content: ' · '; color: #b3bdb7; }
 
 .en-ok { color: #24704f; }
 
@@ -636,70 +640,62 @@
   gap: 12px;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 20px 22px 15px;
+  padding: 15px 22px 12px;
   border-bottom: 1px solid var(--line);
 }
 
-.en-sheet-kicker {
-  margin: 0 0 6px;
-  color: #8d9a93;
-  font-size: 11px;
-  letter-spacing: .18em;
+/* 状态与关闭并在一侧：抬头一行读完「哪张单、分没分、怎么关」。 */
+.en-sheet-head-right {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
 }
 
-.en-sheet-head h3 { margin: 0; color: #1d332c; font-size: 18px; font-weight: 600; }
-.en-sheet-meta { margin: 5px 0 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.en-sheet-head h3 { margin: 0; color: #1d332c; font-size: 17px; font-weight: 600; }
+.en-sheet-meta { margin: 3px 0 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
-.en-sheet-body { padding: 18px 22px 30px; }
+.en-sheet-body { padding: 15px 22px 24px; }
 
 /* 金额区：一个数是这张单的主角，字号和留白都先给它。 */
 .en-summary {
-  padding: 18px 20px 14px;
+  padding: 14px 18px 12px;
   border: 1px solid #e6ece3;
   border-radius: 12px;
   background: linear-gradient(180deg, #fcfdfb, #f5f8f3);
 }
 
-.en-summary-head {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
 .en-summary-label { margin: 0; color: #6f7d74; font-size: 12px; letter-spacing: .04em; }
 
 .en-summary-amount {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: #16302a;
-  font-size: 38px;
+  font-size: 34px;
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1.15;
   letter-spacing: -.02em;
   font-variant-numeric: tabular-nums;
 }
 
 /* 算不出来时改用一句话，不用 38px 的破折号：一根灰横杠读起来像渲染坏了。 */
-.en-summary-amount-na { margin-top: 10px; color: #6f7d74; font-size: 24px; font-weight: 500; line-height: 1.5; letter-spacing: 0; }
+.en-summary-amount-na { margin-top: 7px; color: #6f7d74; font-size: 21px; font-weight: 500; line-height: 1.5; letter-spacing: 0; }
 
 /* 币种符号小一号并略微抬起，让「¥743.71」读成一个金额而不是一串字符。 */
 .en-cur { margin-right: 2px; color: #4a5c53; font-size: .62em; font-weight: 500; vertical-align: .12em; }
 
-.en-summary-gap { margin: 5px 0 0; color: #8a6a2a; font-size: 12px; }
-
 .en-summary-line {
-  margin: 12px 0 0;
+  margin: 8px 0 0;
   color: #42544c;
-  font-size: 13px;
-  line-height: 1.75;
+  font-size: 12.5px;
+  line-height: 1.65;
 }
 
 .en-summary-facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 18px;
-  margin: 14px 0 0;
-  padding-top: 12px;
+  margin: 9px 0 0;
+  padding-top: 8px;
   border-top: 1px solid #e6ece3;
 }
 
@@ -707,7 +703,7 @@
   display: flex;
   gap: 10px;
   align-items: baseline;
-  padding: 5px 0;
+  padding: 3px 0;
   font-size: 12px;
 }
 
@@ -754,14 +750,14 @@
 .en-state-ok { background: #eaf4ee; color: #24704f; box-shadow: inset 0 0 0 1px #d5e8dd; }
 .en-state-muted { background: #eef1f3; color: #4d5866; box-shadow: inset 0 0 0 1px #e1e6ea; }
 
-.en-sheet-section { margin-top: 14px; border-top: 1px solid var(--line); }
+.en-sheet-section { margin-top: 10px; border-top: 1px solid var(--line); }
 
 .en-sheet-details > summary {
   display: flex;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
-  padding: 13px 2px;
+  padding: 12px 2px;
   cursor: pointer;
   list-style: none;
 }
@@ -778,6 +774,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 无数据时的摘要行：与折叠标题同一节律，但不给箭头——没有东西可展开，就别做成能点的样子。
+   左内边距与标题文字对齐（箭头 11px + 间距 8px），两行才在同一条竖线上。
+   标题后接冒号而不是留白：并排两块会被读成两句话，连成一句才知道后半句是在解释它。 */
+.en-sheet-row {
+  display: flex;
+  gap: 4px;
+  align-items: baseline;
+  margin: 0;
+  padding: 12px 2px 12px 21px;
+}
+
+.en-sheet-row-title { flex: none; color: #1d332c; font-size: 13.5px; font-weight: 600; }
+.en-sheet-row-title::after { content: '：'; color: #9aa79f; font-weight: 400; }
+
+.en-sheet-row-text { min-width: 0; color: #5a6a61; font-size: 12.5px; line-height: 1.6; }
+
 .en-table-statement { font-size: 12.5px; }
 .en-table-statement th { padding: 8px; background: #f8faf7; color: #8d9a93; font-size: 11px; font-weight: 500; }
 /* height:auto 是必需的：全局 td 给了 77px 行高，明细表照抄会把三行撑成一屏。 */
@@ -791,12 +803,11 @@
 
 .en-sheet-subtitle { margin: 14px 0 4px; color: #6f7d74; font-size: 12px; }
 .en-sheet-foot { margin: 10px 0 0; color: #8d9a93; font-size: 11.5px; line-height: 1.7; }
-.en-sheet-empty { margin: 6px 0 0; color: #5a6a61; font-size: 12.5px; line-height: 1.7; }
 
 /* 待办卡片：单据的落款，位置固定在最后一块，不折叠。 */
 .en-todo {
-  margin-top: 22px;
-  padding: 16px 18px 17px;
+  margin-top: 18px;
+  padding: 13px 16px 14px;
   border: 1px solid #f0e2d0;
   border-left: 3px solid #d9a05b;
   border-radius: 10px;
@@ -805,13 +816,16 @@
 
 .en-todo-clear { border-color: #e3ece5; border-left-color: #8fb69c; background: #f7faf7; }
 
-.en-todo-kicker { margin: 0; color: #a9734a; font-size: 11px; letter-spacing: .14em; }
+/* 「待处理」是这一块的标签，与事项名同行：竖着排三层会把一句话的事撑成三行。 */
+.en-todo-head { display: flex; gap: 10px; align-items: baseline; margin: 0; }
+
+.en-todo-kicker { flex: none; margin: 0; color: #a9734a; font-size: 11px; letter-spacing: .14em; }
 .en-todo-clear .en-todo-kicker { color: #6f8f7a; }
-.en-todo-title { margin: 6px 0 0; color: #3a2b1c; font-size: 15px; font-weight: 600; }
+.en-todo-title { margin: 0; color: #3a2b1c; font-size: 14.5px; font-weight: 600; }
 .en-todo-clear .en-todo-title { color: #22453a; }
-.en-todo-detail { margin: 6px 0 0; color: #5c5347; font-size: 12.5px; line-height: 1.75; }
+.en-todo-detail { margin: 5px 0 0; color: #5c5347; font-size: 12.5px; line-height: 1.7; }
 .en-todo-clear .en-todo-detail { color: #5a6a61; }
-.en-todo-rest { margin: 10px 0 0; padding-left: 16px; color: #7c7266; font-size: 12px; line-height: 1.7; }
-.en-todo-cta { margin-top: 14px; }
+.en-todo-rest { margin: 8px 0 0; padding-left: 16px; color: #7c7266; font-size: 12px; line-height: 1.7; }
+.en-todo-cta { margin-top: 11px; }
 
 
