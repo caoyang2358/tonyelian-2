@@ -101,6 +101,9 @@
   line-height: 1.6;
 }
 
+/* 必填星号：跟在标签后面，与标签同色但轻一点，不抢视线也不让人漏填。 */
+.en-req { margin-left: 2px; color: #c0392b; }
+
 .en-run-scope {
   margin: 0 0 10px;
   color: #6f7d74;

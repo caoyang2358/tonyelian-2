@@ -94,8 +94,8 @@ function CurrentRunCard({current, ready, detail}: {
         <p className="en-summary-label">当前成本</p>
         <p className="en-summary-amount en-summary-amount-na">尚未核算</p>
         <p className="en-summary-line">
-          订单盈亏与库存价值里的金额都取自核算结果，因此现在只显示数量、不显示金额。
-          点下方「开始重算」即可生成第一次结果。
+          订单盈亏和库存价值里的金额都来自核算，所以现在还只显示数量。
+          点下方「重算成本」生成第一次结果。
         </p>
       </section>
     );
@@ -140,8 +140,8 @@ function CurrentRunCard({current, ready, detail}: {
 
       <p className="en-summary-line">
         {complete
-          ? '订单盈亏与库存价值里的金额都来自这次核算。数据补齐或价格改动后，需在这里重算才会更新。'
-          : '这次核算有缺失项，金额只覆盖已能归集的部分；补齐后可重算。'}
+          ? '订单盈亏和库存价值里的金额都来自这次核算。补了数据或改了价格，要重算才会更新。'
+          : '这次核算有缺失项，金额只含已能归集的部分；补齐后再重算。'}
       </p>
 
       {detail && detail.missingItems.length > 0 && <GapList items={detail.missingItems} />}
@@ -222,46 +222,46 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
   return (
     <section className="en-run-form">
       <header className="en-run-form-head">
-        <h3>重算成本</h3>
-        <p>日期留空即重算全部。范围由系统按数据来源自动追溯，这里只能缩小，不能指定金额。</p>
+        <h3>重算</h3>
+        <p>按当前数据把成本重算一遍，生成新的核算记录。日期不填就重算全部。</p>
       </header>
 
       <div className="en-run-fields">
         <label className="en-field">
-          <span>开始日期（可空）</span>
+          <span>开始日期</span>
           <input type="date" value={from} onChange={event => { setFrom(event.target.value); touch(); }} />
         </label>
         <label className="en-field">
-          <span>结束日期（可空）</span>
+          <span>结束日期</span>
           <input type="date" value={to} onChange={event => { setTo(event.target.value); touch(); }} />
         </label>
         <label className="en-field en-field-wide">
-          <span>原因（必填，会记进这次记录）</span>
+          <span>重算原因<span className="en-req">*</span></span>
           <input value={reason} placeholder="例如：补录 11-18 铜板投料金额"
                  onChange={event => { setReason(event.target.value); touch(); }} />
         </label>
         <label className="en-field">
-          <span>经办人（必填）</span>
+          <span>经办人<span className="en-req">*</span></span>
           <input value={operator} placeholder="姓名或工号"
                  onChange={event => { setOperator(event.target.value); touch(); }} />
         </label>
       </div>
 
       <details className="en-run-advanced">
-        <summary>只重算指定物料或订单（可选）</summary>
+        <summary>只重算部分物料或订单</summary>
         <div className="en-run-fields">
           <label className="en-field">
-            <span>物料编号，逗号分隔</span>
+            <span>物料编号（多个用逗号分开）</span>
             <input value={materialIds} placeholder="例如 1,2"
                    onChange={event => { setMaterialIds(event.target.value); touch(); }} />
           </label>
           <label className="en-field">
-            <span>订单编号，逗号分隔</span>
+            <span>订单编号（多个用逗号分开）</span>
             <input value={orderIds} placeholder="留空表示全部订单"
                    onChange={event => { setOrderIds(event.target.value); touch(); }} />
           </label>
         </div>
-        <p className="en-hint">填的是系统内部编号，只有排查个别物料时才需要。</p>
+        <p className="en-hint">要填系统内部编号，一般不用。</p>
       </details>
 
       {error && <p className="en-error" role="alert">{error}</p>}
@@ -285,10 +285,10 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
             <>
               <button type="button" className="button button-small button-primary"
                       onClick={() => { setError(null); setArmed(true); }} disabled={submitting}>
-                开始重算
+                重算成本
               </button>
               <span className="en-hint">
-                只重算成本与分摊，不会新增投料、产出或领用记录。
+                只重算金额，不会改动投料、产出、领用这些记录。
               </span>
             </>
           )}
@@ -339,7 +339,7 @@ function RunLookup({current, currentReady, materialNames}: {
 
   const open = useCallback(async (rawId: string) => {
     const target = rawId.trim();
-    if (!target) { setError('请输入核算记录号。'); return; }
+    if (!target) { setError('请输入核算编号。'); return; }
     setLoading(true);
     setError(null);
     try {
@@ -361,12 +361,12 @@ function RunLookup({current, currentReady, materialNames}: {
     <section className="en-run-lookup">
       <header className="en-run-form-head">
         <h3>历次核算</h3>
-        <p>每次重算都会留下一条记录。可按编号查任一次的范围与结果。</p>
+        <p>每次重算都留一条记录。按编号可查任一次算了什么、结果如何。</p>
       </header>
 
       <div className="en-toolbar">
         <label className="en-field">
-          <span>核算记录号</span>
+          <span>核算编号</span>
           <input value={runIdInput} placeholder="例如 29"
                  onChange={event => { setRunIdInput(event.target.value); setError(null); }}
                  onKeyDown={event => { if (event.key === 'Enter') void open(runIdInput); }} />
@@ -379,7 +379,7 @@ function RunLookup({current, currentReady, materialNames}: {
           <button type="button" className="button button-small en-run-current"
                   onClick={() => void open(String(current.costRunId))}
                   disabled={loading || detail?.costRunId === current.costRunId}>
-            回到最近一次 #{current.costRunId}
+            查看第 {current.costRunId} 次
           </button>
         )}
         {currentReady && !current?.costRunId && (
@@ -391,7 +391,7 @@ function RunLookup({current, currentReady, materialNames}: {
       {detail && <RunDetailCard run={detail} materialNames={materialNames} onOpen={id => void open(id)} />}
       {!detail && !error && currentReady && current?.costRunId && (
         <p className="en-hint">
-          输入记录号可查看任一次的范围与结果；最近一次（第 {current.costRunId} 次）见页首。
+          输入编号查看任一次；第 {current.costRunId} 次已在页首。
         </p>
       )}
     </section>
