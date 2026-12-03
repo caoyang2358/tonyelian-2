@@ -70,7 +70,11 @@ public class EnergyAllocationService {
                 .orElseThrow(() -> BusinessException.notFound("车间不存在：" + workshopIdText));
 
         String workshopText = String.valueOf(workshopId);
-        // 核算运行存在，不等于本次分摊已经写进成本台账：分摊行由核算发布落库。两者要分开报。
+        // 两个问题要分开答：这天被哪一次核算写过（分摊行按车间 + 日期查，只有它算数），
+        // 与整个库有没有跑过核算（用来区分「从没算过」和「算过但这天没生成分摊行」）。
+        // 只拿后者当「这天的批次」会让没算过的日子也印着同一个运行号，与旁边「暂不可用」的金额打架。
+        EnergyAllocationRepository.PersistedRun persisted =
+                allocationRepository.currentByDay(workshopId, date).orElse(null);
         EnergyRepository.PublishedCostRun published = priceRepository.latestPublishedCostRun().orElse(null);
         List<MissingItem> missing = new ArrayList<>();
         EnergySourceRepository.DayStatusRow dayStatus = repository.dayStatus(workshopId, date).orElse(null);
@@ -138,8 +142,6 @@ public class EnergyAllocationService {
                 : EnergyAllocationModels.BASIS_OUTPUT_WEIGHT;
         List<AllocationShare> allocations = new ArrayList<>();
         AllocationShare publicShare = null;
-        EnergyAllocationRepository.PersistedRun persisted =
-                allocationRepository.currentByDay(workshopId, date).orElse(null);
         boolean sourcesComplete = sources.stream()
                 .allMatch(item -> EnergyStatModels.COMPLETE.equals(item.completeness()));
         String status;
@@ -228,7 +230,7 @@ public class EnergyAllocationService {
                 status = EnergyAllocationModels.STATUS_PENDING_COSTING;
                 statusNote = published == null
                         ? "该日数据齐全，等待核算落账并生成成本版本"
-                        : "该日数据齐全，本次分摊写入成本台账后，核算将生成成本版本";
+                        : "该日数据齐全，核算已跑过（第 " + published.costRunId() + " 次），但这一天还没有生成分摊行";
             } else {
                 status = EnergyAllocationModels.STATUS_PENDING_INPUT;
                 statusNote = "分摊比例已按现有称重记录算出，但能源读数或当天记录尚不完整，费用暂不作为最终结果";
@@ -242,15 +244,16 @@ public class EnergyAllocationService {
                         SOURCE_ENERGY_ALLOCATION, null, workshopText, date, "costRun",
                         published == null
                                 ? "该日尚未核算，分摊的用量与费用未写入成本台账。请执行核算后查看成本版本"
-                                : "该日已核算（第 " + published.costRunId()
-                                + " 次），但本次分摊尚未写入，费用仍在成本台账之外。请重新执行核算"));
+                                : "核算已跑过（第 " + published.costRunId()
+                                + " 次），但这一天没有生成分摊行，费用仍在成本台账之外。请重新执行核算"));
             }
         }
 
         List<EnergyReconciliation> reconciliation = reconcile(sources, allocations, publicShare);
-        CostRun costRun = published == null
+        // 批次指着这一天实际写下的分摊行：没有行就是「尚未核算」，不借用别的运行号。
+        CostRun costRun = persisted == null
                 ? new CostRun(null, null, "NOT_RUN")
-                : new CostRun(String.valueOf(published.costRunId()), published.version(), published.status());
+                : new CostRun(String.valueOf(persisted.costRunId()), persisted.version(), persisted.status());
         String totalAmount = amountTotalComplete ? format(amountTotal, EnergyAllocationModels.AMOUNT_SCALE) : null;
         AllocationRule rule = allocationRule(basis, status);
 

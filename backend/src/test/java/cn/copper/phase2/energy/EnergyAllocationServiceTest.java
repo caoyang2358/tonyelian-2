@@ -206,12 +206,15 @@ class EnergyAllocationServiceTest {
         when(repository.orderAttributions(anyLong(), any())).thenReturn(List.of(
                 new OrderAttribution(7L, "DEMO-R-7", new BigDecimal("10.000"))));
         when(allocationRepository.currentByDay(2L, DAY)).thenReturn(Optional.of(
-                new EnergyAllocationRepository.PersistedRun(19L, 6, new BigDecimal("3910.00"))));
+                new EnergyAllocationRepository.PersistedRun(19L, 6, new BigDecimal("3910.00"), 1L, "COMPLETED")));
 
         WorkshopDayAllocation result = service(false).dayAllocation("2", "2026-11-10");
 
         assertEquals(EnergyAllocationModels.STATUS_ALLOCATED, result.status());
         assertTrue(result.statusNote().contains("19"));
+        // 批次要指着这一天实际落下的分摊行，而不是全库最近一次运行。
+        assertEquals("19", result.costRun().costRunId());
+        assertEquals("COMPLETED", result.costRun().status());
         assertTrue(result.missingItems().stream()
                 .noneMatch(item -> "ALLOCATION_NOT_PERSISTED".equals(item.code())));
         assertTrue(result.missingItems().stream()
@@ -329,8 +332,10 @@ class EnergyAllocationServiceTest {
 
         WorkshopDayAllocation result = service(true).dayAllocation("2", "2026-11-10");
 
-        assertEquals("9", result.costRun().costRunId());
-        assertEquals("INCOMPLETE", result.costRun().status());
+        // 全库跑过 #9（未完成），但这一天没落下分摊行：抽屉上的批次必须报「未核算」，
+        // 不能借用别的运行号——否则会出现「第 9 次 · 进行中」配「暂不可用」的矛盾。
+        assertNull(result.costRun().costRunId());
+        assertEquals("NOT_RUN", result.costRun().status());
         List<String> codes = result.missingItems().stream().map(MissingItem::code).toList();
         assertTrue(codes.contains("ALLOCATION_NOT_PERSISTED"), codes.toString());
         assertFalse(codes.contains(EnergyAllocationModels.CODE_COST_RUN_MISSING), codes.toString());

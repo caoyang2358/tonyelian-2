@@ -110,8 +110,13 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
   const todo = pendingTodo(data?.missingItems.map(item => item.code) ?? []);
   // 待办卡片只放一条主事项，其余缺项原样列在下面：合并成「数据不完整」等于把处置办法也吞掉了。
   const restTodos = (data?.missingItems ?? []).filter(item => item.code !== todo?.code);
-  // 一项都算不出钱时不铺表：三行「无读数 / 未定价 / —」占掉半个屏，读完什么也没得到。
-  const billable = data ? data.sources.some(source => moneyText(source.amountYuan) !== null) : false;
+  // 连「已确认到多少」都拿不到时，表格三行只会是「— / 无读数 / 未定价」，占半屏却零信息，退化成一话。
+  // 只要有一项给得出已确认量，就得留表：那一格「已知 xxx」和单价是别处看不到的依据，
+  // 换成一句话只会把「读数不齐」说成「没有读数」。
+  const hasReading = data
+    ? data.sources.some(source => quantityText(source.consumption) !== null
+        || quantityText(source.knownConsumption) !== null)
+    : false;
 
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
@@ -179,7 +184,8 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                     <dt>分摊口径</dt>
                     <dd>
                       {data.allocationBasis === 'STOCK_COST' ? '随库存成品成本计入' : '按当日合格产量分摊'}
-                      {data.allocationRule && (
+                      {/* 版本号只在真有份额时才有对象可解释；没有份额时它只是一个悬停看条文的空壳。 */}
+                      {data.allocationRule && shares.length > 0 && (
                         <span className="en-fact-rule" title={ruleNote(data.allocationRule) ?? undefined}>
                           规则 v{data.allocationRule.version}
                         </span>
@@ -190,7 +196,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
               </section>
 
               <section className="en-sheet-section">
-                {billable ? (
+                {hasReading ? (
                   <details className="en-sheet-details">
                     <summary>
                       <span className="en-sheet-summary-title">能源消耗明细</span>
@@ -444,7 +450,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
 }
 
 /**
- * 一项都算不出钱时，用一句话顶掉整张表。
+ * 连已确认量都没有时，用一句话顶掉整张表。
  *
  * <p>三行「无读数 / 未定价 / —」占掉半个屏，读完什么都没得到；但缺的是读数还是单价必须说清，
  * 因为补的地方不一样（一个去补抄表，一个去补价格）。</p>

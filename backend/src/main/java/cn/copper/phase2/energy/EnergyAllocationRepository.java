@@ -60,8 +60,14 @@ public class EnergyAllocationRepository {
             List<String> missingItems) {
     }
 
-    /** 某车间某日当前有效的分摊批次。 */
-    public record PersistedRun(long costRunId, int rowCount, BigDecimal amountYuan) {}
+    /**
+     * 某车间某日当前有效的分摊批次。
+     *
+     * <p>带去运行版本与状态，是因为抽屉上的「核算批次」要指着<b>这一天</b>被哪一次核算写过，
+     * 而不是全库最近一次成功的那次——后者会让没算过的日子也印着同一个运行号。</p>
+     */
+    public record PersistedRun(long costRunId, int rowCount, BigDecimal amountYuan,
+                               long version, String status) {}
 
     public void deleteByRun(long costRunId) {
         jdbc.update("DELETE FROM p2_energy_allocation WHERE cost_run_id = ?", costRunId);
@@ -123,7 +129,8 @@ public class EnergyAllocationRepository {
      */
     public Optional<PersistedRun> currentByDay(long workshopId, LocalDate actualDate) {
         return jdbc.query("""
-                SELECT a.cost_run_id, COUNT(*) AS row_count, COALESCE(SUM(a.amount_yuan), 0) AS amount
+                SELECT a.cost_run_id, COUNT(*) AS row_count, COALESCE(SUM(a.amount_yuan), 0) AS amount,
+                       MAX(r.version) AS version, MAX(r.status) AS status
                   FROM p2_energy_allocation a
                   JOIN p2_cost_run r ON r.cost_run_id = a.cost_run_id
                  WHERE a.workshop_id = ? AND a.actual_date = ?
@@ -134,7 +141,9 @@ public class EnergyAllocationRepository {
                 """, (rs, rowNum) -> new PersistedRun(
                         rs.getLong("cost_run_id"),
                         rs.getInt("row_count"),
-                        rs.getBigDecimal("amount")), workshopId, Date.valueOf(actualDate))
+                        rs.getBigDecimal("amount"),
+                        rs.getLong("version"),
+                        rs.getString("status")), workshopId, Date.valueOf(actualDate))
                 .stream().findFirst();
     }
 
