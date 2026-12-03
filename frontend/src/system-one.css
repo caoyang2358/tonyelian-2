@@ -15,11 +15,11 @@ main[data-system="1"] :is(.panel, .metric) { border-color: var(--s1-line); borde
 main[data-system="1"] .button { font-size: 13px; }
 main[data-system="1"] :is(.button-primary, .eq-primary-button) { background: var(--s1-action); border-color: var(--s1-action); color: white; }
 main[data-system="1"] :is(.button-primary, .eq-primary-button):hover { background: #21598c; }
-main[data-system="1"] .metric { border-top: 3px solid #538b87; }
+main[data-system="1"] .metric { border-top: 3px solid var(--s1-action); }
 main[data-system="1"] .metric-value { margin-block: 6px; color: var(--s1-ink); }
 main[data-system="1"] .metric p { color: var(--s1-muted); font-size: 12px; }
-.equipment-panel .device-symbol { background: #e8f2f1; color: #236963; }
-.equipment-panel .table-region tbody tr:hover td { background: #f3f8f7; }
+.equipment-panel .device-symbol { background: #eaf2fa; color: var(--s1-action); }
+.equipment-panel .table-region tbody tr:hover td { background: #f3f7fb; }
 .equipment-panel .device-code { font-variant-numeric: tabular-nums; }
 
 .knowledge-view-list .knowledge-header { padding: 16px 20px; }
