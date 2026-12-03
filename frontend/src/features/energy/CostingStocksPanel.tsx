@@ -9,15 +9,18 @@ import './energy.css';
 /**
  * 「库存价值」视图：S2-K01 物料价值 + S2-K02 成本流水。
  *
+ * <p>表格只留六格：物料、库存数量、订单占用、可用数量、库存总价值、按铜价估值，外加成本流水入口。
+ * 平均单价、已归集价值、未归属订单价值、缺失项四列已撤：均价是总价值除数量得来的派生数，
+ * 三处金额并列时读者要先判断哪个是准的，而缺项信息本就在表格上方统一列一次。</p>
+ *
  * <p>三件事必须分开说清楚，否则这一页会误导人：</p>
  * <ul>
  *   <li><b>数量和金额不是一回事</b>。实物量来自库存余额，金额来自成本流水；没有核算运行时
- *       数量照常显示，金额和均价留空——不能给「0 元库存」。</li>
- *   <li><b>已知不等于完整</b>。缺项时只给「已知部分」，总价值与均价留空，并把缺项摊开给人看。</li>
- *   <li><b>未归属订单的成品按统一均价折算</b>。实物量减有效预留后仍未归属订单的部分，
- *       按本物料统一均价折算价值；移动加权平均下单位成本唯一，所以它与已归属部分相加
- *       恰好等于总在库价值。若后端返回 null（尚无可折算的价值），这栏显示「未记账」，
- *       而不是拿别的口径顶上。</li>
+ *       数量照常显示，库存总价值留空——不能给「0 元库存」。</li>
+ *   <li><b>已知不等于完整</b>。缺项时总价值显示「待补充」，缺的是哪几项挂在它的悬停提示里，
+ *       表格上方另有一份完整清单，不把「已知部分」当成总价值。</li>
+ *   <li><b>按铜价估值是另一套口径</b>。数量 × 当日铜价，不含加工费与能源，与账面总价值并列
+ *       但不可相减当盈亏。</li>
  * </ul>
  */
 
@@ -80,7 +83,7 @@ export function CostingStocksPanel() {
       {noRun
         ? (
           <p className="en-notice">
-            尚无核算记录：以下数量来自库存，金额与单价须经核算方可确定。
+            尚无核算记录：以下数量来自库存，金额须经核算方可确定。
             未核算不代表无价值。
           </p>
         )
@@ -116,19 +119,15 @@ export function CostingStocksPanel() {
               <th>库存数量</th>
               <th title="已被订单占用、不可再分配的数量">订单占用</th>
               <th title="库存数量扣除订单占用">可用数量</th>
-              <th title="尚未归属任何订单的份额，按平均单价折算成金额">未归属订单价值</th>
-              <th title="已取得成本依据、可确定的价值部分">已归集价值</th>
-              <th title="补齐缺失依据后的总价值；依据缺失时不给数值，也不记为 0">库存总价值</th>
-              <th>平均单价</th>
+              <th title="账面成本；依据不全时不给数值，也不记为 0">库存总价值</th>
               <th title="库存数量 × 当日铜价；未维护铜价时不给数值">按铜价估值</th>
-              <th>缺失项</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
-            {loading && !data && <tr><td className="en-empty" colSpan={11}>读取中…</td></tr>}
+            {loading && !data && <tr><td className="en-empty" colSpan={7}>读取中…</td></tr>}
             {data && items.length === 0 && (
-              <tr><td className="en-empty" colSpan={11}>无匹配物料。</td></tr>
+              <tr><td className="en-empty" colSpan={7}>无匹配物料。</td></tr>
             )}
             {items.map(item => (
               <StockRow key={item.materialId} item={item}
@@ -206,7 +205,6 @@ function CopperPriceBar({page, onMaintain}: {page: CostStockPage | null; onMaint
 }
 
 function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void}) {
-  const publicPoolTracked = item.freePublicQuantityTon != null;
   return (
     <tr className={item.knownOnly ? 'en-row-gap' : undefined}>
       <td>
@@ -217,34 +215,16 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
       <td className="en-mono">{ton(item.reservedQuantityTon)}</td>
       <td className="en-mono">{ton(item.availableQuantityTon)}</td>
       <td className="en-mono">
-        {/* 这一格只放金额：数量就在左边的「可用数量」里，再抄一遍就成了相邻两列同值，
-            而「未归属订单」真正要回答的是这些货值多少钱。数量留在悬停提示里备查。 */}
-        {publicPoolTracked
-          ? (
-            item.freePublicValueYuan != null
-              ? (
-                <span title={`${ton(item.freePublicQuantityTon)} 吨`}>
-                  {money(item.freePublicValueYuan)}
-                </span>
-              )
-              : <span className="en-missing" title="总价值未定，这部分折算不出金额">待补充</span>
-          )
-          : <span className="en-muted" title="该部分成品缺规格或成本依据，当前无法折算数量">无法折算</span>}
-      </td>
-      <td className="en-mono">
-        {item.costRunId == null
-          ? <span className="en-muted">未核算</span>
-          : money(item.knownValueYuan)}
-      </td>
-      <td className="en-mono">
         {item.totalValueYuan != null
           ? money(item.totalValueYuan)
-          : <span className="en-missing" title="依据仍缺失，不计算总额">待补充</span>}
-      </td>
-      <td className="en-mono">
-        {item.unitCostYuanPerTon != null
-          ? <span title={`${item.unitCostYuanPerTon} 元/吨`}>{unitCost(item.unitCostYuanPerTon)}<span className="en-unit">元/吨</span></span>
-          : <span className="en-missing" title="总价值无法计算，单价同时不予给出">—</span>}
+          : (
+            <span className="en-missing"
+                  title={item.missingItems.length > 0
+                    ? `依据仍缺失：${item.missingItems.map(entry => missingText(entry.code, entry.message)).join('；')}`
+                    : '依据仍缺失，不计算总额'}>
+              待补充
+            </span>
+          )}
       </td>
       <td className="en-mono">
         {item.estimatedTotalValueYuan != null
@@ -260,38 +240,13 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
           : <span className="en-muted" title="尚未维护铜价，无法按铜价估算">未维护铜价</span>}
       </td>
       <td>
-        {item.missingItems.length === 0
-          ? <span className="en-badge en-badge-complete">完整</span>
-          : (
-            <>
-              {/* 金额完整但有结构性缺口（如未归属成品没单独记账）时，别让「有缺失」被读成「钱没算清」。 */}
-              {!item.knownOnly && <span className="en-badge en-badge-complete">金额完整</span>}
-              <MissingList items={item.missingItems} compact />
-            </>
-          )}
-      </td>
-      <td>
         <button type="button" className="en-link" onClick={onLedger}>成本流水</button>
       </td>
     </tr>
   );
 }
 
-function MissingList({items, compact}: {items: CostMissingItem[]; compact?: boolean}) {
-  if (compact) {
-    return (
-      <details className="en-gap">
-        <summary>{items.length} 项缺失</summary>
-        <ul className="en-gap-list">
-          {items.slice(0, 6).map((item, index) => (
-            <li key={`${item.code}-${index}`}>
-              <span title={item.code}>{missingText(item.code, item.message)}</span>
-            </li>
-          ))}
-        </ul>
-      </details>
-    );
-  }
+function MissingList({items}: {items: CostMissingItem[]}) {
   return (
     <ul className="en-gap-list en-cost-missing">
       {items.slice(0, 6).map((item, index) => (
