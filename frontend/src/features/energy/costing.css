@@ -59,6 +59,16 @@
 .en-pnl-loss { color: #1e7e34; }
 .en-pnl-flat { color: #5a6a61; }
 
+/* 抽屉里的估算毛利是这张单的主角，颜色跟着数字走而不是跟着标题走：
+   结余红、缺口绿（中国口径），算不出数时退回中性深灰，不染成任何一色。 */
+/* 结算单的 dt 是「产量依据」这类四字标签，58px 够；订单抽屉里是「其中车间一能源」，
+   同一套宽度会把标签折成两行、把网格撑高。只放宽订单这张单，不动结算单的节律。 */
+.en-order-sheet .en-summary-facts dt { flex: 0 0 92px; }
+
+.en-summary-pnl-profit { color: #c0392b; }
+.en-summary-pnl-loss { color: #1e7e34; }
+.en-summary-pnl-flat { color: #16302a; }
+
 /* 估算毛利算不出来时，原因写在破折号下面。给宽度上限，否则长句会把整列撑宽。 */
 .en-diff-note { max-width: 220px; line-height: 1.5; }
 
@@ -216,6 +226,7 @@
 
 /* 「部分还原」是拆分口径不完整，成本本身没缺，所以用中性灰蓝，不用警示色。 */
 .en-scope-tag {
+  display: inline-block;
   margin-left: 6px;
   padding: 1px 6px;
   border-radius: 4px;
@@ -223,6 +234,9 @@
   color: #5b6b63;
   font-size: 11px;
   cursor: help;
+  /* 行内盒子默认允许在词内折行，窄格里「已确认」会被拆成两行、把整格拉高。
+     标签是短词，不该被拆；宽度不够时让它整体换到下一行。 */
+  white-space: nowrap;
 }
 
 /* 「未确认」是要人去补的事，与「部分还原」不同，给一档琥珀底提示，但不做成警报红。 */

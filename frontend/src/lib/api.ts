@@ -1972,6 +1972,14 @@ export interface CostOrderDetail {
   /** 完整成本仍缺项时为 true：页面据此说明「补齐后重算」而不是「成本为零」。 */
   recalculationPending: boolean;
   calculationScope: string;
+  /**
+   * 估算毛利与列表同一口径：结算金额 − 成本合计，仅材料 + 车间能源。
+   * 抽屉把它当主角显示，所以必须与列表一样由后端判定能否展示，
+   * 前端不能自己拿两个数相减——那会绕过「金额确认、成本完整、生产结束」三道门。
+   */
+  estimatedProfitYuan: string | null;
+  profitDisplayable: boolean;
+  profitBlockedReason: string | null;
   version: number;
 }
 
@@ -2453,6 +2461,9 @@ export function mapCostOrderDetail(value: unknown): CostOrderDetail {
     missingItems: mapCostMissing(data.missingItems),
     recalculationPending: boolean(data.recalculationPending, '是否待补算'),
     calculationScope: str(data.calculationScope, '核算范围'),
+    estimatedProfitYuan: nullableStr(data.estimatedProfitYuan, '估算毛利'),
+    profitDisplayable: boolean(data.profitDisplayable, '是否可展示估算毛利'),
+    profitBlockedReason: nullableStr(data.profitBlockedReason, '估算毛利不可展示原因'),
     version: integer(data.version, '版本'),
   };
 }

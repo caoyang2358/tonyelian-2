@@ -534,6 +534,18 @@ public class CostQueryService {
         }
         data.put("missingItems", missingList.stream().map(CostModels::missing).toList());
         data.put("recalculationPending", totalCost == null);
+        // 估算毛利与列表同一套判定，不在这里重新推一遍门禁：抽屉把它当主角显示，
+        // 若这里自己算一个数，就可能与列表给出不一致的结论（列表说不可展示、抽屉却给出金额）。
+        // 直接复用 orderItem 的判定，保证同一单在两个位置读到的结论一致。
+        CostRepository.OrderCostTotal pnlTotal = run == null ? null
+                : repo.orderCostTotals(run.costRunId()).stream()
+                    .filter(row -> row.orderId() != null && row.orderId() == orderId)
+                    .findFirst().orElse(null);
+        Map<String, Object> pnl = orderItem(order, pnlTotal, run,
+                run != null && uncoveredOrders(run.costRunId()).contains(orderId));
+        data.put("estimatedProfitYuan", pnl.get("estimatedProfitYuan"));
+        data.put("profitDisplayable", pnl.get("profitDisplayable"));
+        data.put("profitBlockedReason", pnl.get("profitBlockedReason"));
         data.put("calculationScope", "MATERIAL_AND_ENERGY_ONLY");
         data.put("version", order.version());
         return data;

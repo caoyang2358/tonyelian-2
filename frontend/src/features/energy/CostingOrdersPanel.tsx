@@ -216,6 +216,18 @@ function OrderRow({item, onDetail}: {item: CostOrderItem; onDetail: () => void})
   );
 }
 
+/** 抬头状态：能不能出估算毛利。tone 沿用结算单那三档，颜色含义保持一致。 */
+function orderState(row: {cancelled: boolean; profitDisplayable: boolean; profitBlockedReason: string | null} | null)
+  : {label: string; tone: 'ok' | 'warn' | 'muted'} {
+  if (!row) return {label: '读取中', tone: 'muted'};
+  if (row.cancelled) return {label: '已取消', tone: 'muted'};
+  if (row.profitDisplayable) return {label: '可出估算毛利', tone: 'ok'};
+  return {
+    label: row.profitBlockedReason === 'COST_INCOMPLETE' ? '成本待补齐' : '暂不出数',
+    tone: 'warn',
+  };
+}
+
 function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => void}) {
   const [data, setData] = useState<CostOrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -243,22 +255,37 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
     return () => current.abort();
   }, [orderId]);
 
+  // 抬头那个状态徽标说的是「这一单能不能出数」，取的是后端给的门禁结论，不在这里重新判断。
+  const state = orderState(data ? {
+    cancelled: data.cancelled,
+    profitDisplayable: data.profitDisplayable,
+    profitBlockedReason: data.profitBlockedReason,
+  } : null);
+  const blockedReason = data?.profitBlockedReason
+    ? labelOf(PROFIT_BLOCKED_LABELS, data.profitBlockedReason) : null;
+  const sameAmount = data != null && data.amount.contractAmountYuan != null
+    && data.amount.contractAmountYuan === data.amount.agreedAmountYuan;
+
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
-      <aside className="en-drawer" onClick={event => event.stopPropagation()}
+      <aside className="en-drawer en-sheet en-order-sheet" onClick={event => event.stopPropagation()}
              role="dialog" aria-label="订单盈亏依据">
-        <header className="en-drawer-head">
+        <header className="en-sheet-head">
           <div>
             <h3>{data ? `${data.orderNo} · ${data.customerName}` : `订单 #${orderId}`}</h3>
-            <p className="en-detail-basis">
+            <p className="en-sheet-meta">
               {data && `需求 ${ton(data.requiredQuantityTon)} 吨 · 交期 ${data.dueDate} · `}
               {data && labelOf(PRODUCTION_RESULT_LABELS, data.productionResult)}
               {data && ` · ${labelOf(ACCOUNTING_STATE_LABELS, data.accountingState)}`}
             </p>
           </div>
-          <button type="button" className="en-drawer-close" onClick={onClose} aria-label="关闭">×</button>
+          <div className="en-sheet-head-right">
+            {/* 状态跟着抬头走，与结算单同一节律：先知道「这一单能不能出数」，再往下看数。 */}
+            {data && <span className={`en-state en-state-${state.tone}`}>{state.label}</span>}
+            <button type="button" className="en-drawer-close" onClick={onClose} aria-label="关闭">×</button>
+          </div>
         </header>
-        <div className="en-drawer-body">
+        <div className="en-drawer-body en-sheet-body">
           {error && <p className="en-error">{error}</p>}
           {loading && !data && <p className="en-hint">读取中…</p>}
 
@@ -273,84 +300,123 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                 </p>
               )}
 
-              <section className="en-detail-block">
-                <h4>金额</h4>
-                <dl className="en-detail-pairs">
-                  <dt>合同金额</dt><dd>{money(data.amount.contractAmountYuan)}</dd>
-                  <dt>约定金额</dt>
-                  <dd>
-                    {money(data.amount.agreedAmountYuan)}
-                    {data.amount.confirmed
-                      ? <span className="en-scope-tag">已确认</span>
-                      : <span className="en-scope-tag en-scope-tag-warn">未确认</span>}
-                  </dd>
+              {/* 主角是估算毛利：一个数占满视觉重量，下面一句结论说清它是拿哪两个数减出来的。
+                  金额与成本不再各占一节——它们是这句话的两个操作数，拆成两块读者得自己拼。 */}
+              <section className="en-summary">
+                <p className="en-summary-label">估算毛利（材料 + 车间能源口径）</p>
+                <p className={`en-summary-amount${data.profitDisplayable ? ` en-summary-pnl-${profitTone(data.estimatedProfitYuan)}` : ' en-summary-amount-na'}`}>
+                  {data.profitDisplayable
+                    ? (data.estimatedProfitYuan != null
+                      ? <><span className="en-cur">¥</span>{money(data.estimatedProfitYuan).slice(1)}</>
+                      : '暂不可用')
+                    : '暂不可用'}
+                </p>
+
+                <p className="en-summary-line">
+                  {data.profitDisplayable
+                    ? `${data.amount.applicableAmountYuan != null ? `结算金额 ${money(data.amount.applicableAmountYuan)}` : '结算金额未确认'}`
+                      + ` − 成本合计 ${data.cost.totalCostAmountYuan != null ? money(data.cost.totalCostAmountYuan) : '待补充'}`
+                      + ` = 估算毛利。人工、折旧、租金未扣，不等于净利润。`
+                    : (blockedReason
+                      ? `本单暂不出估算毛利：${blockedReason}。`
+                      : '本单暂不出估算毛利。')}
+                </p>
+
+                <dl className="en-summary-facts">
+                  {/* 合同金额与约定金额经常相等（约定金额就是合同金额），相等时只留一行：
+                      同一个数写两遍，读者还得先判断哪行是准的。只在下文说清用的是哪一个。 */}
+                  <div>
+                    <dt>{sameAmount ? '结算金额' : '合同金额'}</dt>
+                    <dd>{money(sameAmount ? data.amount.agreedAmountYuan : data.amount.contractAmountYuan)}</dd>
+                  </div>
+                  {!sameAmount && (
+                    <div>
+                      <dt>约定金额</dt>
+                      <dd>
+                        {money(data.amount.agreedAmountYuan)}
+                        {data.amount.confirmed
+                          ? <span className="en-scope-tag">已确认</span>
+                          : <span className="en-scope-tag en-scope-tag-warn">未确认</span>}
+                      </dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt>成本合计</dt>
+                    <dd>
+                      {data.cost.totalCostAmountYuan != null
+                        ? money(data.cost.totalCostAmountYuan)
+                        : <span className="en-missing">待补充</span>}
+                    </dd>
+                  </div>
                   {/* 只写「用的是哪一个」，不把金额再抄一遍：同一个数字在屏上出现两次，
                       读者要花时间去确认它们是不是同一个数。 */}
-                  <dt>与成本比较采用</dt>
-                  <dd>{data.amount.agreedAmountYuan != null ? '约定金额' : '合同金额（未填约定金额）'}</dd>
+                  <div>
+                    <dt>采用</dt>
+                    <dd>{data.amount.agreedAmountYuan != null ? '约定金额' : '合同金额（未填约定金额）'}</dd>
+                  </div>
+                  <div className="en-fact-wide">
+                    <dt>其中车间一能源</dt>
+                    <dd>
+                      {data.restoredCost
+                        ? <>
+                            <span className="en-mono">{money(data.restoredCost.amountYuan)}</span>
+                            <span className="en-fact-rule" title="已包含在材料成本里，不另计一笔">
+                              含在铜杆成本内 · 规则 v{data.restoredCost.rule?.version ?? 1}
+                            </span>
+                            {!data.restoredCost.complete && (
+                              <span className="en-fact-flag"
+                                    title={data.restoredCost.missingItems.map(item => item.message).join('；')}>
+                                部分还原
+                              </span>
+                            )}
+                          </>
+                        : <span className="en-muted">本单无此项</span>}
+                    </dd>
+                  </div>
                 </dl>
               </section>
 
-              <section className="en-detail-block">
-                <h4>
-                  成本
-                  {/* 口径只在这里点一下，不再另起一行写整句：表格上方那面横幅已经把范围说全了，
-                      抽屉里重复一遍只是让每张单都多读一句同样的话。 */}
-                  {data.calculationScope === 'MATERIAL_AND_ENERGY_ONLY'
-                    ? <span className="en-scope-chip" title="人工、折旧、厂房租金及其他制造费用均未计入">材料 + 能源口径</span>
-                    : <span className="en-scope-chip">{data.calculationScope}</span>}
-                </h4>
-                <dl className="en-detail-pairs">
-                  {/* 与列表同一规矩：两者相等时只写「成本合计」。相等说明依据齐全，
-                      再把同一个数抄成两行，读者还得先判断哪一行是准的。 */}
-                  {data.cost.knownCostAmountYuan !== data.cost.totalCostAmountYuan && (
-                    <>
-                      <dt>已归集成本</dt><dd>{money(data.cost.knownCostAmountYuan)}</dd>
-                    </>
-                  )}
-                  <dt>成本合计</dt>
-                  <dd>{data.cost.totalCostAmountYuan != null
-                    ? money(data.cost.totalCostAmountYuan)
-                    : <span className="en-missing">待补充</span>}</dd>
-                  {data.restoredCost && (
-                    <>
-                      <dt title="已包含在材料成本里，不另计一笔">其中</dt>
-                      <dd>
-                        车间一能源 <span className="en-mono">{money(data.restoredCost.amountYuan)}</span>
-                        {!data.restoredCost.complete && (
-                          <span className="en-scope-tag"
-                                title={data.restoredCost.missingItems.map(item => item.message).join('；')}>
-                            部分还原
-                          </span>
-                        )}
-                        <span className="en-cost-within-note">
-                          含在铜杆成本内 · 规则 v{data.restoredCost.rule?.version ?? 1}
-                        </span>
-                      </dd>
-                    </>
-                  )}
-                </dl>
-              </section>
-
-              <section className="en-detail-block">
-                <h4>成本明细（{data.costItems.length} 笔）</h4>
-                {data.costItems.length === 0
-                  ? <p className="en-hint">本次核算未为本订单生成成本明细：无可核算的领料或能源归属，不代表成本为零。</p>
-                  : (
-                    <table className="en-table en-table-compact">
-                      <thead>
-                        <tr><th>类型</th><th>业务日期</th><th>来源</th><th>金额</th><th>对应记录</th></tr>
-                      </thead>
-                      <tbody>
-                        {data.costItems.map(line => <CostItemRow key={line.orderCostItemId} line={line} />)}
-                      </tbody>
-                    </table>
-                  )}
+              <section className="en-sheet-section">
+                {data.costItems.length === 0 ? (
+                  <p className="en-sheet-row">
+                    <span className="en-sheet-row-title">成本明细</span>
+                    <span className="en-sheet-row-text">
+                      本次核算未为本订单生成成本明细：无可核算的领料或能源归属，不代表成本为零。
+                    </span>
+                  </p>
+                ) : (
+                  // 明细默认收起：业务员要的是上面那个数；要追账的人点一下再展开。
+                  <details className="en-sheet-details">
+                    <summary>
+                      <span className="en-sheet-summary-title">成本明细</span>
+                      <span className="en-sheet-summary-aside">
+                        {data.costItems.length} 笔
+                        {data.cost.totalCostAmountYuan != null ? ` · 合计 ${money(data.cost.totalCostAmountYuan)}` : ''}
+                      </span>
+                    </summary>
+                    <div className="en-table-wrap">
+                      <table className="en-table en-table-statement">
+                        <thead>
+                          <tr>
+                            <th>类型</th><th>业务日期</th><th>来源</th>
+                            <th className="en-col-money">金额</th><th>对应记录</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.costItems.map(line => <CostItemRow key={line.orderCostItemId} line={line} />)}
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+                )}
               </section>
 
               {data.missingItems.length > 0 && (
-                <section className="en-detail-block">
-                  <h4>缺失项（{data.missingItems.length}）</h4>
+                <section className="en-sheet-section">
+                  <p className="en-sheet-row">
+                    <span className="en-sheet-row-title">缺失项</span>
+                    <span className="en-sheet-row-text">共 {data.missingItems.length} 条，补齐后需重新核算。</span>
+                  </p>
                   <MissingList items={data.missingItems} />
                 </section>
               )}
