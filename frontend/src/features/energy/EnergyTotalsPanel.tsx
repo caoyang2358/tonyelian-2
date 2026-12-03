@@ -6,7 +6,7 @@ import type {
 } from '../../lib/api';
 import { today as clockToday } from '../../lib/dataClock';
 import { COMPLETENESS_LABELS, emptyHint, isExcludedOnly } from './completeness';
-import { methodLabel } from './dayDetailText';
+import { methodHint } from './dayDetailText';
 import { money } from './costingFormat';
 import { EnergyDayDetail } from './EnergyDayDetail';
 import { dateRangeText, groupMissingItems } from './missingGroups';
@@ -507,7 +507,7 @@ function DailyRow({item, rowKey, expanded, onToggle, onOpen}: {
             ? <><code>{item.meter.sensorCode}</code><span className="en-scope-detail">{item.meter.sensorName}</span></>
             : <span className="en-missing">未配置表计</span>}
         </td>
-        <td className="en-mono">
+        <td className="en-mono" title={methodHint(item.calculationMethod)}>
           {item.value
             ? <>{item.value}<span className="en-unit">{item.unit}</span></>
             : <>
@@ -523,11 +523,6 @@ function DailyRow({item, rowKey, expanded, onToggle, onOpen}: {
           <span className={`en-badge en-badge-${item.completeness.toLowerCase()}`}>
             {COMPLETENESS_LABELS[item.completeness]}
           </span>
-          {methodLabel(item.calculationMethod) && (
-            <span className="en-scope-detail" title={item.calculationMethod ?? undefined}>
-              {methodLabel(item.calculationMethod)}
-            </span>
-          )}
         </td>
         <td>{item.qualityStatus
           ? (QUALITY_LABELS[item.qualityStatus] ?? item.qualityStatus)

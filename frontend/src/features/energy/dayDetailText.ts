@@ -51,6 +51,19 @@ export function methodLabel(method: string | null | undefined): string | null {
   return METHOD_LABELS[method] ?? null;
 }
 
+/**
+ * 用量这一格为什么是这个数，做成悬停说明。
+ *
+ * <p>不印在格子里：逐日明细里六行都是同一个算法，露出来只是重复占位。
+ * 但算法本身不能丢——漏抄一小时在两种算法下后果不同，需要有人能查到。</p>
+ */
+export function methodHint(method: string | null | undefined): string | undefined {
+  const label = methodLabel(method);
+  if (!label) return undefined;
+  if (label === '表码相减') return '用量算法：表码相减（区间两端累计读数之差，中间漏抄不影响总量）';
+  return `用量算法：${label}`;
+}
+
 export function scopeLabel(scope: string | null | undefined): string | null {
   if (!scope) return null;
   return SCOPE_LABELS[scope] ?? null;
