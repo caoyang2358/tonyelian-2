@@ -19,6 +19,9 @@ export const LEDGER_ENTRY_LABELS: Record<string, string> = {
 /** 成本流水的来源类型：说明这笔价值是跟着哪类事实进来的。 */
 export const SOURCE_TYPE_LABELS: Record<string, string> = {
   SEED: '期初登记',
+  // 期初库存的真实来源码是 DEV_SEED（演示造数）。原先没这一项，界面上直接显示
+  // 「DEV_SEED」这种内部代号，比不显示还难读；翻成「期初录入」并靠悬停说明来路。
+  DEV_SEED: '期初录入',
   PLATE_INPUT: '投料记录',
   ROD_OUTPUT: '铜杆产出',
   ROD_HANDOVER: '铜杆交接',

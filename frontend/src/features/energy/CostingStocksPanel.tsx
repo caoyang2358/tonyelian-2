@@ -308,67 +308,89 @@ function CostLedgerDrawer({materialId, materialName, bookValueYuan, onClose}: {
 
   const totalPages = data ? Math.max(1, Math.ceil(Number(data.total ?? 0) / 20)) : 1;
 
+  const rows = data?.items ?? [];
+  const firstLoad = loading && data == null;
+
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
-      <aside className="en-drawer" onClick={event => event.stopPropagation()}
+      <aside className="en-drawer en-sheet en-order-sheet" onClick={event => event.stopPropagation()}
              role="dialog" aria-label={`${materialName} 成本流水`}>
-        <header className="en-drawer-head">
+        <header className="en-sheet-head">
           <div>
-            <h3>{materialName} · 成本流水</h3>
-            <p className="en-detail-basis en-cost-runline">
-              {data?.costRunId
-                ? <span className="en-badge en-badge-current">核算记录 #{data.costRunId}</span>
-                : <span className="en-muted">无核算记录</span>}
-              <span>
-                账面合计{' '}
-                {bookValueYuan != null
-                  ? <strong>{money(bookValueYuan)}</strong>
-                  : <span className="en-missing">待补充</span>}
-                （铜料 + 车间能源）
-              </span>
+            <h3>{materialName}</h3>
+            <p className="en-sheet-meta">
+              成本流水{data?.costRunId ? ` · 第 ${data.costRunId} 批核算` : ' · 尚未核算'}
             </p>
           </div>
-          <button type="button" className="en-drawer-close" onClick={onClose} aria-label="关闭">×</button>
-        </header>
-        <div className="en-drawer-body">
-          {error && <p className="en-error">{error}</p>}
-          {data && data.missingItems && data.missingItems.length > 0 && (
-            <p className="en-notice">尚无核算记录，故无金额明细：这不代表没有成本，仅表示尚未核算。</p>
-          )}
-          <div className="en-table-wrap">
-            <table className="en-table en-table-compact">
-              <thead>
-                <tr>
-                  <th>日期</th>
-                  <th>类型</th>
-                  <th>来源</th>
-                  <th>对应数量</th>
-                  <th>单价</th>
-                  <th>本行金额</th>
-                  <th>算给谁</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading && !data && <tr><td className="en-empty" colSpan={7}>读取中…</td></tr>}
-                {data && data.items.length === 0 && (
-                  <tr><td className="en-empty" colSpan={7}>这次核算没有产生该物料的成本明细。</td></tr>
-                )}
-                {data?.items.map(row => <LedgerRow key={row.stockCostLedgerId} row={row} />)}
-              </tbody>
-            </table>
+          <div className="en-sheet-head-right">
+            {/* 抬头只回答一个问题：这个物料在账上值多少钱。批次号放在副标题里，
+                它解释的是「这笔账是哪次算的」，不是业务员要的主数。 */}
+            {data && <span className="en-state en-state-ok">已核算</span>}
+            <button type="button" className="en-drawer-close" onClick={onClose} aria-label="关闭">×</button>
           </div>
-          {data && data.items.length > 0 && (
-            <div className="en-pager">
-              <div>
-                <button type="button" className="button button-small" disabled={page <= 1}
-                        onClick={() => setPage(value => Math.max(1, value - 1))}>上一页</button>
-                <span className="en-pager-index">第 {page} / {totalPages} 页</span>
-                <button type="button" className="button button-small" disabled={page >= totalPages}
-                        onClick={() => setPage(value => Math.min(totalPages, value + 1))}>下一页</button>
-              </div>
-              <span className="en-hint">共 {data.total ?? 0} 行</span>
-            </div>
-          )}
+        </header>
+        <div className="en-drawer-body en-sheet-body">
+          {error && <p className="en-error">{error}</p>}
+          {firstLoad && <p className="en-hint">读取中…</p>}
+
+          <section className="en-summary">
+            <p className="en-summary-label">账面金额（铜料 + 车间能源）</p>
+            <p className={`en-summary-amount${bookValueYuan != null ? '' : ' en-summary-amount-na'}`}>
+              {bookValueYuan != null
+                ? <><span className="en-cur">¥</span>{money(bookValueYuan).slice(1)}</>
+                : '待补充'}
+            </p>
+            <p className="en-summary-line">
+              {bookValueYuan != null
+                ? '这是实际发生的投入，不是按单价估出来的价值。下面每一笔都能加回到这个数。'
+                : '尚缺成本依据，补齐并重新核算后才有账面金额。'}
+            </p>
+          </section>
+
+          <section className="en-sheet-section">
+            {rows.length === 0 ? (
+              <p className="en-sheet-row">
+                <span className="en-sheet-row-title">流水明细</span>
+                <span className="en-sheet-row-text">这次核算没有为这个物料产生流水。</span>
+              </p>
+            ) : (
+              <details className="en-sheet-details" open>
+                <summary>
+                  <span className="en-sheet-summary-title">流水明细</span>
+                  <span className="en-sheet-summary-aside">{data?.total ?? rows.length} 笔</span>
+                </summary>
+                <div className="en-table-wrap">
+                  <table className="en-table en-table-statement">
+                    <thead>
+                      <tr>
+                        <th>日期</th>
+                        <th>类型</th>
+                        <th>来源</th>
+                        <th className="en-col-money">数量（吨）</th>
+                        <th className="en-col-money">单价（元/吨）</th>
+                        <th className="en-col-money">金额</th>
+                        <th>算给谁</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map(row => <LedgerRow key={row.stockCostLedgerId} row={row} />)}
+                    </tbody>
+                  </table>
+                </div>
+                {totalPages > 1 && (
+                  <div className="en-pager">
+                    <div>
+                      <button type="button" className="button button-small" disabled={page <= 1}
+                              onClick={() => setPage(value => Math.max(1, value - 1))}>上一页</button>
+                      <span className="en-pager-index">第 {page} / {totalPages} 页</span>
+                      <button type="button" className="button button-small" disabled={page >= totalPages}
+                              onClick={() => setPage(value => Math.min(totalPages, value + 1))}>下一页</button>
+                    </div>
+                  </div>
+                )}
+              </details>
+            )}
+          </section>
         </div>
       </aside>
     </div>
@@ -380,20 +402,21 @@ function LedgerRow({row}: {row: CostLedgerItem}) {
     <tr className={row.missingItems.length > 0 ? 'en-row-gap' : undefined}>
       <td className="en-mono">{row.businessDate}</td>
       <td>{labelOf(LEDGER_ENTRY_LABELS, row.entryType)}</td>
-      <td>
+      {/* 来源只说「跟着哪张单进来的」，编号退到悬停。
+          原先写「期初录入无关联单据 · 出入库 #9312」，三截拼在一起没有主语，
+          像报错信息；业务员要知道的是「这条是投料来的」，不是 #9312。 */}
+      <td title={row.movementId ? `对应出入库记录 #${row.movementId}` : undefined}>
         {labelOf(SOURCE_TYPE_LABELS, row.sourceType)}
-        <span className="en-scope-detail">
-          {row.sourceId !== '0' ? `#${row.sourceId}` : '无关联单据'}
-          {row.movementId ? ` · 出入库 #${row.movementId}` : ''}
-        </span>
       </td>
-      <td className="en-mono">{ton(row.quantityBasisTon)}<span className="en-unit">吨</span></td>
-      <td className="en-mono">{unitCost(row.unitCostYuanPerTon)}</td>
-      <td className="en-mono">
+      <td className="en-mono en-col-money">{ton(row.quantityBasisTon)}</td>
+      <td className="en-mono en-col-money">{unitCost(row.unitCostYuanPerTon)}</td>
+      <td className="en-mono en-col-money">
         {money(row.costDeltaYuan)}
         {row.missingItems.length > 0 && <span className="en-scope-detail en-missing">只是已算到的部分</span>}
       </td>
-      <td className="en-mono">{row.orderId ? `#${row.orderId}` : <span className="en-muted">未归属订单</span>}</td>
+      {/* 「算给谁」原本写「#9303」；订单号本身可读，编号对不上人眼。列表页已有订单号，
+          这里给不出来的写「未归属」，不写「未归属订单」四个字占一格。 */}
+      <td>{row.orderId ? `订单 #${row.orderId}` : <span className="en-muted">未归属</span>}</td>
     </tr>
   );
 }
