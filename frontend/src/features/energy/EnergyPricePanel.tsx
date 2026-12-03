@@ -193,14 +193,9 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
       <p className="en-hint en-scope-note">
         「通用」对所有车间生效，车间未单独定价时适用；「车间专用」仅对所选车间生效，优先级高于通用价。
       </p>
-      {/* 「单价」两个字本身有歧义：可以填电费单上的目录电价，也可以填账单均价，两者差着
-          基本电费、力调电费、污水处理费等一整块固定与附加费用。页面此前没说该填哪个，
-          等于把口径留给录入人凭习惯决定——而成本是用这个数直接乘用量的，填错就是整月失真。 */}
-      <p className="en-hint en-scope-note">
-        单价填<strong>到户综合单价</strong>：当月能源费用总额 ÷ 当月用量，含基本电费、力调电费、
-        污水处理费、水资源税、超额加价等全部附加，<strong>不是目录电价</strong>。
-        只抄目录电价，基本电费等固定费用不会进入成本。
-      </p>
+      {/* 原先这里还有一段 60 字的「到户综合单价」口径说明。撤掉的理由：同一句话
+          在登记弹窗里已经写过一遍（见 PriceDialog 底部提示），页面上再摆一遍，
+          等于让人先读一段、填的时候再读一遍。口径该在动手那一刻给，不是进门时给。 */}
 
       <div className="en-match">
         <p className="en-match-title">查询指定日期适用价格</p>
@@ -542,15 +537,13 @@ function PriceDialog({workshops, changeable, onClose, onSaved}: PriceDialogProps
           )}
         </div>
 
-        {/* 单价怎么填放在这条全宽提示里：半宽的输入框下方只容得下一行小字，
-            塞进去会折成三行，既挤又没人读。这条提示本来就承担「保存后会发生什么」，
-            口径与后果说在一起更连贯。 */}
+        {/* 只留一条提醒，说的是「保存后会发生什么」+「单价填什么」两件事，
+            各一句。原来是三句叠在一起，读者要拆开才知道哪句是口径、哪句是后果。 */}
         <p className="en-dialog-note">
-          {correcting
-            ? '更正会生成一条新价格，旧价格不再适用；受影响的那段成本需要重新核算。'
-            : '按用能日期起用；已经算过的历史成本仍按原价格，不会被这次新增改掉。'}
+          {correcting ? '保存后旧价留档不再适用，受影响的成本需重新核算。'
+            : '按用能日生效，已算过的历史成本不受影响。'}
           {' '}
-          单价填<strong>到户综合单价</strong>（当月账单总额 ÷ 用量），不要直接抄账单上的单价。
+          单价填<strong>账单总额 ÷ 用量</strong>。
         </p>
 
         {failure && <p className="en-error" role="alert">{failure}</p>}
