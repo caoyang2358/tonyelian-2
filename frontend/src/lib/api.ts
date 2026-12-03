@@ -2749,11 +2749,9 @@ export const api = {
                         meta: {requestId: string; operatorName: string}) =>
     requestApi('/api/v1/costing/material-prices', mapMaterialPriceWriteResult,
       {method: 'POST', body: {...meta, ...values}}),
-  /** 更正铜价：原行保留并退出当前有效，新行指向它，必须填原因。 */
-  correctMaterialPrice: (priceId: string, changes: MaterialPriceChanges,
-                         meta: {requestId: string; operatorName: string; expectedVersion: number; reason: string}) =>
-    requestApi(`/api/v1/costing/material-prices/${encodeURIComponent(priceId)}/corrections`,
-      mapMaterialPriceWriteResult, {method: 'POST', body: {...meta, changes}}),
+  // correctMaterialPrice 已于 2026-12-03 撤下：后端 /corrections 停用。
+  // 物料价只用于估值、不参与核算；这一列答的是「现在值多少」，要调价就登记新的生效日，
+  // 录错了就同日重录覆盖（后录压前，旧行自动失效）。
   /** S2-K03 订单盈亏列表。估算毛利是否可展示由后端判定，前端不改写这个结论。 */
   costingOrders: (query: CostOrderQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();

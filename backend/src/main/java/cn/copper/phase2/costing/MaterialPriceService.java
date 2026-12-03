@@ -147,10 +147,19 @@ public class MaterialPriceService {
     }
 
     private PriceWriteResult doCreate(CreateRequest request) {
-        assertNoDuplicate(request.materialType(), request.effectiveDate(), null);
+        // 同一天同物料再录一次：以新录的为准，旧行退出当前有效集合。
+        // 「更正原价」停用后这是修录入错误的唯一路径（见控制器里的说明）。
+        // 旧行整体保留，并把它的主键记到新行的 supersedes_price_id 上，价格沿革不断。
+        Long replacedId = repository.existsCurrent(request.materialType(), request.effectiveDate(), null)
+                ? repository.currentAt(request.materialType(), request.effectiveDate())
+                    .map(MaterialPriceRepository.Row::priceId).orElse(null)
+                : null;
+        if (replacedId != null) {
+            repository.deactivate(replacedId);
+        }
 
         long priceId = repository.insert(request.materialType(), request.effectiveDate(),
-                request.unitPrice(), null, request.reason(), request.operatorName());
+                request.unitPrice(), replacedId, request.reason(), request.operatorName());
 
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("materialType", request.materialType());

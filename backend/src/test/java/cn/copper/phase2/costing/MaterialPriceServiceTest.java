@@ -141,19 +141,29 @@ class MaterialPriceServiceTest {
         assertThat(prices.get(2).inherited()).isTrue();
     }
 
+    /**
+     * 同日同物料再录一次：不再拒绝，改为停用旧行、以新行承接。
+     *
+     * <p>这是「更正原价」停用后修录入错误的唯一路径（2026-12-03）。旧行整体保留、
+     * 只把 is_current 置 0，并把主键记到新行的 supersedes_price_id 上，价格沿革不断。</p>
+     */
     @Test
-    @DisplayName("同日同物料已有价时不覆盖，提示改用更正")
-    void duplicateSameDayRejected() {
+    @DisplayName("同日同物料重复录入时以新录的为准并保留旧行")
+    void duplicateSameDayOverrides() {
         when(repository.existsCurrent(eq("COPPER_PLATE"), eq(TODAY), isNull())).thenReturn(true);
+        when(repository.currentAt(eq("COPPER_PLATE"), eq(TODAY)))
+                .thenReturn(Optional.of(row(9100, "COPPER_PLATE", "2026-12-06", "70000", true)));
+        when(repository.insert(anyString(), any(), any(), any(), any(), anyString()))
+                .thenReturn(9300L);
 
-        assertThatThrownBy(() -> service.create(body("""
+        service.create(body("""
                 {"requestId":"r1","materialType":"COPPER_PLATE","effectiveDate":"2026-12-06",
                  "unitPriceYuanPerTon":73000,"operatorName":"张三"}
-                """)))
-                .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("更正");
+                """));
 
-        verify(repository, never()).insert(anyString(), any(), any(), any(), anyString(), anyString());
+        // 旧行退出当前有效集合，新行指向它
+        verify(repository).deactivate(9100L);
+        verify(repository).insert(eq("COPPER_PLATE"), any(), any(), eq(9100L), any(), anyString());
     }
 
     @Test

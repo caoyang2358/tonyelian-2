@@ -151,7 +151,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                     原来金额旁还有一句「当日读数未齐」，与这句说的不是同一件事，且这天主因是缺称重，
                     两句并排会让人以为缺的是读数，故只保留这一句。 */}
                 <p className="en-summary-line">
-                  {settlementHeadline(data.status, data.allocationBasis)}
+                  {settlementHeadline(data.status, data.allocationBasis, amount != null)}
                 </p>
 
                 <dl className="en-summary-facts">

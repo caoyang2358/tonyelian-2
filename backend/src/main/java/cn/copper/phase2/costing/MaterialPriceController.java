@@ -41,16 +41,27 @@ public class MaterialPriceController {
         return ApiResponse.success(service.search(materialType, includeHistory, page, pageSize));
     }
 
-    /** 新增一条生效价。同日同物料已有价时不予覆盖，提示改用更正。 */
+    /**
+     * 登记一条生效价。同日同物料已有价时以新录的为准（旧行自动失效），不再报冲突。
+     *
+     * <p>2026-12-03：同日重复由「拒绝并提示去更正」改为「覆盖」。同日唯一键含
+     * {@code current_marker}，停用旧行后插入新行即可，无需改表。</p>
+     */
     @PostMapping
     public ApiResponse<PriceWriteResult> create(@RequestBody JsonNode body) {
         return ApiResponse.success(service.create(body));
     }
 
-    /** 更正原价：原行保留并退出当前有效集合，新行承接后续估值。 */
-    @PostMapping("/{priceId}/corrections")
-    public ApiResponse<PriceWriteResult> correct(@PathVariable String priceId,
-                                                 @RequestBody JsonNode body) {
-        return ApiResponse.success(service.correct(priceId, body));
-    }
+    /**
+     * 「更正原价」已于 2026-12-03 停用，接口撤下。
+     *
+     * <p>与能源价格那次同一决定，但理由不同：物料价只用于估值（两列估算），
+     * <strong>不参与核算</strong>，没有「改了价却改不了已算好的账」的矛盾。
+     * 那为什么还是撤？因为这一列回答的是「仓库里的货现在值多少」，不是「历史上某天值多少」——
+     * 要调价就登记新的生效日，录错了就同日重录覆盖。<strong>更正只服务「改一条还没生效的
+     * 录入错误」，而这件事重录一遍就解决了</strong>，留一个要选原价、填原因、再确认的入口，
+     * 多出来的只有操作步骤。</p>
+     *
+     * <p>服务层的 {@code correct} 保留未删：历史数据里若有更正痕迹仍要能读出。</p>
+     */
 }

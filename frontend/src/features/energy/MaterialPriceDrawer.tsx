@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
-import type { MaterialPriceItem, MaterialPricePage } from '../../lib/api';
+import type { MaterialPricePage } from '../../lib/api';
 import { money, unitCost } from './costingFormat';
 import './costing.css';
 import './energy.css';
@@ -8,7 +8,10 @@ import './energy.css';
 /**
  * 物料单价的维护抽屉：铜板、铜杆、铜丝，外加一条铜原材料基准价。
  *
- * <p>三个动作对应三件事：看当前用哪个价、登记一条新价、把录错的价更正掉。
+ * <p>两个动作：看当前用哪个价、登记一条新价。录错价就直接同日重录一遍——
+ * 「更正」已于 2026-12-03 停用（物料价只用于估值、不参与核算，且这一列答的是
+ * 「现在值多少」不是「历史上值多少」，更正只服务「改一条还没生效的录入错误」，
+ * 而这件事重录一遍就解决了）。
  * 没有「删除」——价格是估值的依据，删掉一条，按它估过的数就再也解释不清了。</p>
  *
  * <p>四种价回答两个问题：各物料自己的价用来算「库存总价值」，铜原材料价用来算
@@ -42,15 +45,6 @@ interface FormState {
   operatorName: string;
 }
 
-/** 正在更正的原价；为空表示当前是「新增」模式。 */
-interface Editing {
-  priceId: string;
-  version: number;
-  materialTypeLabel: string;
-  effectiveDate: string;
-  unitPrice: string;
-}
-
 const EMPTY_FORM: FormState = {
   materialType: 'COPPER_PLATE',
   effectiveDate: '',
@@ -67,7 +61,6 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>({...EMPTY_FORM, operatorName: rememberedOperator()});
-  const [editing, setEditing] = useState<Editing | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const controller = useRef<AbortController | null>(null);
@@ -97,26 +90,10 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
 
   const update = (patch: Partial<FormState>) => setForm(value => ({...value, ...patch}));
 
-  const startCorrect = (item: MaterialPriceItem) => {
-    setEditing({
-      priceId: item.priceId,
-      version: item.version,
-      materialTypeLabel: item.materialTypeLabel,
-      effectiveDate: item.effectiveDate,
-      unitPrice: String(Number(item.unitPriceYuanPerTon)),
-    });
-    setFieldErrors({});
-    setNotice(null);
-    setForm(value => ({...value, reason: '', operatorName: value.operatorName || rememberedOperator()}));
-  };
-
-  const cancelCorrect = () => { setEditing(null); setFieldErrors({}); setNotice(null); };
-
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
-    if (!editing && !form.materialType) errors.materialType = '请选择物料类型。';
-    if (!editing && !form.effectiveDate) errors.effectiveDate = '请填写生效日。';
-    if (editing && !form.reason.trim()) errors.reason = '更正必须填写原因。';
+    if (!form.materialType) errors.materialType = '请选择物料类型。';
+    if (!form.effectiveDate) errors.effectiveDate = '请填写生效日。';
     const price = Number(form.unitPrice);
     if (!form.unitPrice.trim() || !Number.isFinite(price) || price <= 0) {
       errors.unitPrice = '单价必须大于 0。';
@@ -136,7 +113,6 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
     const done = (message: string) => {
       rememberOperator(operatorName);
       setNotice(message);
-      setEditing(null);
       update({unitPrice: '', reason: ''});
       setSubmitting(false);
       load();
@@ -151,14 +127,6 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
       }
       setError('提交失败，请稍后重试。');
     };
-
-    if (editing) {
-      api.correctMaterialPrice(editing.priceId, {unitPriceYuanPerTon: price},
-        {requestId, operatorName, expectedVersion: editing.version, reason: form.reason.trim()})
-        .then(result => done(`已更正为 ${money(result.data.unitPriceYuanPerTon)} 元/吨，原价保留在历史里。`))
-        .catch(fail);
-      return;
-    }
 
     api.createMaterialPrice({
       materialType: form.materialType,
@@ -228,16 +196,9 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
           </section>
 
           <section className="en-price-form">
-            <h4>{editing ? `更正「${editing.materialTypeLabel}」的价` : '登记新价'}</h4>
-            {editing && (
-              <p className="en-notice">
-                原价 {editing.effectiveDate} 起 {money(editing.unitPrice)} 元/吨 将保留在历史里并退出当前有效，
-                由新价承接后续估值。
-              </p>
-            )}
+            <h4>登记新价</h4>
             <div className="en-price-grid">
-              {!editing && (
-                <>
+
                   <label className="en-field">
                     <span>物料</span>
                     <select value={form.materialType}
@@ -255,8 +216,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                            onChange={event => update({effectiveDate: event.target.value})} />
                     {fieldErrors.effectiveDate && <em className="en-field-error">{fieldErrors.effectiveDate}</em>}
                   </label>
-                </>
-              )}
+
               <label className="en-field">
                 <span>单价（元/吨）</span>
                 <input type="number" min="0" step="0.01" value={form.unitPrice}
@@ -270,19 +230,16 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                 {fieldErrors.operatorName && <em className="en-field-error">{fieldErrors.operatorName}</em>}
               </label>
               <label className="en-field en-price-reason">
-                <span>{editing ? '更正原因（必填）' : '备注'}</span>
-                <input value={form.reason} placeholder={editing ? '例如：按合同价更正' : '例如：12 月首周采购价'}
+                <span>备注</span>
+                <input value={form.reason} placeholder="例如：12 月首周采购价"
                        onChange={event => update({reason: event.target.value})} />
                 {fieldErrors.reason && <em className="en-field-error">{fieldErrors.reason}</em>}
               </label>
             </div>
             <div className="en-price-actions">
               <button type="button" className="button button-small" onClick={submit} disabled={submitting}>
-                {submitting ? '提交中…' : editing ? '确认更正' : '登记'}
+                {submitting ? '提交中…' : '登记'}
               </button>
-              {editing && (
-                <button type="button" className="en-link" onClick={cancelCorrect}>取消更正</button>
-              )}
               {notice && <span className="en-price-notice">{notice}</span>}
             </div>
           </section>
@@ -292,12 +249,12 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
             <div className="en-table-wrap">
               <table className="en-table en-table-compact">
                 <thead>
-                  <tr><th>生效日</th><th>物料</th><th>单价</th><th>状态</th><th>操作人</th><th>说明</th><th>操作</th></tr>
+                  <tr><th>生效日</th><th>物料</th><th>单价</th><th>状态</th><th>操作人</th><th>说明</th></tr>
                 </thead>
                 <tbody>
-                  {loading && !data && <tr><td className="en-empty" colSpan={7}>读取中…</td></tr>}
+                  {loading && !data && <tr><td className="en-empty" colSpan={6}>读取中…</td></tr>}
                   {data && data.items.length === 0 && (
-                    <tr><td className="en-empty" colSpan={7}>还没有维护过物料单价。</td></tr>
+                    <tr><td className="en-empty" colSpan={6}>还没有维护过物料单价。</td></tr>
                   )}
                   {data?.items.map(item => (
                     <tr key={item.priceId} className={item.current ? undefined : 'en-row-gap'}>
@@ -307,15 +264,10 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                       <td>
                         {item.current
                           ? <span className="en-badge en-badge-current">当前有效</span>
-                          : <span className="en-muted">已更正</span>}
+                          : <span className="en-muted">已失效</span>}
                       </td>
                       <td>{item.operatorName}</td>
                       <td className="en-price-reason-cell" title={item.reason ?? ''}>{item.reason || '—'}</td>
-                      <td>
-                        {item.current
-                          ? <button type="button" className="en-link" onClick={() => startCorrect(item)}>更正</button>
-                          : <span className="en-muted">—</span>}
-                      </td>
                     </tr>
                   ))}
                 </tbody>

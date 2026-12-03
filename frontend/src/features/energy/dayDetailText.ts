@@ -189,12 +189,20 @@ export function settlementState(status: string, basis: string): StatementState {
 }
 
 /**
- * 结论句：一句话说清「为什么卡住、钱暂时记在哪」。
+ * 结论句：一句话说清「为什么卡住、钱现在在哪」。
  *
- * <p>按分摊依据分岔：走库存成本的口径才能说「暂计入库存公共成本」；按产量分摊的车间
- * 缺的是产量登记，说成记进库存成本就是错账。</p>
+ * <p>两种还没算完的状态必须分开说：</p>
+ * <ul>
+ *   <li><b>金额已算出</b>（{@code totalAmount != null}）：钱确实记在某处，可以说「暂计入」；</li>
+ *   <li><b>金额还没算出来</b>（为 null）：一分钱都还没落账，只能说「暂未计入任何成本」。</li>
+ * </ul>
+ *
+ * <p>原先不分这两种，卡住时一律写「暂计入库存公共成本」。可那时页面大标题写着「暂不可用」，
+ * 下面却说费用已经进了某个池子——自相矛盾。而且库里并没有一个叫「库存公共成本」的落点：
+ * {@code target_type} 只有 ROD_STOCK / ORDER / PUBLIC_FINISHED 三种，没有它。
+ * 那句话描述的是「将来会摊进铜杆成本」，却被写成了已经发生。</p>
  */
-export function settlementHeadline(status: string, basis: string): string {
+export function settlementHeadline(status: string, basis: string, hasAmount: boolean): string {
   if (status === 'NO_OUTPUT_CONFIRMED') {
     return '当日已确认未生产，能源费用计入车间费用，不产生订单份额。';
   }
@@ -208,8 +216,17 @@ export function settlementHeadline(status: string, basis: string): string {
   if (status === 'PENDING_COSTING') {
     return '用量与产量已齐备，本期费用尚未纳入成本核算。';
   }
+
+  // 没算出来：不许说「计入」，只说「还没计入」并指明去哪儿补。
+  if (!hasAmount) {
+    return basis === 'STOCK_COST'
+      ? '当日生产记录未确认，无法确定可分摊的合格产量，本期费用暂未计入任何成本。'
+        + '请在生产记录中完成称重确认，并确认当天记录。'
+      : '当日合格产量未登记，本期费用暂未分摊到任何订单。请在生产记录中登记当日产量。';
+  }
+
   return basis === 'STOCK_COST'
-    ? '因缺少当日的产成品称重记录，本期能源费用暂计入库存公共成本，暂缓向订单分摊。'
+    ? '因缺少当日的产成品称重记录，本期能源费用暂计入铜杆入库成本，暂缓向订单分摊。'
     : '因缺少当日的合格产量登记，本期能源费用暂无法按产量分摊到订单。';
 }
 

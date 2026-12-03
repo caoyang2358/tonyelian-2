@@ -118,6 +118,19 @@ public class MaterialPriceRepository {
         return total != null && total > 0;
     }
 
+    /**
+     * 某物料在某一天已生效的那条当前价。
+     *
+     * <p>用来实现「同一天重复录入时以新录的为准」：录入前先找出会被替换的那一条，
+     * 停用并记为新品行的 {@code supersedes_price_id}。旧行整体保留，只退出当前有效集合。</p>
+     */
+    public Optional<Row> currentAt(String materialType, LocalDate effectiveDate) {
+        return jdbc.query(SELECT_COLUMNS + """
+                         WHERE material_type = ? AND is_current = 1 AND effective_date = ?""",
+                ROW_MAPPER, materialType, Date.valueOf(effectiveDate))
+                .stream().findFirst();
+    }
+
     /** 同物料中比给定日期更晚的下一条当前价生效日，用来算这次调价影响到哪一天为止。 */
     public Optional<LocalDate> nextEffectiveDate(String materialType, LocalDate after, Long excludePriceId) {
         List<Object> args = new ArrayList<>();
