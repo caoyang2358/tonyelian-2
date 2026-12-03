@@ -13,14 +13,17 @@ import './energy.css';
  * 平均单价、已归集价值、未归属订单价值、缺失项四列已撤：均价是总价值除数量得来的派生数，
  * 三处金额并列时读者要先判断哪个是准的，而缺项信息本就在表格上方统一列一次。</p>
  *
+ * <p>两列金额都是「数量 × 维护价」，只差乘的是哪个价：库存总价值乘该物料自己的价（含加工），
+ * 按铜价估值乘铜原材料基准价（纯铜），两者之差是加工增值。实际投入的账面金额不在表里，
+ * 放进成本流水抽屉抬头——它回答的是另一个问题，混在一起会让人拿估值当成本。</p>
+ *
  * <p>三件事必须分开说清楚，否则这一页会误导人：</p>
  * <ul>
- *   <li><b>数量和金额不是一回事</b>。实物量来自库存余额，金额来自成本流水；没有核算运行时
- *       数量照常显示，库存总价值留空——不能给「0 元库存」。</li>
- *   <li><b>已知不等于完整</b>。缺项时总价值显示「待补充」，缺的是哪几项挂在它的悬停提示里，
- *       表格上方另有一份完整清单，不把「已知部分」当成总价值。</li>
- *   <li><b>按铜价估值是另一套口径</b>。数量 × 当日铜价，不含加工费与能源，与账面总价值并列
- *       但不可相减当盈亏。</li>
+ *   <li><b>数量和金额不是一回事</b>。实物量来自库存余额，金额来自维护价；没有维护价时
+ *       数量照常显示，金额留空——不能给「0 元库存」。</li>
+ *   <li><b>未单独定价不等于没有价</b>。物料没自己的价时借用铜原材料价，行内标「借用铜原材料价」，
+ *       不能让人以为这就是它自己的市价。</li>
+ *   <li><b>两个估算都不能当盈亏</b>。一个含加工、一个只算纯铜，都不是实际投入，也不是会计利润。</li>
  * </ul>
  */
 
@@ -32,7 +35,8 @@ export function CostingStocksPanel() {
   const [data, setData] = useState<CostStockPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [ledger, setLedger] = useState<{materialId: string; materialName: string} | null>(null);
+  const [ledger, setLedger] = useState<{materialId: string; materialName: string;
+    bookValueYuan: string | null} | null>(null);
   const [priceOpen, setPriceOpen] = useState(false);
 
   const controller = useRef<AbortController | null>(null);
@@ -83,8 +87,8 @@ export function CostingStocksPanel() {
       {noRun
         ? (
           <p className="en-notice">
-            尚无核算记录：以下数量来自库存，金额须经核算方可确定。
-            未核算不代表无价值。
+            尚无核算记录：库存数量照常显示；账面金额须经核算方可确定，
+            按维护单价估的两列不受影响。
           </p>
         )
         : (
@@ -107,8 +111,9 @@ export function CostingStocksPanel() {
       <CopperPriceBar page={data} onMaintain={() => setPriceOpen(true)} />
 
       <p className="en-hint en-stock-relation">
-        实物数量 = 订单占用 + 可用数量；账面成本来自成本流水（含铜料与能源），
-        按铜价估值 = 数量 × 当日铜价（不含加工与能源）。两者口径不同，不能相减当盈亏。
+        实物数量 = 订单占用 + 可用数量；库存总价值 = 数量 × 该物料单价（含加工），
+        按铜价估值 = 数量 × 铜原材料单价（纯铜）。两者之差是加工增值，都不能相减当盈亏；
+        实际投入的账面成本在「成本流水」里。
       </p>
 
       <div className="en-table-wrap">
@@ -119,8 +124,8 @@ export function CostingStocksPanel() {
               <th>库存数量</th>
               <th title="已被订单占用、不可再分配的数量">订单占用</th>
               <th title="库存数量扣除订单占用">可用数量</th>
-              <th title="账面成本；依据不全时不给数值，也不记为 0">库存总价值</th>
-              <th title="库存数量 × 当日铜价；未维护铜价时不给数值">按铜价估值</th>
+              <th title="库存数量 × 该物料维护单价；未维护时不给数值，也不记为 0">库存总价值</th>
+              <th title="库存数量 × 铜原材料单价；未维护时不给数值">按铜价估值</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -131,7 +136,8 @@ export function CostingStocksPanel() {
             )}
             {items.map(item => (
               <StockRow key={item.materialId} item={item}
-                        onLedger={() => setLedger({materialId: item.materialId, materialName: item.materialName})} />
+                        onLedger={() => setLedger({materialId: item.materialId, materialName: item.materialName,
+                          bookValueYuan: item.totalValueYuan})} />
             ))}
           </tbody>
         </table>
@@ -152,6 +158,7 @@ export function CostingStocksPanel() {
 
       {ledger && (
         <CostLedgerDrawer materialId={ledger.materialId} materialName={ledger.materialName}
+                          bookValueYuan={ledger.bookValueYuan}
                           onClose={() => setLedger(null)} />
       )}
 
@@ -171,33 +178,33 @@ export function CostingStocksPanel() {
  * 铜杆铜丝借用铜原材料价时也在这里说清，避免有人拿它当结算价。</p>
  */
 function CopperPriceBar({page, onMaintain}: {page: CostStockPage | null; onMaintain: () => void}) {
-  const plate = page?.copperPrices?.find(price => price.materialType === 'COPPER_PLATE');
+  const raw = page?.copperPrices?.find(price => price.materialType === 'COPPER_RAW');
   const inherited = (page?.copperPrices ?? []).filter(price => price.inherited && price.unitPriceYuanPerTon != null);
-  const maintained = page?.copperPriceMaintained === true && plate?.unitPriceYuanPerTon != null;
+  const maintained = raw?.unitPriceYuanPerTon != null;
 
   return (
     <div className={`en-copper-bar ${maintained ? '' : 'en-copper-bar-missing'}`}>
       <div className="en-copper-main">
         <span className="en-copper-label">铜原材料单价</span>
-        {maintained && plate
+        {maintained && raw
           ? (
             <>
               <strong className="en-copper-price">
-                {money(plate.unitPriceYuanPerTon)}<span className="en-unit">元/吨</span>
+                {money(raw.unitPriceYuanPerTon)}<span className="en-unit">元/吨</span>
               </strong>
-              <span className="en-muted">{plate.effectiveDate} 起生效</span>
+              <span className="en-muted">{raw.effectiveDate} 起生效</span>
             </>
           )
-          : <span className="en-copper-empty">尚未维护：库存估值暂不给出</span>}
+          : <span className="en-copper-empty">尚未维护：按铜价估值暂不给出</span>}
       </div>
       <div className="en-copper-side">
         {maintained && inherited.length > 0 && (
           <span className="en-hint">
-            {inherited.map(price => price.materialTypeLabel).join('、')}未单独定价，按铜原材料价估算，不含加工费
+            {inherited.map(price => price.materialTypeLabel).join('、')}未单独定价，库存总价值按铜原材料价估算
           </span>
         )}
         <button type="button" className="button button-small" onClick={onMaintain}>
-          {maintained ? '维护铜价' : '去维护铜价'}
+          {maintained ? '维护单价' : '去维护单价'}
         </button>
       </div>
     </div>
@@ -215,29 +222,23 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
       <td className="en-mono">{ton(item.reservedQuantityTon)}</td>
       <td className="en-mono">{ton(item.availableQuantityTon)}</td>
       <td className="en-mono">
-        {item.totalValueYuan != null
-          ? money(item.totalValueYuan)
-          : (
-            <span className="en-missing"
-                  title={item.missingItems.length > 0
-                    ? `依据仍缺失：${item.missingItems.map(entry => missingText(entry.code, entry.message)).join('；')}`
-                    : '依据仍缺失，不计算总额'}>
-              待补充
-            </span>
-          )}
-      </td>
-      <td className="en-mono">
         {item.estimatedTotalValueYuan != null
           ? (
             <>
               <span title={`${item.estimatedTotalValueYuan} 元`}>{money(item.estimatedTotalValueYuan)}</span>
-              <span className="en-scope-detail">
-                其中可用 {item.estimatedAvailableValueYuan != null ? money(item.estimatedAvailableValueYuan) : '待补充'}
-                {item.valuationInherited && ' · 借用铜原材料价'}
-              </span>
+              {item.valuationInherited && <span className="en-scope-detail">借用铜原材料价</span>}
             </>
           )
-          : <span className="en-muted" title="尚未维护铜价，无法按铜价估算">未维护铜价</span>}
+          : <span className="en-muted" title="该物料与铜原材料都未维护单价">未维护单价</span>}
+      </td>
+      <td className="en-mono">
+        {item.rawEstimatedTotalValueYuan != null
+          ? (
+            <span title={`按铜原材料价折算，不含加工：${item.rawEstimatedTotalValueYuan} 元`}>
+              {money(item.rawEstimatedTotalValueYuan)}
+            </span>
+          )
+          : <span className="en-muted" title="尚未维护铜原材料价，无法按铜价折算">未维护铜价</span>}
       </td>
       <td>
         <button type="button" className="en-link" onClick={onLedger}>成本流水</button>
@@ -259,8 +260,8 @@ function MissingList({items}: {items: CostMissingItem[]}) {
 }
 
 /** K02：一件物料的成本怎么流进来的。数量事实仍以库存流水为准，这里只解释价值。 */
-function CostLedgerDrawer({materialId, materialName, onClose}: {
-  materialId: string; materialName: string; onClose: () => void;
+function CostLedgerDrawer({materialId, materialName, bookValueYuan, onClose}: {
+  materialId: string; materialName: string; bookValueYuan: string | null; onClose: () => void;
 }) {
   const [page, setPage] = useState(1);
   const [data, setData] = useState<CostLedgerPage | null>(null);
@@ -302,7 +303,13 @@ function CostLedgerDrawer({materialId, materialName, onClose}: {
               {data?.costRunId
                 ? <span className="en-badge en-badge-current">核算记录 #{data.costRunId}</span>
                 : <span className="en-muted">无核算记录</span>}
-              <span>每行记录一笔金额变动；数量以库存出入库为准</span>
+              <span>
+                账面合计{' '}
+                {bookValueYuan != null
+                  ? <strong>{money(bookValueYuan)}</strong>
+                  : <span className="en-missing">待补充</span>}
+                （铜料 + 车间能源）
+              </span>
             </p>
           </div>
           <button type="button" className="en-drawer-close" onClick={onClose} aria-label="关闭">×</button>

@@ -35,9 +35,12 @@ import java.util.Optional;
  *   <li><b>不自动补算</b>。价格变了不等于账要重算，要不要重跑核算由人决定，这里不伪造运行号。</li>
  * </ul>
  *
- * <p>回落规则：铜杆、铜丝若未单独定价，按铜原材料（铜板）的价估算，并在返回里标明
- * {@code inherited=true}。这是估值口径，不是结算口径——铜杆铜丝含加工费，用纯铜价估
- * 必然偏低，页面必须把这层差异说出来，不能让人以为库存缩水了。</p>
+ * <p>回落规则：铜板、铜杆、铜丝若未单独定价，按铜原材料（{@code COPPER_RAW}）的价估算，
+ * 并在返回里标明 {@code inherited=true}。这是估值口径，不是结算口径——铜杆铜丝含加工费，
+ * 用纯铜价估必然偏低，页面必须把这层差异说出来，不能让人以为库存缩水了。</p>
+ *
+ * <p>铜原材料价自 V22 起单列，不再借用铜板价：铜板自己的价可能含加工或升贴水，而按铜价
+ * 估值要的是纯铜的价，混成一条之后「按物料价」与「按铜价」的差额就不再是加工增值。</p>
  */
 @Service
 public class MaterialPriceService {
@@ -90,9 +93,9 @@ public class MaterialPriceService {
     }
 
     /**
-     * 当日三种含铜物料各自采用的价。
+     * 当日各物料与铜原材料基准价，共四条。
      *
-     * <p>顺序固定为铜板、铜杆、铜丝，前端按这个顺序渲染，不需要再排一次。</p>
+     * <p>顺序固定为铜板、铜杆、铜丝、铜原材料，前端按这个顺序渲染，不需要再排一次。</p>
      */
     public List<CurrentPrice> currentPrices(LocalDate asOf) {
         LocalDate on = asOf == null ? clock.today() : asOf;
@@ -336,7 +339,7 @@ public class MaterialPriceService {
         String upper = materialType.trim().toUpperCase();
         if (!MaterialPriceModels.PRICEABLE_TYPES.contains(upper)) {
             throw BusinessException.invalid("materialType",
-                    "只有含铜物料可以维护铜价：" + String.join("、",
+                    "只有含铜物料与铜原材料可以维护单价：" + String.join("、",
                             MaterialPriceModels.PRICEABLE_TYPES.stream()
                                     .map(MaterialPriceModels::labelOf).toList()) + "。");
         }

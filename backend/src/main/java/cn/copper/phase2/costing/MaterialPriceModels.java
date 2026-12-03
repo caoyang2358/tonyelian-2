@@ -12,11 +12,19 @@ import java.util.List;
  */
 public final class MaterialPriceModels {
 
-    /** 可定价的物料类型。与 p2_material_price 的 CHECK 约束同口径。 */
-    public static final List<String> PRICEABLE_TYPES = List.of("COPPER_PLATE", "COPPER_ROD", "FINISHED_WIRE");
+    /** 可定价的物料类型。与 p2_material_price 的 CHECK 约束同口径（V22 起含 COPPER_RAW）。 */
+    public static final List<String> PRICEABLE_TYPES = List.of(
+            "COPPER_PLATE", "COPPER_ROD", "FINISHED_WIRE", "COPPER_RAW");
 
-    /** 铜原材料基准类型：其他类型没单独定价时回落到它的价。 */
-    public static final String BASE_TYPE = "COPPER_PLATE";
+    /**
+     * 铜原材料基准类型：其他类型没单独定价时回落到它的价。
+     *
+     * <p>它不对应 {@code p2_material} 里的任何一行，只作为「纯铜基准价」存在。
+     * 与铜板分开维护，是因为铜板自己的价可能含加工或升贴水，而按铜价估值要的是
+     * 纯铜的价——两者混成一条，「库存总价值」与「按铜价估值」的差额就不再是
+     * 加工增值了。</p>
+     */
+    public static final String BASE_TYPE = "COPPER_RAW";
 
     private MaterialPriceModels() {
     }
@@ -26,6 +34,7 @@ public final class MaterialPriceModels {
             case "COPPER_PLATE" -> "铜板";
             case "COPPER_ROD" -> "铜杆";
             case "FINISHED_WIRE" -> "铜丝";
+            case "COPPER_RAW" -> "铜原材料";
             default -> materialType;
         };
     }

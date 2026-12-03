@@ -1745,8 +1745,8 @@ export interface CostStockItem {
   freePublicValueYuan: string | null;
   freePublicUnitCostYuanPerTon: string | null;
   /**
-   * 按铜价估算的价值。与上面的账面成本是两套口径：账面成本含铜料与能源、来自成本流水；
-   * 估值只是「数量 × 当日铜价」，不含加工费与能源。未维护铜价时整组为 null。
+   * 第一套估算：数量 × 该物料自己的维护单价（含加工）。未单独定价时借用铜原材料价，
+   * 由 valuationInherited 标出。它不是账面成本——账面成本看 totalValueYuan。
    */
   valuationPriceYuanPerTon: string | null;
   valuationEffectiveDate: string | null;
@@ -1756,6 +1756,17 @@ export interface CostStockItem {
   estimatedTotalValueYuan: string | null;
   estimatedReservedValueYuan: string | null;
   estimatedAvailableValueYuan: string | null;
+  /**
+   * 第二套估算：数量 × 铜原材料基准价（纯铜，不含加工）。与上一套之差是加工增值。
+   * 未维护铜原材料价时整组为 null，不给 0。
+   */
+  rawPriceYuanPerTon: string | null;
+  rawEffectiveDate: string | null;
+  rawInherited: boolean | null;
+  rawSourceType: string | null;
+  rawEstimatedTotalValueYuan: string | null;
+  rawEstimatedReservedValueYuan: string | null;
+  rawEstimatedAvailableValueYuan: string | null;
   missingItems: CostMissingItem[];
 }
 
@@ -2201,13 +2212,20 @@ export function mapCostStockPage(value: unknown): CostStockPage {
         freePublicQuantityTon: nullableStr(row.freePublicQuantityTon, '自由公共数量'),
         freePublicValueYuan: nullableStr(row.freePublicValueYuan, '自由公共价值'),
         freePublicUnitCostYuanPerTon: nullableStr(row.freePublicUnitCostYuanPerTon, '自由公共均价'),
-        valuationPriceYuanPerTon: nullableDecimalStr(row.valuationPriceYuanPerTon, '估值采用的铜价'),
-        valuationEffectiveDate: nullableStr(row.valuationEffectiveDate, '铜价生效日'),
-        valuationInherited: row.valuationInherited == null ? null : boolean(row.valuationInherited, '是否借用铜价'),
-        valuationSourceType: nullableStr(row.valuationSourceType, '铜价来源物料'),
-        estimatedTotalValueYuan: nullableDecimalStr(row.estimatedTotalValueYuan, '实物按铜价估值'),
-        estimatedReservedValueYuan: nullableDecimalStr(row.estimatedReservedValueYuan, '预留按铜价估值'),
-        estimatedAvailableValueYuan: nullableDecimalStr(row.estimatedAvailableValueYuan, '可用按铜价估值'),
+        valuationPriceYuanPerTon: nullableDecimalStr(row.valuationPriceYuanPerTon, '该物料维护单价'),
+        valuationEffectiveDate: nullableStr(row.valuationEffectiveDate, '维护单价生效日'),
+        valuationInherited: row.valuationInherited == null ? null : boolean(row.valuationInherited, '是否借用铜原材料价'),
+        valuationSourceType: nullableStr(row.valuationSourceType, '单价来源物料'),
+        estimatedTotalValueYuan: nullableDecimalStr(row.estimatedTotalValueYuan, '库存总价值'),
+        estimatedReservedValueYuan: nullableDecimalStr(row.estimatedReservedValueYuan, '订单占用按物料价估值'),
+        estimatedAvailableValueYuan: nullableDecimalStr(row.estimatedAvailableValueYuan, '可用按物料价估值'),
+        rawPriceYuanPerTon: nullableDecimalStr(row.rawPriceYuanPerTon, '铜原材料单价'),
+        rawEffectiveDate: nullableStr(row.rawEffectiveDate, '铜原材料价生效日'),
+        rawInherited: row.rawInherited == null ? null : boolean(row.rawInherited, '基准价是否借用'),
+        rawSourceType: nullableStr(row.rawSourceType, '基准价来源'),
+        rawEstimatedTotalValueYuan: nullableDecimalStr(row.rawEstimatedTotalValueYuan, '按铜价估值'),
+        rawEstimatedReservedValueYuan: nullableDecimalStr(row.rawEstimatedReservedValueYuan, '预留按铜价估值'),
+        rawEstimatedAvailableValueYuan: nullableDecimalStr(row.rawEstimatedAvailableValueYuan, '可用按铜价估值'),
         missingItems: mapCostMissing(row.missingItems),
       };
     }),

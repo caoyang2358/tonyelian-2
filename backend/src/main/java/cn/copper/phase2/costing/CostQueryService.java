@@ -65,6 +65,8 @@ public class CostQueryService {
                 priceByType.put(price.materialType(), price);
             }
         });
+        // 纯铜基准价：每行的「按铜价估值」都乘它，与各物料自己的价分开。
+        MaterialPriceModels.CurrentPrice rawPrice = priceByType.get(MaterialPriceModels.BASE_TYPE);
 
         List<Map<String, Object>> items = new ArrayList<>();
         int matched = 0;
@@ -82,7 +84,7 @@ public class CostQueryService {
             }
             items.add(stockItem(material, balances.get(material.materialId()), reservations,
                     values.get(material.materialId()), snapshot.get(material.materialId()), run,
-                    priceByType.get(material.type())));
+                    priceByType.get(material.type()), rawPrice));
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
@@ -109,7 +111,8 @@ public class CostQueryService {
                                           CostRepository.MaterialValue value,
                                           Map<String, Object> snapshot,
                                           CostRepository.RunRow run,
-                                          MaterialPriceModels.CurrentPrice copperPrice) {
+                                          MaterialPriceModels.CurrentPrice ownPrice,
+                                          MaterialPriceModels.CurrentPrice rawPrice) {
         BigDecimal physical = balance == null
                 ? BigDecimal.ZERO.setScale(CostModels.TON_SCALE) : balance.physicalQuantityTon();
         BigDecimal reserved = reservations.getOrDefault(material.materialId(),
@@ -195,30 +198,44 @@ public class CostQueryService {
         item.put("freePublicValueYuan", CostModels.money(freeValue));
         item.put("freePublicUnitCostYuanPerTon", CostModels.unit(freeValue == null ? null : unitCost));
 
-        // 铜价估值：数量 × 当日铜价。与上面的账面成本是两套口径——
-        // 账面成本是「这批货实际花了多少」（含铜料与能源，来自成本流水），
-        // 估值是「按今天的铜价折多少」（不含加工与能源）。只做参考，不进成本流水，
-        // 不进缺项，也不影响 complete：没维护铜价时它整块为空，而不是 0。
-        if (copperPrice != null && copperPrice.unitPriceYuanPerTon() != null) {
-            BigDecimal unitPrice = copperPrice.unitPriceYuanPerTon();
-            item.put("valuationPriceYuanPerTon", CostModels.unit(unitPrice));
-            item.put("valuationEffectiveDate", copperPrice.effectiveDate());
-            item.put("valuationInherited", copperPrice.inherited());
-            item.put("valuationSourceType", copperPrice.sourceMaterialType());
-            item.put("estimatedTotalValueYuan", estimate(physical, unitPrice));
-            item.put("estimatedReservedValueYuan", estimate(reserved, unitPrice));
-            item.put("estimatedAvailableValueYuan", estimate(available, unitPrice));
-        } else {
-            item.put("valuationPriceYuanPerTon", null);
-            item.put("valuationEffectiveDate", null);
-            item.put("valuationInherited", null);
-            item.put("valuationSourceType", null);
-            item.put("estimatedTotalValueYuan", null);
-            item.put("estimatedReservedValueYuan", null);
-            item.put("estimatedAvailableValueYuan", null);
-        }
+        // 两套估算，都是「数量 × 维护价」，只差乘的是哪个价：
+        //   按物料价（estimated*）：该物料自己的价；未单独维护时回落铜原材料价，由 inherited 标出
+        //   按铜价（rawEstimated*）：铜原材料基准价，回答「还原成纯铜值多少」
+        // 两者之差就是加工增值。它们都不进成本流水、不影响 complete：没维护价时整块为空，
+        // 而不是 0——「不知道值多少」与「值 0 元」是两件事。
+        putValuation(item, "valuation", "estimated", ownPrice, physical, reserved, available);
+        putValuation(item, "raw", "rawEstimated", rawPrice, physical, reserved, available);
         item.put("missingItems", missing.stream().distinct().map(CostModels::missing).toList());
         return item;
+    }
+
+    /**
+     * 把一套「数量 × 价」的估算写进 item。
+     *
+     * @param pricePrefix 价格字段前缀：valuation 为物料自身价，raw 为铜原材料基准价
+     * @param valuePrefix 金额字段前缀：estimated 为自身价口径，rawEstimated 为基准价口径
+     */
+    private static void putValuation(Map<String, Object> item, String pricePrefix, String valuePrefix,
+                                     MaterialPriceModels.CurrentPrice price,
+                                     BigDecimal physical, BigDecimal reserved, BigDecimal available) {
+        if (price == null || price.unitPriceYuanPerTon() == null) {
+            item.put(pricePrefix + "PriceYuanPerTon", null);
+            item.put(pricePrefix + "EffectiveDate", null);
+            item.put(pricePrefix + "Inherited", null);
+            item.put(pricePrefix + "SourceType", null);
+            item.put(valuePrefix + "TotalValueYuan", null);
+            item.put(valuePrefix + "ReservedValueYuan", null);
+            item.put(valuePrefix + "AvailableValueYuan", null);
+            return;
+        }
+        BigDecimal unitPrice = price.unitPriceYuanPerTon();
+        item.put(pricePrefix + "PriceYuanPerTon", CostModels.unit(unitPrice));
+        item.put(pricePrefix + "EffectiveDate", price.effectiveDate());
+        item.put(pricePrefix + "Inherited", price.inherited());
+        item.put(pricePrefix + "SourceType", price.sourceMaterialType());
+        item.put(valuePrefix + "TotalValueYuan", estimate(physical, unitPrice));
+        item.put(valuePrefix + "ReservedValueYuan", estimate(reserved, unitPrice));
+        item.put(valuePrefix + "AvailableValueYuan", estimate(available, unitPrice));
     }
 
     /** 数量 × 单价，按分保留。数量为 0 时是明确的 0，不是「算不出来」。 */

@@ -36,10 +36,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 铜价解析与维护的规则测试。
+ * 物料单价解析与维护的规则测试。
  *
- * <p>这些用例守的是「不给出假数」：没维护铜价时不能返回 0，铜杆铜丝借用铜板价时
- * 必须标明是借的，同日重复不能悄悄覆盖。</p>
+ * <p>这些用例守的是「不给出假数」：没维护单价时不能返回 0，物料借用铜原材料价时
+ * 必须标明是借的，铜板价与铜原材料价必须各管各的，同日重复不能悄悄覆盖。</p>
  */
 class MaterialPriceServiceTest {
 
@@ -75,7 +75,7 @@ class MaterialPriceServiceTest {
 
         List<CurrentPrice> prices = service.currentPrices(TODAY);
 
-        assertThat(prices).hasSize(3);
+        assertThat(prices).hasSize(4);
         assertThat(prices).allSatisfy(price -> {
             assertThat(price.unitPriceYuanPerTon()).isNull();
             assertThat(price.effectiveDate()).isNull();
@@ -83,30 +83,53 @@ class MaterialPriceServiceTest {
     }
 
     @Test
-    @DisplayName("只维护铜板价时，铜杆铜丝借用并标明这是借的")
-    void rodAndWireInheritPlatePrice() {
-        when(repository.currentAsOf(eq("COPPER_PLATE"), any()))
-                .thenReturn(Optional.of(row(1, "COPPER_PLATE", "2026-12-01", "73000.0000000000", true)));
+    @DisplayName("只维护铜原材料价时，三种物料都借用并标明这是借的")
+    void materialsInheritRawPrice() {
+        when(repository.currentAsOf(eq("COPPER_RAW"), any()))
+                .thenReturn(Optional.of(row(1, "COPPER_RAW", "2026-12-01", "73000.0000000000", true)));
+        when(repository.currentAsOf(eq("COPPER_PLATE"), any())).thenReturn(Optional.empty());
         when(repository.currentAsOf(eq("COPPER_ROD"), any())).thenReturn(Optional.empty());
         when(repository.currentAsOf(eq("FINISHED_WIRE"), any())).thenReturn(Optional.empty());
 
         List<CurrentPrice> prices = service.currentPrices(TODAY);
 
-        CurrentPrice plate = prices.get(0);
-        assertThat(plate.inherited()).isFalse();
-        assertThat(plate.unitPriceYuanPerTon()).isEqualByComparingTo("73000");
+        assertThat(prices).hasSize(4);
+        // 前三条是三种物料，全部借用；第四条是基准价自己，不算借。
+        assertThat(prices.subList(0, 3)).allSatisfy(price -> {
+            assertThat(price.inherited()).isTrue();
+            assertThat(price.sourceMaterialType()).isEqualTo("COPPER_RAW");
+            assertThat(price.unitPriceYuanPerTon()).isEqualByComparingTo("73000");
+        });
+        assertThat(prices.get(3).materialType()).isEqualTo("COPPER_RAW");
+        assertThat(prices.get(3).inherited()).isFalse();
+    }
 
-        CurrentPrice rod = prices.get(1);
-        assertThat(rod.inherited()).isTrue();
-        assertThat(rod.sourceMaterialType()).isEqualTo("COPPER_PLATE");
-        assertThat(rod.unitPriceYuanPerTon()).isEqualByComparingTo("73000");
+    @Test
+    @DisplayName("铜板价与铜原材料价各管各的：铜板不借用基准价")
+    void platePriceIsNotRawPrice() {
+        when(repository.currentAsOf(eq("COPPER_RAW"), any()))
+                .thenReturn(Optional.of(row(1, "COPPER_RAW", "2026-12-01", "71000", true)));
+        when(repository.currentAsOf(eq("COPPER_PLATE"), any()))
+                .thenReturn(Optional.of(row(2, "COPPER_PLATE", "2026-12-02", "74500", true)));
+        when(repository.currentAsOf(eq("COPPER_ROD"), any())).thenReturn(Optional.empty());
+        when(repository.currentAsOf(eq("FINISHED_WIRE"), any())).thenReturn(Optional.empty());
+
+        List<CurrentPrice> prices = service.currentPrices(TODAY);
+
+        assertThat(prices.get(0).materialType()).isEqualTo("COPPER_PLATE");
+        assertThat(prices.get(0).inherited()).isFalse();
+        assertThat(prices.get(0).unitPriceYuanPerTon()).isEqualByComparingTo("74500");
+        // 铜杆没有自己的价，借的是 71000 的纯铜价，不是 74500 的铜板价。
+        assertThat(prices.get(1).inherited()).isTrue();
+        assertThat(prices.get(1).unitPriceYuanPerTon()).isEqualByComparingTo("71000");
     }
 
     @Test
     @DisplayName("铜杆单独定过价时优先用自有价")
     void ownPriceWins() {
-        when(repository.currentAsOf(eq("COPPER_PLATE"), any()))
-                .thenReturn(Optional.of(row(1, "COPPER_PLATE", "2026-12-01", "73000", true)));
+        when(repository.currentAsOf(eq("COPPER_RAW"), any()))
+                .thenReturn(Optional.of(row(1, "COPPER_RAW", "2026-12-01", "73000", true)));
+        when(repository.currentAsOf(eq("COPPER_PLATE"), any())).thenReturn(Optional.empty());
         when(repository.currentAsOf(eq("COPPER_ROD"), any()))
                 .thenReturn(Optional.of(row(2, "COPPER_ROD", "2026-12-02", "75500", true)));
         when(repository.currentAsOf(eq("FINISHED_WIRE"), any())).thenReturn(Optional.empty());

@@ -6,13 +6,14 @@ import './costing.css';
 import './energy.css';
 
 /**
- * 铜原材料单价的维护抽屉。
+ * 物料单价的维护抽屉：铜板、铜杆、铜丝，外加一条铜原材料基准价。
  *
  * <p>三个动作对应三件事：看当前用哪个价、登记一条新价、把录错的价更正掉。
  * 没有「删除」——价格是估值的依据，删掉一条，按它估过的数就再也解释不清了。</p>
  *
- * <p>界面刻意把「当天三种物料各自用的价」摆在最上面：铜杆、铜丝没有单独定价时
- * 会借用铜原材料价，这个借用关系必须在录入前就看见，而不是算完才发现口径不对。</p>
+ * <p>四种价回答两个问题：各物料自己的价用来算「库存总价值」，铜原材料价用来算
+ * 「按铜价估值」，两者之差是加工增值。铜板、铜杆、铜丝没单独定价时会借用铜原材料价，
+ * 这个借用关系必须在录入前就看见，而不是算完才发现口径不对。</p>
  */
 
 const OPERATOR_STORAGE_KEY = 'en-operator-name';
@@ -80,7 +81,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
       .then(result => { if (!current.signal.aborted) { setData(result.data); setError(null); } })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === 'AbortError') return;
-        setError(cause instanceof ApiError ? cause.message : '读取铜价失败，请稍后重试。');
+        setError(cause instanceof ApiError ? cause.message : '读取物料单价失败，请稍后重试。');
       })
       .finally(() => { if (!current.signal.aborted) setLoading(false); });
   }, []);
@@ -175,10 +176,10 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
       <aside className="en-drawer" onClick={event => event.stopPropagation()}
-             role="dialog" aria-label="铜原材料单价">
+             role="dialog" aria-label="物料单价">
         <header className="en-drawer-head">
           <div>
-            <h3>铜原材料单价</h3>
+            <h3>物料单价</h3>
             <p className="en-detail-basis">
               {asOfDate ? `按 ${asOfDate} 取值` : '按数据日期取值'}
               <span> · 价格按生效日生效，改价新增一条，旧价留档</span>
@@ -210,7 +211,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                       {price.unitPriceYuanPerTon == null
                         ? <span className="en-muted">—</span>
                         : price.inherited
-                          ? <span className="en-scope-chip">借用{price.sourceMaterialTypeLabel ?? '铜板'}价</span>
+                          ? <span className="en-scope-chip">借用{price.sourceMaterialTypeLabel ?? '铜原材料'}价</span>
                           : <span className="en-badge en-badge-complete">单独维护</span>}
                     </td>
                   </tr>
@@ -221,7 +222,8 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
               </tbody>
             </table>
             <p className="en-hint">
-              铜杆与铜丝含加工费，按铜原材料价估算会偏低；这个估值只作参考，不替代账面成本。
+              各物料自己的价用来算「库存总价值」；铜原材料价是纯铜基准，用来算「按铜价估值」，
+              两者之差是加工增值。没单独定价的物料会借用铜原材料价，并在来源列标出。
             </p>
           </section>
 
@@ -243,6 +245,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                       <option value="COPPER_PLATE">铜板</option>
                       <option value="COPPER_ROD">铜杆</option>
                       <option value="FINISHED_WIRE">铜丝</option>
+                      <option value="COPPER_RAW">铜原材料（纯铜基准）</option>
                     </select>
                     {fieldErrors.materialType && <em className="en-field-error">{fieldErrors.materialType}</em>}
                   </label>
@@ -294,7 +297,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                 <tbody>
                   {loading && !data && <tr><td className="en-empty" colSpan={7}>读取中…</td></tr>}
                   {data && data.items.length === 0 && (
-                    <tr><td className="en-empty" colSpan={7}>还没有维护过铜价。</td></tr>
+                    <tr><td className="en-empty" colSpan={7}>还没有维护过物料单价。</td></tr>
                   )}
                   {data?.items.map(item => (
                     <tr key={item.priceId} className={item.current ? undefined : 'en-row-gap'}>
