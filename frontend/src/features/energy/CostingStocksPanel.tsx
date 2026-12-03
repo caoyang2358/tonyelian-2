@@ -380,7 +380,6 @@ function StockValueDrawer({item, onClose}: {item: CostStockItem; onClose: () => 
                         <th className="en-col-money">数量（吨）</th>
                         <th className="en-col-money">单价（元/吨）</th>
                         <th className="en-col-money">金额</th>
-                        <th>算给谁</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -428,9 +427,10 @@ function LedgerRow({row}: {row: CostLedgerItem}) {
         {money(row.costDeltaYuan)}
         {row.missingItems.length > 0 && <span className="en-scope-detail en-missing">只是已算到的部分</span>}
       </td>
-      {/* 「算给谁」原本写「#9303」；订单号本身可读，编号对不上人眼。列表页已有订单号，
-          这里给不出来的写「未归属」，不写「未归属订单」四个字占一格。 */}
-      <td>{row.orderId ? `订单 #${row.orderId}` : <span className="en-muted">未归属</span>}</td>
+      {/* 「算给谁」一列已撤（2026-12-03）：这一页的流水是「货进库、货出库」，
+          订单归属发生在库存之外——库里 52 条成本流水的 order_id 全是 NULL，
+          这一列永远只有「未归属」，却占了一列的宽度。
+          要追「这批货归了哪张单」，去订单盈亏的「测算依据」（K04）。 */}
     </tr>
   );
 }
