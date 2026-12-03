@@ -93,21 +93,47 @@ public class StockService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                     "库存实物不足，无法完成本次扣减。", Map.of("conflicts", conflicts));
         }
+        // 车间随任务落库：不合格回库要能直接答出「哪个车间产出的」，不必再反查产出记录。
+        Long workshopId = resolveWorkshopId(taskId, sourceId);
         jdbc.update("""
                 INSERT INTO p2_stock_movement
-                    (material_id, order_id, task_id, movement_type, source_type, source_id, source_line_no,
-                     request_id, corrects_movement_id, business_date, quantity_delta_ton, physical_after_ton,
-                     operator_name, reason)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, materialId, orderId, taskId, movementType, sourceType, sourceId, sourceLineNo,
-                requestId, correctsMovementId, Date.valueOf(businessDate), deltaTon, after,
-                operatorName, reason);
+                    (material_id, order_id, task_id, workshop_id, movement_type, source_type, source_id,
+                     source_line_no, request_id, corrects_movement_id, business_date, quantity_delta_ton,
+                     physical_after_ton, operator_name, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, materialId, orderId, taskId, workshopId, movementType, sourceType, sourceId,
+                sourceLineNo, requestId, correctsMovementId, Date.valueOf(businessDate), deltaTon,
+                after, operatorName, reason);
         long movementId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         jdbc.update("""
                 UPDATE p2_stock_balance SET physical_quantity_ton = ?, version = version + 1
                 WHERE material_id = ?
                 """, after, materialId);
         return new MovementResult(movementId, deltaTon, after);
+    }
+
+    /**
+     * 反查这笔流水属于哪个车间。
+     *
+     * <p>有任务时直接取任务车间；多任务合并称重与归集组产出没有 task_id，
+     * 但核对入账的流水都带 {@code source_id = REVIEW:<outputId>}，从产出记录取车间。
+     * 否则不合格回库流水会缺车间，答不出「哪批料是谁回炉的」。</p>
+     */
+    private Long resolveWorkshopId(Long taskId, String sourceId) {
+        if (taskId != null) {
+            return jdbc.query("SELECT workshop_id FROM p2_plan_task WHERE task_id = ?",
+                    rs -> rs.next() ? rs.getLong(1) : null, taskId);
+        }
+        if (sourceId != null && sourceId.startsWith("REVIEW:")) {
+            try {
+                long outputId = Long.parseLong(sourceId.substring("REVIEW:".length()));
+                return jdbc.query("SELECT workshop_id FROM p2_output_record WHERE output_id = ?",
+                        rs -> rs.next() ? rs.getLong(1) : null, outputId);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     public record ReservationRow(long reservationId, long materialId, Long orderId, Long taskId,

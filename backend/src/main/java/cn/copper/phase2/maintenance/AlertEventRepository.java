@@ -313,12 +313,47 @@ public class AlertEventRepository {
         return total == null ? 0L : total;
     }
 
-    /** 行锁读事件版本；返回 null 表示事件不存在。 */
+    /** 只读行锁版本号；返回 null 表示事件不存在。人工处理请用 {@link #lockEvent(long)}（同时判结束）。 */
     public Integer lockEventVersion(long eventId) {
         List<Integer> rows = jdbc.query(
                 "SELECT version FROM p2_alert_event WHERE event_id = ? FOR UPDATE",
                 (rs, row) -> rs.getInt(1), eventId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * 行锁读事件版本 + 结束时间：人工处理要先判断事件是否已结束，两者必须在同一把锁里读，
+     * 否则并发下可能出现「刚校验完没结束、写入时已经结束」的窗口。
+     */
+    public EventLock lockEvent(long eventId) {
+        List<EventLock> rows = jdbc.query(
+                "SELECT version, ended_at, recovered_at FROM p2_alert_event WHERE event_id = ? FOR UPDATE",
+                (rs, row) -> new EventLock(rs.getInt("version"),
+                        MaintenanceTimes.toOffset(rs, "ended_at"),
+                        MaintenanceTimes.toOffset(rs, "recovered_at")), eventId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public record EventLock(int version, OffsetDateTime endedAt, OffsetDateTime recoveredAt) {}
+
+    /**
+     * 处理历史里的报修节点：报修时间取首次提交时间，没提交过（草稿）就退回建单时间。
+     * 按建单先后排序，多张工单时顺序与人的记忆一致。
+     */
+    public List<AlertEventModels.RepairTraceItem> findRepairTraces(long eventId) {
+        return jdbc.query("""
+                SELECT repair_order_id, order_no, status, reporter_name,
+                       COALESCE(first_submitted_at, created_at) AS reported_at, completed_at
+                FROM p2_repair_order
+                WHERE source_alert_event_id = ?
+                ORDER BY created_at, repair_order_id
+                """, (rs, row) -> new AlertEventModels.RepairTraceItem(
+                rs.getString("repair_order_id"),
+                rs.getString("order_no"),
+                rs.getString("status"),
+                rs.getString("reporter_name"),
+                MaintenanceTimes.toOffset(rs, "reported_at"),
+                MaintenanceTimes.toOffset(rs, "completed_at")), eventId);
     }
 
     /** 追加一条人工处理记录；记录本身即审计依据，因此不再重复写 p2_change_log。 */

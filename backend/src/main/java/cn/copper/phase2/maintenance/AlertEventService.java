@@ -9,6 +9,7 @@ import cn.copper.phase2.maintenance.AlertEventModels.HandlingRecordItem;
 import cn.copper.phase2.maintenance.AlertEventModels.HandlingRecordPage;
 import cn.copper.phase2.maintenance.AlertEventModels.HandlingResult;
 import cn.copper.phase2.maintenance.AlertEventModels.ManualEventCommand;
+import cn.copper.phase2.maintenance.AlertEventModels.RepairTraceItem;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.dao.DuplicateKeyException;
@@ -82,12 +83,13 @@ public class AlertEventService {
         }
 
         long total = repository.countHandlingRecords(id);
+        List<RepairTraceItem> orders = repository.findRepairTraces(id);
         if (total == 0) {
-            return new HandlingRecordPage(List.of(), resolvedPage, resolvedSize, 0);
+            return new HandlingRecordPage(List.of(), orders, resolvedPage, resolvedSize, 0);
         }
         List<HandlingRecordItem> items = repository.findHandlingRecords(
                 id, MaintenancePaging.offset(resolvedPage, resolvedSize), resolvedSize);
-        return new HandlingRecordPage(items, resolvedPage, resolvedSize, total);
+        return new HandlingRecordPage(items, orders, resolvedPage, resolvedSize, total);
     }
 
     /**
@@ -107,13 +109,22 @@ public class AlertEventService {
             return replayed.get();
         }
 
-        Integer currentVersion = repository.lockEventVersion(id);
-        if (currentVersion == null) {
+        // 版本与结束时间在同一把行锁里读：已结束的事件不能再登记处理动作。
+        // 闭环之后还写「已知悉」，处理状态会被倒回「已阅」，界面就出现
+        // 「事件已结束 + 处理状态已阅」这种自相矛盾的组合。
+        AlertEventRepository.EventLock lock = repository.lockEvent(id);
+        if (lock == null) {
             throw new MaintenanceNotFoundException("异常事件不存在或已被删除，请刷新后重试。");
         }
-        if (!currentVersion.equals(request.expectedVersion())) {
+        if (!Integer.valueOf(lock.version()).equals(request.expectedVersion())) {
             throw new MaintenanceConflictException("VERSION_CONFLICT",
-                    "该异常事件已被处理，请刷新后重试。", Map.of("currentVersion", currentVersion));
+                    "该异常事件已被处理，请刷新后重试。", Map.of("currentVersion", lock.version()));
+        }
+        if (lock.endedAt() != null) {
+            String message = lock.recoveredAt() != null
+                    ? "该事件已恢复正常并结束，处理流程已关闭，无需再登记人工处理。"
+                    : "该事件已结束，处理流程已关闭，无需再登记人工处理；处理过程可在「处理历史」里查看。";
+            throw new MaintenanceConflictException("EVENT_ENDED", message, Map.of());
         }
 
         long recordId = repository.insertHandlingRecord(

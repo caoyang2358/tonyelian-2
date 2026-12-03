@@ -344,11 +344,24 @@ public class ProductionCommandService {
         return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     }
 
+    /**
+     * 记录来源：挂在计划外任务上的登记同样是「计划外」，不能一律标成计划内，
+     * 否则任务页与记录页对同一条数据的来源会互相矛盾。
+     */
+    private String sourceOfTask(Long taskId) {
+        if (taskId == null) {
+            return ProductionTypes.SOURCE_UNPLANNED;
+        }
+        ProductionRepository.TaskRow task = repo.findTask(taskId);
+        return task != null && ProductionTypes.ORIGIN_UNPLANNED.equals(task.origin())
+                ? ProductionTypes.SOURCE_UNPLANNED : ProductionTypes.SOURCE_PLANNED;
+    }
+
     private Map<String, Object> plateInputResult(long inputId, long movementId, BigDecimal consumed,
                                                  Long executionRecordId) {
         ProductionRepository.PlateInputRow row = repo.findPlateInput(inputId);
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("source", ProductionTypes.SOURCE_PLANNED);
+        data.put("source", sourceOfTask(row.taskId()));
         data.put("recordType", ProductionTypes.RT_PLATE_INPUT);
         data.put("inputId", ProductionTypes.id(inputId));
         data.put("recordId", ProductionTypes.id(inputId));
@@ -404,19 +417,29 @@ public class ProductionCommandService {
         if (newTon.compareTo(BigDecimal.ZERO) <= 0) {
             throw BusinessException.invalid("inputQuantityTon", "更正后的投入量必须大于零。");
         }
+        // 实际日也可更正：投料日决定不合格量按哪天的产出去算，必须真正落到事实行上，
+        // 只改流水日期会让「按实际日查投料」和库存流水对不上。
+        LocalDate oldDate = row.actualDate();
+        LocalDate newDate = oldDate;
+        if (body.containsKey("actualDate")) {
+            newDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
+            requireNotFuture(newDate);
+        }
+        boolean dateChanged = !newDate.equals(oldDate);
+        // 结束即定稿：投入量决定当日不合格回库量，事后改会让已归档的产量与库存对不上。
+        requireTaskNotCompleted(row.taskId(), "投入量");
         BigDecimal delta = newTon.subtract(row.inputTon());
         long correctsMovementId = row.movementId();
-        jdbc.update("UPDATE p2_plate_input SET input_quantity_ton = ?, version = version + 1 "
-                + "WHERE input_id = ?", newTon, inputId);
+        jdbc.update("UPDATE p2_plate_input SET input_quantity_ton = ?, actual_date = ?, "
+                + "version = version + 1 WHERE input_id = ?", newTon, Date.valueOf(newDate), inputId);
+        if (dateChanged) {
+            jdbc.update("UPDATE p2_stock_movement SET business_date = ? WHERE movement_id = ?",
+                    Date.valueOf(newDate), row.movementId());
+        }
         if (delta.compareTo(BigDecimal.ZERO) != 0) {
-            LocalDate movementDate = row.actualDate();
-            if (body.containsKey("actualDate")) {
-                movementDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
-                requireNotFuture(movementDate);
-            }
             stock.postMovement(row.materialId(), "CORRECTION", null, row.taskId(),
                     "PLATE_INPUT_CORRECTION", String.valueOf(str(body, "requestId")), 1,
-                    str(body, "requestId"), movementDate, delta.negate(), str(body, "operatorName"),
+                    str(body, "requestId"), newDate, delta.negate(), str(body, "operatorName"),
                     str(body, "reason"), correctsMovementId);
         }
         if (body.containsKey("materialAmountYuan")) {
@@ -428,7 +451,21 @@ public class ProductionCommandService {
                 snapshotOf(row), snapshotOf(repo.findPlateInput(inputId)), str(body, "reason"),
                 str(body, "operatorName"), (int) row.version(), (int) (row.version() + 1),
                 str(body, "requestId")));
-        bumpDayForPlate(row);
+        // 投入量变了，当日「投入 − 合格」算出的不合格量跟着变：已核对的部分要补差，否则回库量挂在旧数上。
+        if (delta.compareTo(BigDecimal.ZERO) != 0) {
+            repostRejectedAfterInputChange(row.taskId(), row.groupId(), newDate,
+                    str(body, "operatorName"), str(body, "requestId"), str(body, "reason"));
+            if (dateChanged) {
+                // 投入搬到了新日期：旧日期的投入基数归零，之前多回的不合格品要撤回。
+                repostRejectedAfterInputChange(row.taskId(), row.groupId(), oldDate,
+                        str(body, "operatorName"), str(body, "requestId"), str(body, "reason"));
+            }
+        }
+        long plateWorkshop = resolvePlateWorkshop(row);
+        if (dateChanged) {
+            repo.bumpDayRevision(plateWorkshop, oldDate);
+        }
+        repo.bumpDayRevision(plateWorkshop, newDate);
         if (row.taskId() != null) {
             repo.bumpTaskVersion(row.taskId());
         }
@@ -436,8 +473,7 @@ public class ProductionCommandService {
     }
 
     private void bumpDayForPlate(ProductionRepository.PlateInputRow row) {
-        long workshopId = resolvePlateWorkshop(row);
-        repo.bumpDayRevision(workshopId, row.actualDate());
+        repo.bumpDayRevision(resolvePlateWorkshop(row), row.actualDate());
     }
 
     private long resolvePlateWorkshop(ProductionRepository.PlateInputRow row) {
@@ -447,14 +483,9 @@ public class ProductionCommandService {
                 return task.workshopId();
             }
         }
-        if (row.groupKey() != null) {
-            Long groupId = jdbc.queryForObject("""
-                    SELECT production_group_id FROM p2_production_group
-                    WHERE production_group_id = (SELECT MIN(production_group_id) FROM p2_production_group)
-                    """, Long.class);
-            // 组键场景沿事实行上的组外键；此处兜底为车间一。
-            ProductionRepository.GroupRow group = row.groupKey() != null && groupId != null
-                    ? repo.findGroup(groupId) : null;
+        // 计划外投料没有任务，只能靠归集组定位车间；取全表最小组成员会把别组的车间当成自己的。
+        if (row.groupId() != null) {
+            ProductionRepository.GroupRow group = repo.findGroup(row.groupId());
             if (group != null) {
                 return group.workshopId();
             }
@@ -491,6 +522,8 @@ public class ProductionCommandService {
         if (qualified.compareTo(BigDecimal.ZERO) <= 0) {
             throw BusinessException.invalid("qualifiedQuantityTon", "新增称重必须大于零。");
         }
+        // 不合格量不再由生产人员填写：核对确认时按「投入量 − 合格产量」自动计算。
+        BigDecimal rejected = BigDecimal.ZERO.setScale(3);
         long rodMaterial = queries.rodMaterialId();
 
         List<Map<String, Object>> inputRefs = new ArrayList<>();
@@ -508,49 +541,25 @@ public class ProductionCommandService {
             }
         }
 
-        var directRod = repo.taskOrders(taskId).stream().filter(link -> "ROD_OUTPUT".equals(link.quantityKind()))
-                .findFirst().orElse(null);
-        var rodOrder = directRod == null ? null : repo.lockOrder(directRod.orderId());
-        StockService.MovementResult movement = stock.postMovement(rodMaterial, "PRODUCTION_RECEIPT",
-                null, taskId, "ROD_OUTPUT", String.valueOf(str(body, "requestId")), 1,
-                str(body, "requestId"), actualDate, qualified, str(body, "operatorName"), null, null);
+        // 产量先登记为「待核对」：不入库存、不计入计划完成量，等核对确认才过账。
+        // 订单分摊与供料承诺兑现同样后移到核对确认环节（DayStatusService.postOne），
+        // 避免「未入库先占用订单」造成账面重复计入。
+        BigDecimal inputSnapshot = plateInputTonOfTask(taskId, actualDate);
+        assertQualifiedWithinInput(taskId, null, task.workshopId(), actualDate, qualified, null, null);
         jdbc.update("""
                 INSERT INTO p2_output_record
-                    (record_type, workshop_id, task_id, material_id, movement_id, actual_date,
-                     qualified_quantity_ton, operator_name)
-                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?)
-                """, task.workshopId(), taskId, rodMaterial, movement.movementId(),
-                Date.valueOf(actualDate), qualified, str(body, "operatorName"));
+                    (record_type, workshop_id, task_id, material_id, actual_date,
+                     qualified_quantity_ton, rejected_quantity_ton, input_quantity_ton,
+                     review_state, operator_name)
+                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                """, task.workshopId(), taskId, rodMaterial, Date.valueOf(actualDate),
+                qualified, rejected, inputSnapshot, str(body, "operatorName"));
         long outputId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         jdbc.update("UPDATE p2_output_record SET input_references = CAST(? AS JSON) "
                 + "WHERE output_id = ?", toJson(inputRefs), outputId);
 
-        if (rodOrder != null && "PENDING".equals(rodOrder.deliveryResult())) {
-            BigDecimal allocated = qualified.min(repo.orderRemainingTon(rodOrder));
-            if (allocated.signum() > 0) {
-                String operator = str(body, "operatorName");
-                jdbc.update("""
-                        INSERT INTO p2_stock_reservation(material_id,order_id,task_id,source_type,source_id,reserved_quantity_ton)
-                        VALUES(?,?,?,'DIRECT_OUTPUT',?,?)
-                        """, rodMaterial, rodOrder.orderId(), taskId, "ROD_OUTPUT:" + outputId, allocated);
-                long reservation = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-                jdbc.update("""
-                        INSERT INTO p2_finished_allocation(order_id,material_id,output_id,reservation_id,source_type,
-                            original_quantity_ton,allocated_quantity_ton,operator_name)
-                        VALUES(?,?,?,?,'DIRECT_OUTPUT',?,?,?)
-                        """,rodOrder.orderId(),rodMaterial,outputId,reservation,allocated,allocated,operator);
-            }
-        }
-
-        // 供料承诺兑现：本任务产出兑现指向本任务的承诺。
-        BigDecimal fulfilled = BigDecimal.ZERO;
-        for (StockService.CommitmentRow commitment : stock.lockCommitmentsBySourceTask(taskId)) {
-            fulfilled = fulfilled.add(stock.fulfillCommitment(commitment, qualified.subtract(fulfilled)));
-            if (fulfilled.compareTo(qualified) >= 0) {
-                break;
-            }
-        }
-
+        // 订单分摊（p2_stock_reservation / p2_finished_allocation）与供料承诺兑现
+        // 已后移到核对确认环节，见 DayStatusService.postOne。
         Long executionRecordId = null;
         if (body.get("execution") instanceof Map<?, ?> execution) {
             @SuppressWarnings("unchecked")
@@ -560,23 +569,174 @@ public class ProductionCommandService {
 
         repo.bumpTaskVersion(taskId);
         repo.bumpDayRevision(task.workshopId(), actualDate);
-        return rodOutputResult(outputId, task, qualified, movement.movementId(), fulfilled,
+        return rodOutputResult(outputId, task, qualified, rejected, inputSnapshot, null, BigDecimal.ZERO,
                 executionRecordId);
     }
 
+    /** 任务当日铜板投料合计：登记时快照，作为核对时计算不合格量的投入基数。 */
+    private BigDecimal plateInputTonOfTask(long taskId, LocalDate actualDate) {
+        BigDecimal total = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(input_quantity_ton), 0) FROM p2_plate_input
+                WHERE task_id = ? AND actual_date = ?
+                """, BigDecimal.class, taskId, Date.valueOf(actualDate));
+        return total == null ? BigDecimal.ZERO.setScale(3) : total;
+    }
+
+    /** 计划外补产组当日铜板投料合计。 */
+    private BigDecimal plateInputTonOfGroup(long groupId, LocalDate actualDate) {
+        BigDecimal total = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(input_quantity_ton), 0) FROM p2_plate_input
+                WHERE production_group_id = ? AND actual_date = ?
+                """, BigDecimal.class, groupId, Date.valueOf(actualDate));
+        return total == null ? BigDecimal.ZERO.setScale(3) : total;
+    }
+
+    /**
+     * 物料守恒：同一任务/归集组当日的合格产出合计不得超过投入合计。
+     * 缺这道校验时，称重或更正能把合格量写得比投料还多，库存凭空增长、不合格量被夹成 0。
+     *
+     * <p>当天没有投入依据时分两种情况：该任务/组已有产出（历史数据或跨日生产）或本次是把
+     * 原数改小，放行；全新登记产出且从来没有登记过任何投入，直接拒绝——先称产后补投料
+     * 会让库存凭空多出一批成品，事后也解释不清这批料是哪来的。</p>
+     *
+     * @param previousTon 更正前的合格量；新增登记传 null。只有往上改才拦，改小一律放行，
+     *                    避免历史已超投料的记录被锁死改不回来。
+     */
+    private void assertQualifiedWithinInput(Long taskId, Long groupId, long workshopId,
+                                            LocalDate date, BigDecimal newTon,
+                                            Long excludeOutputId, BigDecimal previousTon) {
+        if (taskId == null && groupId == null) {
+            return;
+        }
+        boolean rodWorkshop = workshopId == queries.workshopIdByCode("WS-ROD");
+        BigDecimal input;
+        BigDecimal existing;
+        if (groupId != null) {
+            input = rodWorkshop ? plateInputTonOfGroup(groupId, date) : rodUseTonOfGroup(groupId, date);
+            existing = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(qualified_quantity_ton), 0) FROM p2_output_record
+                    WHERE production_group_id = ? AND actual_date = ?
+                      AND record_type = 'QUALIFIED_OUTPUT' AND voided_at IS NULL
+                      AND (? IS NULL OR output_id <> ?)
+                    """, BigDecimal.class, groupId, Date.valueOf(date), excludeOutputId, excludeOutputId);
+        } else {
+            input = rodWorkshop ? plateInputTonOfTask(taskId, date)
+                    : rodUseTonOfTasks(List.of(taskId), date);
+            existing = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(qualified_quantity_ton), 0) FROM p2_output_record
+                    WHERE task_id = ? AND actual_date = ?
+                      AND record_type = 'QUALIFIED_OUTPUT' AND voided_at IS NULL
+                      AND (? IS NULL OR output_id <> ?)
+                    """, BigDecimal.class, taskId, Date.valueOf(date), excludeOutputId, excludeOutputId);
+        }
+        BigDecimal existingTotal = existing == null ? BigDecimal.ZERO : existing;
+        if (input == null || input.compareTo(BigDecimal.ZERO) <= 0) {
+            // 跨日生产：投料发生在别的日期，仍算有投入依据。
+            boolean hasInput = hasAnyInput(taskId, groupId, rodWorkshop);
+            boolean legacyRow = existingTotal.compareTo(BigDecimal.ZERO) > 0
+                    || (previousTon != null && newTon.compareTo(previousTon) <= 0);
+            if (hasInput || legacyRow) {
+                return;
+            }
+            String feed = rodWorkshop ? "铜板投料" : "铜杆交接";
+            throw new BusinessException(ErrorCode.MISSING_REQUIRED_DATA,
+                    "当日还没有登记" + feed + "，不能先登记产出：请先补登记投入，再称重。");
+        }
+        boolean increasing = previousTon == null || newTon.compareTo(previousTon) > 0;
+        BigDecimal total = existingTotal.add(newTon);
+        if (increasing && total.compareTo(input) > 0) {
+            String feed = rodWorkshop ? "铜板投料" : "铜杆领用";
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "合格产出合计 " + ProductionTypes.ton(total) + " 吨超过当日" + feed + " "
+                            + ProductionTypes.ton(input) + " 吨：产出不可能大于投入，请先核实投料或称重数量。");
+        }
+    }
+
+    /** 该任务/组是否登记过投入（不限日期，用于允许跨日生产）。 */
+    private boolean hasAnyInput(Long taskId, Long groupId, boolean rodWorkshop) {
+        String table = rodWorkshop ? "p2_plate_input" : "p2_rod_handover";
+        String owner = taskId != null ? "task_id" : "production_group_id";
+        Object value = taskId != null ? taskId : groupId;
+        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE " + owner + " = ?",
+                Long.class, value);
+        return count != null && count > 0;
+    }
+
+    /** 多任务合并称重的守恒校验：这些任务当日领杆合计不得小于本次及已登记合格量合计。 */
+    private void assertCombinedQualifiedWithinInput(List<Long> taskIds, LocalDate actualDate,
+                                                    BigDecimal newTon, BigDecimal inputTotal) {
+        BigDecimal picked = BigDecimal.ZERO;
+        boolean hasInput = false;
+        for (long taskId : taskIds) {
+            BigDecimal done = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(qualified_quantity_ton), 0) FROM p2_output_record
+                    WHERE task_id = ? AND actual_date = ?
+                      AND record_type = 'QUALIFIED_OUTPUT' AND voided_at IS NULL
+                    """, BigDecimal.class, taskId, Date.valueOf(actualDate));
+            picked = picked.add(done == null ? BigDecimal.ZERO : done);
+            hasInput = hasInput || hasAnyInput(taskId, null, false);
+        }
+        if (inputTotal.compareTo(BigDecimal.ZERO) <= 0) {
+            if (picked.compareTo(BigDecimal.ZERO) > 0 || hasInput) {
+                return;
+            }
+            throw new BusinessException(ErrorCode.MISSING_REQUIRED_DATA,
+                    "当日还没有登记铜杆交接，不能先登记产出：请先登记领杆交接，再称重。");
+        }
+        BigDecimal total = picked.add(newTon);
+        if (total.compareTo(inputTotal) > 0) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "合格产出合计 " + ProductionTypes.ton(total) + " 吨超过当日铜杆领用 "
+                            + ProductionTypes.ton(inputTotal)
+                            + " 吨：产出不可能大于投入，请先核实领杆或称重数量。");
+        }
+    }
+
+    /** 计划外补产组当日领用铜杆合计。 */
+    private BigDecimal rodUseTonOfGroup(long groupId, LocalDate actualDate) {
+        BigDecimal total = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(COALESCE(received_quantity_ton, sent_quantity_ton)), 0)
+                FROM p2_rod_handover WHERE production_group_id = ? AND DATE(sent_at) = ?
+                """, BigDecimal.class, groupId, Date.valueOf(actualDate));
+        return total == null ? BigDecimal.ZERO.setScale(3) : total;
+    }
+
+    /** 任务当日领用铜杆合计（含未确认接收的发出量），作为铜丝不合格量的投入基数。 */
+    private BigDecimal rodUseTonOfTasks(List<Long> taskIds, LocalDate actualDate) {
+        if (taskIds.isEmpty()) {
+            return BigDecimal.ZERO.setScale(3);
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(taskIds.size(), "?"));
+        List<Object> args = new ArrayList<>(taskIds);
+        args.add(Date.valueOf(actualDate));
+        BigDecimal total = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(COALESCE(received_quantity_ton, sent_quantity_ton)), 0)
+                FROM p2_rod_handover
+                WHERE task_id IN (""" + " " + placeholders + ") AND DATE(sent_at) = ?",
+                BigDecimal.class, args.toArray());
+        return total == null ? BigDecimal.ZERO.setScale(3) : total;
+    }
+
     private Map<String, Object> rodOutputResult(long outputId, ProductionRepository.TaskRow task,
-                                                BigDecimal qualified, long movementId,
+                                                BigDecimal qualified, BigDecimal rejected,
+                                                BigDecimal inputTon, Long movementId,
                                                 BigDecimal fulfilled, Long executionRecordId) {
-        BigDecimal cumulative = repo.taskQualifiedTon(task.taskId());
+        BigDecimal confirmed = repo.taskQualifiedTon(task.taskId());
+        BigDecimal pending = repo.taskPendingTon(task.taskId());
+        BigDecimal cumulative = confirmed.add(pending);
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("source", ProductionTypes.SOURCE_PLANNED);
+        data.put("source", sourceOfTask(task.taskId()));
         data.put("recordType", ProductionTypes.RT_ROD_OUTPUT);
         data.put("outputId", ProductionTypes.id(outputId));
         data.put("recordId", ProductionTypes.id(outputId));
         data.put("version", repo.findOutput(outputId).version());
         data.put("qualifiedQuantityTon", ProductionTypes.ton(qualified));
-        data.put("movementId", ProductionTypes.id(movementId));
+        data.put("rejectedQuantityTon", ProductionTypes.ton(rejected));
+        data.put("inputQuantityTon", ProductionTypes.ton(inputTon));
+        data.put("reviewState", "PENDING");
+        data.put("pendingReview", true);
         data.put("taskCumulativeTon", ProductionTypes.ton(cumulative));
+        data.put("taskConfirmedTon", ProductionTypes.ton(confirmed));
         data.put("varianceTon", ProductionTypes.ton(cumulative.subtract(task.plannedQualifiedTon())));
         BigDecimal variance = cumulative.subtract(task.plannedQualifiedTon());
         if (variance.compareTo(BigDecimal.ZERO) > 0) {
@@ -585,11 +745,46 @@ public class ProductionCommandService {
                     + " 吨（超出 " + ProductionTypes.ton(variance) + " 吨）。");
         }
         data.put("supplyFulfilledTon", ProductionTypes.ton(fulfilled));
-        data.put("accountingState", "PENDING");
+        data.put("accountingState", "PENDING_REVIEW");
+        data.put("reviewTip", "产量已登记为待核对：核对确认后才入库，并更新任务完成进度。");
+        if (movementId != null) {
+            data.put("movementId", ProductionTypes.id(movementId));
+        }
         if (executionRecordId != null) {
             data.put("executionRecordId", ProductionTypes.id(executionRecordId));
         }
         return data;
+    }
+
+    /**
+     * 不合格品回库：不合格品按本任务投入的原料入回库存，而不是混进成品。
+     * 车间一投铜板产杆，不合格杆回铜板；车间二投铜杆产丝，不合格丝回铜杆。
+     *
+     * <p>数量为 0 时不写流水，返回 null，产出记录上也不挂回库依据。</p>
+     */
+    private Long returnRejected(long workshopId, Long taskId, LocalDate actualDate, BigDecimal rejected,
+                                String requestId, String operatorName, String reason) {
+        if (rejected == null || rejected.compareTo(BigDecimal.ZERO) <= 0) {
+            return null;
+        }
+        long materialId = workshopId == queries.workshopIdByCode("WS-ROD")
+                ? queries.plateMaterialId() : queries.rodMaterialId();
+        StockService.MovementResult movement = stock.postMovement(materialId, "REJECT_RETURN", null,
+                taskId, "REJECT_RETURN", requestId, 1, requestId, actualDate, rejected, operatorName,
+                reason, null);
+        return movement.movementId();
+    }
+
+    /** 不合格量：不填按 0 处理，负数直接拒绝；不要求必填，避免老表单失效。 */
+    private static BigDecimal parseRejected(Map<String, Object> body, String key) {
+        BigDecimal rejected = ProductionTypes.parseTon(key, str(body, key), false);
+        if (rejected == null) {
+            return BigDecimal.ZERO.setScale(3);
+        }
+        if (rejected.compareTo(BigDecimal.ZERO) < 0) {
+            throw BusinessException.invalid(key, "不合格数量不能为负数。");
+        }
+        return rejected;
     }
 
     // ---------------------------------------------------------------- R10/R11 领杆交接
@@ -776,9 +971,12 @@ public class ProductionCommandService {
             validateReceivedPair(newReceived, newReceivedAt, row.sentAt());
         }
 
+        // 结束即定稿：交接数量是当日不合格量的投入基数，任务结束后不允许再改。
+        if (body.containsKey("sentQuantityTon") || body.containsKey("receivedQuantityTon")) {
+            requireTaskNotCompleted(row.taskId(), "交接数量");
+        }
         // 已被铜丝产出引用的交出份额不得超过新交出量。
-        BigDecimal referenced = repo.referencedRodUseTon(handoverId);
-        if (referenced.compareTo(newSent) > 0) {
+        BigDecimal referenced = repo.referencedRodUseTon(handoverId);        if (referenced.compareTo(newSent) > 0) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT,
                     "新交出量低于已被产出引用的份额，请先更正相关产出。",
                     Map.of("conflicts", List.of(Map.of("recordType", "ROD_HANDOVER",
@@ -807,6 +1005,20 @@ public class ProductionCommandService {
                 snapshotOf(row), snapshotOf(repo.findHandover(handoverId)), str(body, "reason"),
                 str(body, "operatorName"), (int) row.version(), (int) (row.version() + 1),
                 str(body, "requestId")));
+        // 交出/收到量变了，铜丝当日「投入 − 合格」的不合格量跟着变，已核对的部分要补差。
+        boolean quantityChanged = newSent.compareTo(row.sentTon()) != 0
+                || (newReceived == null
+                        ? row.receivedTon() != null
+                        : row.receivedTon() == null || newReceived.compareTo(row.receivedTon()) != 0);
+        if (quantityChanged && row.actualDate() != null) {
+            repostRejectedAfterInputChange(row.taskId(), row.groupId(), row.actualDate(),
+                    str(body, "operatorName"), str(body, "requestId"), str(body, "reason"));
+            // 投入基数变了，当天「已核对」随之失效，否则台账还显示已录全但数字已经变了。
+            Long handoverWorkshop = handoverWorkshop(row);
+            if (handoverWorkshop != null) {
+                repo.bumpDayRevision(handoverWorkshop, row.actualDate());
+            }
+        }
         if (row.taskId() != null) {
             repo.bumpTaskVersion(row.taskId());
         }
@@ -814,8 +1026,124 @@ public class ProductionCommandService {
         return handoverResult(handoverId, row.movementId(), newSent, BigDecimal.ZERO);
     }
 
-    // ---------------------------------------------------------------- R12 铜丝称重
+    /** 交接事实属于哪个车间：计划内看任务，计划外看归集组。 */
+    private Long handoverWorkshop(ProductionRepository.HandoverRow row) {
+        if (row.taskId() != null) {
+            ProductionRepository.TaskRow task = repo.findTask(row.taskId());
+            return task == null ? null : task.workshopId();
+        }
+        if (row.groupId() != null) {
+            ProductionRepository.GroupRow group = repo.findGroup(row.groupId());
+            return group == null ? null : group.workshopId();
+        }
+        return null;
+    }
 
+    /** 数量类更正前的定稿检查：结束后定稿，投入基数不能再动。 */
+    private void requireTaskNotCompleted(Long taskId, String what) {        if (taskId == null) {
+            return;
+        }
+        String status = jdbc.query("SELECT status FROM p2_plan_task WHERE task_id = ?",
+                rs -> rs.next() ? rs.getString(1) : null, taskId);
+        if ("COMPLETED".equals(status)) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "该任务已登记结束，" + what + "不能再更正；如确需修正，请按数据修正流程处理。");
+        }
+    }
+
+    /**
+     * 投入量变更后重算不合格回库：不合格量＝投入合计 − 合格合计，投入改了这个数就得跟着改。
+     * 只补差当天已核对确认的产出；待核对的记录在核对时会按当时的投入重算，不需要提前补。
+     */
+    private void repostRejectedAfterInputChange(Long taskId, Long groupId, LocalDate actualDate,
+                                                String operatorName, String requestId, String reason) {
+        Object ownerValue = taskId != null ? taskId : groupId;
+        if (ownerValue == null) {
+            return;
+        }
+        String owner = taskId != null ? "task_id" : "production_group_id";
+        record ConfirmedRow(long outputId, long materialId, BigDecimal qualified,
+                            BigDecimal rejected, Long rejectedMovementId) { }
+        List<ConfirmedRow> rows = jdbc.query("""
+                SELECT output_id, material_id, qualified_quantity_ton, rejected_quantity_ton,
+                       rejected_movement_id
+                FROM p2_output_record
+                WHERE""" + " " + owner + " = ? AND actual_date = ? AND voided_at IS NULL"
+                        + " AND record_type = 'QUALIFIED_OUTPUT' AND review_state = 'CONFIRMED'"
+                        + " ORDER BY output_id",
+                (rs, n) -> new ConfirmedRow(rs.getLong("output_id"), rs.getLong("material_id"),
+                        zeroIfNull(rs.getBigDecimal("qualified_quantity_ton")),
+                        zeroIfNull(rs.getBigDecimal("rejected_quantity_ton")),
+                        rs.getObject("rejected_movement_id", Long.class)),
+                ownerValue, Date.valueOf(actualDate));
+        if (rows.isEmpty()) {
+            return;
+        }
+
+        BigDecimal qualifiedTotal = rows.stream().map(ConfirmedRow::qualified)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal oldRejectedTotal = rows.stream().map(ConfirmedRow::rejected)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        boolean rodOutput = rows.get(0).materialId() == queries.rodMaterialId();
+        // 铜杆的投入是铜板投料，铜丝的投入是铜杆交接收到量（与核对时同一口径）。
+        String inputTable = rodOutput ? "p2_plate_input" : "p2_rod_handover";
+        String inputColumn = rodOutput ? "input_quantity_ton"
+                : "COALESCE(received_quantity_ton, sent_quantity_ton)";
+        String dateColumn = rodOutput ? "actual_date" : "DATE(sent_at)";
+        BigDecimal inputTotal = jdbc.queryForObject("SELECT COALESCE(SUM(" + inputColumn + "), 0) FROM "
+                        + inputTable + " WHERE " + owner + " = ? AND " + dateColumn + " = ?",
+                BigDecimal.class, ownerValue, Date.valueOf(actualDate));
+        if (inputTotal == null) {
+            inputTotal = BigDecimal.ZERO;
+        }
+        BigDecimal newRejectedTotal = inputTotal.subtract(qualifiedTotal).max(BigDecimal.ZERO)
+                .setScale(3, RoundingMode.HALF_UP);
+        if (newRejectedTotal.compareTo(oldRejectedTotal) == 0) {
+            return;
+        }
+        long upstreamMaterialId = rodOutput ? queries.plateMaterialId() : queries.rodMaterialId();
+
+        // 按合格量占比重新分摊，与核对确认时的分摊算法一致；差额逐条补流水，账上仍可追到每一条产出。
+        BigDecimal allocated = BigDecimal.ZERO;
+        for (int index = 0; index < rows.size(); index++) {
+            ConfirmedRow row = rows.get(index);
+            BigDecimal next;
+            if (index == rows.size() - 1) {
+                next = newRejectedTotal.subtract(allocated).max(BigDecimal.ZERO);
+            } else if (qualifiedTotal.compareTo(BigDecimal.ZERO) > 0) {
+                next = newRejectedTotal.multiply(row.qualified())
+                        .divide(qualifiedTotal, 3, RoundingMode.DOWN);
+                allocated = allocated.add(next);
+            } else {
+                next = BigDecimal.ZERO.setScale(3);
+            }
+            jdbc.update("""
+                    UPDATE p2_output_record SET rejected_quantity_ton = ?, input_quantity_ton = ?
+                    WHERE output_id = ?
+                    """, next, inputTotal, row.outputId());
+            BigDecimal delta = next.subtract(row.rejected());
+            if (delta.compareTo(BigDecimal.ZERO) == 0) {
+                continue;
+            }
+            if (row.rejectedMovementId() != null) {
+                stock.postMovement(upstreamMaterialId, "CORRECTION", null, taskId, "REJECT_CORRECTION",
+                        requestId, index + 1, requestId, actualDate, delta, operatorName, reason,
+                        row.rejectedMovementId());
+            } else if (delta.compareTo(BigDecimal.ZERO) > 0) {
+                StockService.MovementResult movement = stock.postMovement(upstreamMaterialId,
+                        "REJECT_RETURN", null, taskId, "REJECT_RETURN", requestId, index + 1,
+                        requestId, actualDate, delta, operatorName, reason, null);
+                jdbc.update("UPDATE p2_output_record SET rejected_movement_id = ? WHERE output_id = ?",
+                        movement.movementId(), row.outputId());
+            }
+        }
+    }
+
+    private static BigDecimal zeroIfNull(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO.setScale(3) : value;
+    }
+
+    // ---------------------------------------------------------------- R12 铜丝称重
     public Map<String, Object> recordWireOutput(Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
@@ -858,6 +1186,7 @@ public class ProductionCommandService {
         if (qualified.compareTo(BigDecimal.ZERO) <= 0) {
             throw BusinessException.invalid("qualifiedQuantityTon", "新增称重必须大于零。");
         }
+        BigDecimal rejected = BigDecimal.ZERO.setScale(3);
 
         // 任务份额：已知份额之和不得超过总量；全部任务份额明确时必须相等。
         Map<Long, BigDecimal> shares = parseShares(body.get("taskShares"));
@@ -898,16 +1227,18 @@ public class ProductionCommandService {
         Map<Long, ProductionRepository.OrderRow> lockedOrders = lockAllocationOrders(body,
                 allocationCommands);
 
-        StockService.MovementResult movement = stock.postMovement(materialId, "PRODUCTION_RECEIPT",
-                null, null, "WIRE_OUTPUT", String.valueOf(str(body, "requestId")), 1,
-                str(body, "requestId"), actualDate, qualified, str(body, "operatorName"), null, null);
+        // 产量先登记为「待核对」：不入库存，核对确认时才写成品入库与不合格回库流水。
+        Long primaryTaskId = singleTask && shares.isEmpty() ? tasks.get(0).taskId() : null;
+        BigDecimal inputSnapshot = rodUseTonOfTasks(taskIds, actualDate);
+        assertCombinedQualifiedWithinInput(taskIds, actualDate, qualified, inputSnapshot);
         jdbc.update("""
                 INSERT INTO p2_output_record
-                    (record_type, workshop_id, task_id, material_id, movement_id, actual_date,
-                     stopped_at, qualified_quantity_ton, operator_name)
-                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?, ?)
-                """, wireWorkshop, singleTask && shares.isEmpty() ? tasks.get(0).taskId() : null,
-                materialId, movement.movementId(), Date.valueOf(actualDate), stoppedAt, qualified,
+                    (record_type, workshop_id, task_id, material_id, actual_date, stopped_at,
+                     qualified_quantity_ton, rejected_quantity_ton, input_quantity_ton,
+                     review_state, operator_name)
+                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                """, wireWorkshop, primaryTaskId,
+                materialId, Date.valueOf(actualDate), stoppedAt, qualified, rejected, inputSnapshot,
                 str(body, "operatorName"));
         long outputId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
 
@@ -985,21 +1316,23 @@ public class ProductionCommandService {
             jdbc.update("UPDATE p2_output_record SET input_references = CAST(? AS JSON) "
                     + "WHERE output_id = ?", toJson(rodUseRefs), outputId);
         }
-        jdbc.update("UPDATE p2_output_record SET movement_id = ?, execution_references = "
+        jdbc.update("UPDATE p2_output_record SET execution_references = "
                 + (executionRefs == null ? "NULL" : "CAST(? AS JSON)") + " WHERE output_id = ?",
                 executionRefs == null
-                        ? new Object[]{movement.movementId(), outputId}
-                        : new Object[]{movement.movementId(), executionRefs, outputId});
+                        ? new Object[]{outputId}
+                        : new Object[]{executionRefs, outputId});
 
         for (ProductionRepository.TaskRow task : tasks) {
             repo.bumpTaskVersion(task.taskId());
         }
         repo.bumpDayRevision(wireWorkshop, actualDate);
-        Map<String, Object> result = wireOutputResult(outputId, materialId, qualified, publicQuantity,
-                movement.movementId(), rodUseRefs, allocationResults, adjustments);
+        Map<String, Object> result = wireOutputResult(outputId, materialId, qualified, rejected,
+                publicQuantity, null, rodUseRefs, allocationResults, adjustments);
+        result.put("inputQuantityTon", ProductionTypes.ton(inputSnapshot));
         // 超计划只提醒不拦截：差额口径与任务页一致（实际累计 − 计划合格量）。
         for (ProductionRepository.TaskRow task : tasks) {
-            BigDecimal cumulative = repo.taskQualifiedTon(task.taskId());
+            BigDecimal cumulative = repo.taskQualifiedTon(task.taskId())
+                    .add(repo.taskPendingTon(task.taskId()));
             BigDecimal variance = cumulative.subtract(task.plannedQualifiedTon());
             if (variance.compareTo(BigDecimal.ZERO) > 0) {
                 result.put("overPlanWarning", "注意：任务 " + task.taskId() + " 实际合格量 "
@@ -1146,24 +1479,31 @@ public class ProductionCommandService {
     }
 
     private Map<String, Object> wireOutputResult(long outputId, long materialId, BigDecimal qualified,
-                                                 BigDecimal publicQuantity, long movementId,
+                                                 BigDecimal rejected, BigDecimal publicQuantity,
+                                                 Long movementId,
                                                  List<Map<String, Object>> rodUseRefs,
                                                  List<Map<String, Object>> allocations,
                                                  List<Map<String, Object>> adjustments) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("source", ProductionTypes.SOURCE_PLANNED);
+        data.put("source", sourceOfTask(repo.findOutput(outputId).taskId()));
         data.put("recordType", ProductionTypes.RT_WIRE_OUTPUT);
         data.put("outputId", ProductionTypes.id(outputId));
         data.put("recordId", ProductionTypes.id(outputId));
         data.put("version", repo.findOutput(outputId).version());
         data.put("materialId", ProductionTypes.id(materialId));
         data.put("qualifiedQuantityTon", ProductionTypes.ton(qualified));
+        data.put("rejectedQuantityTon", ProductionTypes.ton(rejected));
         data.put("publicQuantityTon", ProductionTypes.ton(publicQuantity));
-        data.put("movementId", ProductionTypes.id(movementId));
+        data.put("reviewState", "PENDING");
+        data.put("pendingReview", true);
+        data.put("reviewTip", "产量已登记为待核对：核对确认后才入库，并更新任务完成进度。");
+        if (movementId != null) {
+            data.put("movementId", ProductionTypes.id(movementId));
+        }
         data.put("rodUseReferences", rodUseRefs);
         data.put("allocations", allocations);
         data.put("adjustments", adjustments);
-        data.put("accountingState", rodUseRefs.isEmpty() ? "PENDING" : "PENDING");
+        data.put("accountingState", "PENDING_REVIEW");
         return data;
     }
 
@@ -1239,6 +1579,21 @@ public class ProductionCommandService {
                                 "allocatedTon", ProductionTypes.ton(allocated)))));
             }
         }
+        // 不合格量同样可更正：核对时现场复称发现不合格数与登记不符，以核对后的数为准。
+        BigDecimal newRejected = row.rejectedTon() == null ? BigDecimal.ZERO.setScale(3)
+                : row.rejectedTon();
+        if (changes.containsKey("rejectedQuantityTon")) {
+            BigDecimal parsed = ProductionTypes.parseTon("changes.rejectedQuantityTon",
+                    String.valueOf(changes.get("rejectedQuantityTon")), false);
+            newRejected = parsed == null ? BigDecimal.ZERO.setScale(3) : parsed;
+            if (newRejected.compareTo(BigDecimal.ZERO) < 0) {
+                throw BusinessException.invalid("changes.rejectedQuantityTon", "更正后的不合格数量不能为负数。");
+            }
+        } else if (row.inputTon() != null && changes.containsKey("qualifiedQuantityTon")) {
+            // 没单独给不合格量时按「投入 − 核对后合格」自动重算，保证不合格品口径始终自洽。
+            newRejected = row.inputTon().subtract(newTon).max(BigDecimal.ZERO)
+                    .setScale(3, RoundingMode.HALF_UP);
+        }
         LocalDate newDate = row.actualDate();
         if (changes.containsKey("actualDate")) {
             newDate = ProductionTypes.parseDate("changes.actualDate",
@@ -1246,16 +1601,54 @@ public class ProductionCommandService {
             requireNotFuture(newDate);
         }
 
+        // 结束即定稿：任务已结束时不允许再改产出，否则完成率与库存会被事后改写，
+        // 结束处「待核对不许结束」的锁等于开了后门。
+        if (row.taskId() != null) {
+            String taskStatus = jdbc.query("SELECT status FROM p2_plan_task WHERE task_id = ?",
+                    rs -> rs.next() ? rs.getString(1) : null, row.taskId());
+            if ("COMPLETED".equals(taskStatus)) {
+                throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                        "该任务已登记结束，产出不能再更正；如确需修正，请按数据修正流程处理。");
+            }
+        }
+        // 物料守恒：往上改合格量时，当日产出合计不得突破投入合计。
+        assertQualifiedWithinInput(row.taskId(), row.groupId(), row.workshopId(), newDate, newTon,
+                outputId, row.qualifiedTon());
+
+        boolean confirmed = "CONFIRMED".equals(row.reviewState());
         jdbc.update("""
-                UPDATE p2_output_record SET qualified_quantity_ton = ?, actual_date = ?,
-                    version = version + 1 WHERE output_id = ?
-                """, newTon, Date.valueOf(newDate), outputId);
-        if (newTon.compareTo(row.qualifiedTon()) != 0 && row.movementId() != null) {
+                UPDATE p2_output_record SET qualified_quantity_ton = ?, rejected_quantity_ton = ?,
+                    actual_date = ?, version = version + 1 WHERE output_id = ?
+                """, newTon, newRejected, Date.valueOf(newDate), outputId);
+        // 待核对的记录还没入库，改数只改登记值，绝不产生库存流水；
+        // 已核对的记录改数才按差额冲销库存。
+        if (confirmed && newTon.compareTo(row.qualifiedTon()) != 0 && row.movementId() != null) {
             BigDecimal delta = newTon.subtract(row.qualifiedTon());
             stock.postMovement(row.materialId(), "CORRECTION", null, row.taskId(),
                     "OUTPUT_CORRECTION", String.valueOf(str(body, "requestId")), 1,
                     str(body, "requestId"), newDate, delta, str(body, "operatorName"),
                     str(body, "reason"), row.movementId());
+        }
+        // 不合格量差额：已有回库流水就冲销原流水，原来没有回库（0）就补一笔回库。
+        BigDecimal oldRejected = row.rejectedTon() == null ? BigDecimal.ZERO.setScale(3)
+                : row.rejectedTon();
+        if (confirmed && newRejected.compareTo(oldRejected) != 0) {
+            BigDecimal delta = newRejected.subtract(oldRejected);
+            long returnMaterial = row.workshopId() == queries.workshopIdByCode("WS-ROD")
+                    ? queries.plateMaterialId() : queries.rodMaterialId();
+            if (row.rejectedMovementId() != null) {
+                stock.postMovement(returnMaterial, "CORRECTION", null, row.taskId(),
+                        "REJECT_CORRECTION", String.valueOf(str(body, "requestId")), 1,
+                        str(body, "requestId"), newDate, delta, str(body, "operatorName"),
+                        str(body, "reason"), row.rejectedMovementId());
+            } else {
+                StockService.MovementResult movement = stock.postMovement(returnMaterial, "REJECT_RETURN",
+                        null, row.taskId(), "REJECT_RETURN", String.valueOf(str(body, "requestId")), 2,
+                        str(body, "requestId"), newDate, delta, str(body, "operatorName"),
+                        str(body, "reason"), null);
+                jdbc.update("UPDATE p2_output_record SET rejected_movement_id = ? WHERE output_id = ?",
+                        movement.movementId(), outputId);
+            }
         }
         changeLogs.insert(new ChangeLogWrite("P2_OUTPUT_RECORD", String.valueOf(outputId), "UPDATE",
                 snapshotOf(row), snapshotOf(repo.findOutput(outputId)), str(body, "reason"),
@@ -1274,9 +1667,17 @@ public class ProductionCommandService {
         data.put("recordId", ProductionTypes.id(outputId));
         data.put("version", row.version() + 1);
         data.put("actualDate", newDate.toString());
+        data.put("reviewState", confirmed ? "CONFIRMED" : "PENDING");
+        data.put("appliedToStock", confirmed);
         data.put("qualifiedQuantityTon", ProductionTypes.ton(newTon));
-        data.put("stockDeltaTon", newTon.compareTo(row.qualifiedTon()) == 0 ? "0.000"
+        data.put("rejectedQuantityTon", ProductionTypes.ton(newRejected));
+        data.put("stockDeltaTon", !confirmed || newTon.compareTo(row.qualifiedTon()) == 0 ? "0.000"
                 : ProductionTypes.ton(newTon.subtract(row.qualifiedTon())));
+        data.put("rejectedDeltaTon", !confirmed || newRejected.compareTo(oldRejected) == 0 ? "0.000"
+                : ProductionTypes.ton(newRejected.subtract(oldRejected)));
+        if (!confirmed) {
+            data.put("reviewTip", "该记录还没核对，改数只改登记值，库存与任务进度要等核对确认后才变。");
+        }
         return data;
     }
 
@@ -1393,17 +1794,33 @@ public class ProductionCommandService {
         if (!hasWeighing && !repo.taskHasNoOutput(taskId)) {
             requireReason(str(body, "reason"), "任务尚未称重即结束，登记待统计");
         }
+        // 结束即定稿：还有待核对产量时不允许结束，否则任务标为已结束后再核对，
+        // 已完成的产量与完成比例会被二次改写，事后无法解释差额从哪来。
+        BigDecimal pendingTon = repo.taskPendingTon(taskId);
+        if (pendingTon.compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "该任务还有 " + ProductionTypes.ton(pendingTon)
+                            + " 吨产量未核对：请先到「实际记录 → 核对当日记录」完成核对再结束任务。");
+        }
 
         // 停止事实入时间线：该任务有没填停工的片段就补全它，避免同一天出现"只有开工"和"只有停工"两条。
         if (closeOpenExecution(taskId, stoppedAt) == null) {
+            // 结束表单填的是 reason（差额原因也写这里），原先只取 notes 导致填的原因丢掉，差额无从解释。
+            String endReason = str(body, "reason");
+            if (endReason == null || endReason.isBlank()) {
+                endReason = str(body, "notes");
+            }
             jdbc.update("""
                     INSERT INTO p2_output_record
                         (record_type, workshop_id, task_id, actual_date, stopped_at, reason, operator_name)
                     VALUES ('EXECUTION', ?, ?, ?, ?, ?, ?)
                     """, task.workshopId(), taskId, Date.valueOf(actualDate), stoppedAt,
-                    str(body, "notes"), str(body, "operatorName"));
+                    endReason, str(body, "operatorName"));
         }
         repo.completeTask(taskId);
+        // 结束本身也是当日的一条事实（停机时间/原因），写入后该日的「已录全」必须失效，
+        // 否则时间线上多了一条结束记录，台账仍显示当天已核对完毕。
+        repo.bumpDayRevision(task.workshopId(), actualDate);
 
         // 未用预留释放；成品交付预留（DIRECT_OUTPUT）由成品归属支撑，不随任务结束释放。
         BigDecimal released = BigDecimal.ZERO;
@@ -1490,6 +1907,71 @@ public class ProductionCommandService {
         data.put("accountingState", after.accountingState());
         data.put("version", after.version());
         data.put("completedAt", ProductionTypes.time(completedAt));
+        return data;
+    }
+
+    // ---------------------------------------------------------------- 计划外独立任务
+
+    /**
+     * 建一条计划外生产任务（会议第 3 条：计划外不是「补录记录」，而是独立任务）。
+     *
+     * <p>计划外任务同样占车间产能，因此建任务时就把当日已排产量算进来做硬校验——
+     * 超产能直接拒绝，而不是登记完产量再提示。</p>
+     */
+    public Map<String, Object> createUnplannedTask(Map<String, Object> body) {
+        requireRequestId(str(body, "requestId"));
+        requireOperator(str(body, "operatorName"));
+        requireReason(str(body, "reason"), "计划外生产任务");
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_UNPLANNED_TASK", body,
+                Map.class, () -> createUnplannedTaskTx(body));
+    }
+
+    private Map<String, Object> createUnplannedTaskTx(Map<String, Object> body) {
+        long workshopId = requireId(body, "workshopId");
+        long materialId = requireId(body, "materialId");
+        validateGroupProduct(workshopId, materialId);
+        LocalDate productionDate = ProductionTypes.parseDate("productionDate",
+                str(body, "productionDate"), true);
+        requireNotFuture(productionDate);
+        BigDecimal planned = ProductionTypes.parseTon("plannedQualifiedTon",
+                str(body, "plannedQualifiedTon"), true);
+        if (planned.compareTo(BigDecimal.ZERO) <= 0) {
+            throw BusinessException.invalid("plannedQualifiedTon", "计划量必须大于零。");
+        }
+
+        // 先用产能行把同一车间的排产判定串行化，再读已排产量：并发建任务时后到的请求
+        // 会等前一个提交，读到新值并按新值校验，避免两边都按旧值通过。
+        BigDecimal capacity = repo.lockWorkshopCapacity(workshopId, productionDate);
+        BigDecimal committed = repo.lockWorkshopDayPlannedTon(workshopId, productionDate);
+        BigDecimal total = committed.add(planned);
+        if (capacity != null && total.compareTo(capacity) > 0) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "超出车间当日产能：上限 " + ProductionTypes.ton(capacity) + " 吨，已排产 "
+                            + ProductionTypes.ton(committed) + " 吨，本次 " + ProductionTypes.ton(planned)
+                            + " 吨合计 " + ProductionTypes.ton(total) + " 吨，超出 "
+                            + ProductionTypes.ton(total.subtract(capacity)) + " 吨。请减少数量或改期。");
+        }
+
+        long taskId = repo.insertUnplannedTask(workshopId, materialId, productionDate, planned);
+        // 计划外必须有据可查：原因、数量、日期一并留痕，否则事后无法解释为什么多出这一批。
+        changeLogs.insert(new ChangeLogWrite("P2_PLAN_TASK", String.valueOf(taskId), "CREATE",
+                null,
+                Map.of("origin", ProductionTypes.ORIGIN_UNPLANNED,
+                        "workshopId", ProductionTypes.id(workshopId),
+                        "productionDate", productionDate.toString(),
+                        "plannedQualifiedTon", ProductionTypes.ton(planned)),
+                str(body, "reason"), str(body, "operatorName"), null, 0,
+                str(body, "requestId")));
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("taskId", ProductionTypes.id(taskId));
+        data.put("origin", ProductionTypes.ORIGIN_UNPLANNED);
+        data.put("workshopId", ProductionTypes.id(workshopId));
+        data.put("materialId", ProductionTypes.id(materialId));
+        data.put("productionDate", productionDate.toString());
+        data.put("plannedQualifiedTon", ProductionTypes.ton(planned));
+        data.put("workshopDayPlannedTon", ProductionTypes.ton(total));
+        data.put("dailyCapacityTon", capacity == null ? null : ProductionTypes.ton(capacity));
+        data.put("version", 0);
         return data;
     }
 
@@ -1731,6 +2213,8 @@ public class ProductionCommandService {
         if (qualified.compareTo(BigDecimal.ZERO) <= 0) {
             throw BusinessException.invalid("fact.qualifiedQuantityTon", "新增称重必须大于零。");
         }
+        // 不合格量由核对时按「投入 − 合格」自动计算，补录时不填。
+        BigDecimal rejected = BigDecimal.ZERO.setScale(3);
         List<Map<String, Object>> inputRefs = new ArrayList<>();
         if (fact.get("inputIds") instanceof List<?> inputIds) {
             for (Object raw : inputIds) {
@@ -1745,17 +2229,17 @@ public class ProductionCommandService {
                 inputRefs.add(ref);
             }
         }
-        StockService.MovementResult movement = stock.postMovement(queries.rodMaterialId(),
-                "PRODUCTION_RECEIPT", null, null, "ROD_OUTPUT",
-                String.valueOf(str(body, "requestId")), 1, str(body, "requestId"), factDate,
-                qualified, str(body, "operatorName"), null, null);
+        BigDecimal inputSnapshot = plateInputTonOfGroup(groupId, factDate);
+        // 计划外补录同样不能凭空产出：没有投料就称重，核对确认后库存会多出一批无来源成品。
+        assertQualifiedWithinInput(null, groupId, workshopId, factDate, qualified, null, null);
         jdbc.update("""
                 INSERT INTO p2_output_record
-                    (record_type, workshop_id, production_group_id, material_id, movement_id,
-                     actual_date, qualified_quantity_ton, operator_name)
-                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?)
-                """, workshopId, groupId, queries.rodMaterialId(), movement.movementId(),
-                Date.valueOf(factDate), qualified, str(body, "operatorName"));
+                    (record_type, workshop_id, production_group_id, material_id, actual_date,
+                     qualified_quantity_ton, rejected_quantity_ton, input_quantity_ton,
+                     review_state, operator_name)
+                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                """, workshopId, groupId, queries.rodMaterialId(), Date.valueOf(factDate),
+                qualified, rejected, inputSnapshot, str(body, "operatorName"));
         long outputId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         jdbc.update("UPDATE p2_output_record SET input_references = CAST(? AS JSON) "
                 + "WHERE output_id = ?", toJson(inputRefs), outputId);
@@ -1765,8 +2249,15 @@ public class ProductionCommandService {
         extra.put("outputId", ProductionTypes.id(outputId));
         extra.put("version", repo.findOutput(outputId).version());
         extra.put("actualDate", factDate.toString());
-        extra.put("movementId", ProductionTypes.id(movement.movementId()));
+        extra.put("reviewState", "PENDING");
+        extra.put("inputQuantityTon", ProductionTypes.ton(inputSnapshot));
         extra.put("qualifiedQuantityTon", ProductionTypes.ton(qualified));
+        extra.put("rejectedQuantityTon", ProductionTypes.ton(rejected));
+        extra.put("reviewTip", "计划外产量已登记为待核对：核对确认后才入库。");
+        String capacity = capacityWarning(workshopId, factDate, qualified);
+        if (capacity != null) {
+            extra.put("capacityWarning", capacity);
+        }
         return unplannedGroupEnvelope(groupId, groupVersion, ProductionTypes.RT_ROD_OUTPUT, outputId,
                 extra);
     }
@@ -1785,21 +2276,24 @@ public class ProductionCommandService {
         if (qualified.compareTo(BigDecimal.ZERO) <= 0) {
             throw BusinessException.invalid("fact.qualifiedQuantityTon", "新增称重必须大于零。");
         }
+        BigDecimal rejected = BigDecimal.ZERO.setScale(3);
         List<Map<String, Object>> rodUseRefs = parseRodUseReferences(fact.get("rodUseReferences"));
         List<Map<String, Object>> allocationCommands = parseAllocations(fact.get("allocations"));
         Map<Long, ProductionRepository.OrderRow> lockedOrders = lockAllocationOrders(fact,
                 allocationCommands);
 
-        StockService.MovementResult movement = stock.postMovement(materialId, "PRODUCTION_RECEIPT",
-                null, null, "WIRE_OUTPUT", String.valueOf(str(body, "requestId")), 1,
-                str(body, "requestId"), factDate, qualified, str(body, "operatorName"), null, null);
+        // 产量先登记为待核对，核对确认时才入库并回炉不合格品。
+        BigDecimal inputSnapshot = rodUseTonOfGroup(groupId, factDate);
+        // 计划外铜丝称重同样要求先有领杆交接，否则核对确认时会凭空生成成品库存。
+        assertQualifiedWithinInput(null, groupId, workshopId, factDate, qualified, null, null);
         jdbc.update("""
                 INSERT INTO p2_output_record
-                    (record_type, workshop_id, production_group_id, material_id, movement_id,
-                     actual_date, qualified_quantity_ton, operator_name)
-                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?)
-                """, workshopId, groupId, materialId, movement.movementId(), Date.valueOf(factDate),
-                qualified, str(body, "operatorName"));
+                    (record_type, workshop_id, production_group_id, material_id, actual_date,
+                     qualified_quantity_ton, rejected_quantity_ton, input_quantity_ton,
+                     review_state, operator_name)
+                VALUES ('QUALIFIED_OUTPUT', ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                """, workshopId, groupId, materialId, Date.valueOf(factDate), qualified, rejected,
+                inputSnapshot, str(body, "operatorName"));
         long outputId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
 
         List<Map<String, Object>> adjustments = new ArrayList<>();
@@ -1854,22 +2348,58 @@ public class ProductionCommandService {
         if (allocatedTotal.compareTo(qualified) > 0) {
             throw BusinessException.invalid("fact.allocations", "归属总量超过实测总量。");
         }
-        jdbc.update("UPDATE p2_output_record SET movement_id = ?, input_references = CAST(? AS JSON) "
-                + "WHERE output_id = ?", movement.movementId(), toJson(rodUseRefs), outputId);
+        jdbc.update("UPDATE p2_output_record SET input_references = CAST(? AS JSON) "
+                + "WHERE output_id = ?", toJson(rodUseRefs), outputId);
         long groupVersion = bumpGroup(groupId);
         repo.bumpDayRevision(workshopId, factDate);
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("outputId", ProductionTypes.id(outputId));
         extra.put("version", repo.findOutput(outputId).version());
         extra.put("actualDate", factDate.toString());
-        extra.put("movementId", ProductionTypes.id(movement.movementId()));
+        extra.put("reviewState", "PENDING");
+        extra.put("inputQuantityTon", ProductionTypes.ton(inputSnapshot));
         extra.put("qualifiedQuantityTon", ProductionTypes.ton(qualified));
+        extra.put("rejectedQuantityTon", ProductionTypes.ton(rejected));
         extra.put("publicQuantityTon", ProductionTypes.ton(qualified.subtract(allocatedTotal)));
         extra.put("rodUseReferences", rodUseRefs);
         extra.put("allocations", allocationResults);
         extra.put("adjustments", adjustments);
+        String capacity = capacityWarning(workshopId, factDate, qualified);
+        if (capacity != null) {
+            extra.put("capacityWarning", capacity);
+        }
         return unplannedGroupEnvelope(groupId, groupVersion, ProductionTypes.RT_WIRE_OUTPUT, outputId,
                 extra);
+    }
+
+    /**
+     * 计划外补产的产能约束：当日该车间已有产量 + 本次产量是否超过产能上限。
+     *
+     * <p>上限取自 p2_capacity_override 的当日生效值；没有配置视为不限。
+     * 超限只提示不硬拦——会议要求的「遵守产能约束」在页面提示后由排产人决定是否继续。</p>
+     */
+    private String capacityWarning(long workshopId, LocalDate actualDate, BigDecimal newTon) {
+        BigDecimal cap = jdbc.query("""
+                SELECT max_daily_output_ton FROM p2_capacity_override
+                WHERE workshop_id = ? AND capacity_date = ? AND active = 1
+                ORDER BY version DESC LIMIT 1
+                """, rs -> rs.next() ? rs.getBigDecimal(1) : null, workshopId, Date.valueOf(actualDate));
+        if (cap == null) {
+            return null;
+        }
+        BigDecimal produced = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(qualified_quantity_ton), 0) FROM p2_output_record
+                WHERE workshop_id = ? AND actual_date = ? AND record_type = 'QUALIFIED_OUTPUT'
+                  AND voided_at IS NULL
+                """, BigDecimal.class, workshopId, Date.valueOf(actualDate));
+        BigDecimal total = (produced == null ? BigDecimal.ZERO : produced).add(newTon);
+        if (total.compareTo(cap) <= 0) {
+            return null;
+        }
+        return "产能提示：该车间当日产能上限 " + ProductionTypes.ton(cap) + " 吨，已登记 "
+                + ProductionTypes.ton(produced == null ? BigDecimal.ZERO : produced)
+                + " 吨，加上本次 " + ProductionTypes.ton(newTon) + " 吨将超出 "
+                + ProductionTypes.ton(total.subtract(cap)) + " 吨，请评估对其他任务与交期的影响。";
     }
 
     private long bumpGroup(Long groupId) {

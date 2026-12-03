@@ -27,9 +27,9 @@ public class ProductionRepository {
     // ---------------------------------------------------------------- 基础行
 
     public record TaskRow(long taskId, long planId, long workshopId, long materialId,
-                          LocalDate productionDate, int sequenceNo, BigDecimal plannedQualifiedTon,
-                          BigDecimal plannedPlateTon, BigDecimal plannedRodUseTon,
-                          String status, long version) {
+                          LocalDate productionDate, int sequenceNo, String origin,
+                          BigDecimal plannedQualifiedTon, BigDecimal plannedPlateTon,
+                          BigDecimal plannedRodUseTon, String status, long version) {
     }
 
     public record OrderRow(long orderId, String orderNo, String customerName, long wireMaterialId,
@@ -37,18 +37,35 @@ public class ProductionRepository {
                            String deliveryResult, String accountingState, long version) {
     }
 
+    /** 计划外任务没有 plan_id，因此计划关联走左连接，是否有效由 plan 状态或 origin 决定。 */
     private static final String TASK_SELECT = """
             SELECT t.task_id, t.plan_id, t.workshop_id, t.material_id, t.production_date, t.sequence_no,
-                   t.planned_qualified_ton, t.planned_plate_ton, t.planned_rod_use_ton, t.status, t.version
+                   t.origin, t.planned_qualified_ton, t.planned_plate_ton, t.planned_rod_use_ton,
+                   t.status, t.version
             FROM p2_plan_task t
-            JOIN p2_plan p ON p.plan_id = t.plan_id
-            WHERE p.status = 'ACTIVE' AND t.superseded_by_plan_id IS NULL
+            LEFT JOIN p2_plan p ON p.plan_id = t.plan_id
+            WHERE (t.plan_id IS NULL OR p.status = 'ACTIVE') AND t.superseded_by_plan_id IS NULL
             """;
 
     public TaskRow findTask(long taskId) {
         List<TaskRow> rows = jdbc.query(TASK_SELECT + " AND t.task_id = ?",
                 (rs, n) -> mapTask(rs), taskId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** 批量取任务状态：时间线要据此判断已结束任务的记录不能再改。 */
+    public java.util.Map<Long, String> taskStatuses(java.util.Collection<Long> taskIds) {
+        java.util.Map<Long, String> result = new java.util.HashMap<>();
+        if (taskIds == null || taskIds.isEmpty()) {
+            return result;
+        }
+        List<Object> args = new ArrayList<>(taskIds);
+        String placeholders = String.join(",", java.util.Collections.nCopies(args.size(), "?"));
+        jdbc.query("SELECT task_id, status FROM p2_plan_task WHERE task_id IN (" + placeholders + ")",
+                rs -> {
+                    result.put(rs.getLong("task_id"), rs.getString("status"));
+                }, args.toArray());
+        return result;
     }
 
     /** 锁定任务行（版本校验与状态更新前调用）。 */
@@ -62,7 +79,8 @@ public class ProductionRepository {
     private static TaskRow mapTask(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new TaskRow(rs.getLong("task_id"), rs.getLong("plan_id"), rs.getLong("workshop_id"),
                 rs.getLong("material_id"), rs.getDate("production_date").toLocalDate(),
-                rs.getInt("sequence_no"), rs.getBigDecimal("planned_qualified_ton"),
+                rs.getInt("sequence_no"), rs.getString("origin"),
+                rs.getBigDecimal("planned_qualified_ton"),
                 rs.getBigDecimal("planned_plate_ton"), rs.getBigDecimal("planned_rod_use_ton"),
                 rs.getString("status"), rs.getLong("version"));
     }
@@ -124,28 +142,145 @@ public class ProductionRepository {
                              int page, int pageSize) {
     }
 
-    public List<TaskRow> listTasks(TaskFilter filter) {
-        StringBuilder sql = new StringBuilder(TASK_SELECT);
+    /** 列表行：任务本体 + 执行状态 + 产品名称规格（一次查出，避免逐任务回查）。 */
+    public record TaskListRow(TaskRow task, String execState, String materialName,
+                              String materialSpec) {
+    }
+
+    /**
+     * 执行状态口径：已结束 &gt; 有开工未停工 &gt; 有停工片段 &gt; 有已核对产量（未登记开工也算进行中，
+     * 否则会出现「有产量却显示未开始」）&gt; 未开始。列表与详情共用同一段 SQL，避免两处口径漂移。
+     */
+    private static final String EXEC_STATE_SQL = """
+            CASE
+              WHEN t.status = 'COMPLETED' THEN 'COMPLETED'
+              WHEN EXISTS (SELECT 1 FROM p2_output_record e
+                           WHERE e.task_id = t.task_id AND e.record_type = 'EXECUTION'
+                             AND e.voided_at IS NULL AND e.started_at IS NOT NULL
+                             AND e.stopped_at IS NULL) THEN 'IN_PROGRESS'
+              WHEN EXISTS (SELECT 1 FROM p2_output_record e
+                           WHERE e.task_id = t.task_id AND e.record_type = 'EXECUTION'
+                             AND e.voided_at IS NULL) THEN 'STOPPED'
+              WHEN EXISTS (SELECT 1 FROM p2_output_record o
+                           WHERE o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                             AND o.review_state = 'CONFIRMED'
+                             AND ((o.task_id = t.task_id AND NOT EXISTS (
+                                     SELECT 1 FROM p2_output_task_share s
+                                     WHERE s.output_id = o.output_id))
+                                  OR EXISTS (SELECT 1 FROM p2_output_task_share s
+                                     WHERE s.output_id = o.output_id AND s.task_id = t.task_id)))
+                   THEN 'IN_PROGRESS'
+              ELSE 'NOT_STARTED'
+            END""";
+
+    /**
+     * 任务列表基础投影。执行状态在 SQL 里算好，筛选条件才能下推到分页之前——
+     * 否则「先取一页再过滤」会漏数据、总数也会算错。
+     */
+    private static final String TASK_LIST_SELECT = """
+            SELECT t.task_id, t.plan_id, t.workshop_id, t.material_id, t.production_date, t.sequence_no,
+                   t.origin, t.planned_qualified_ton, t.planned_plate_ton, t.planned_rod_use_ton,
+                   t.status, t.version,
+                   m.material_name, m.specification,
+            """ + EXEC_STATE_SQL + """
+             AS exec_state
+            FROM p2_plan_task t
+            LEFT JOIN p2_plan p ON p.plan_id = t.plan_id
+            JOIN p2_material m ON m.material_id = t.material_id
+            WHERE (t.plan_id IS NULL OR p.status = 'ACTIVE') AND t.superseded_by_plan_id IS NULL
+            """;
+
+    /**
+     * 任务已核对合格量（含多任务分摊），口径与 {@link #taskQualifiedTon(long)} 一致，
+     * 但做成可 JOIN 的子查询，供整段聚合一次算完，避免逐任务回查。
+     */
+    private static final String TASK_CONFIRMED_JOIN = """
+            LEFT JOIN (
+                SELECT t.task_id,
+                       (SELECT COALESCE(SUM(o.qualified_quantity_ton), 0)
+                          FROM p2_output_record o
+                         WHERE o.task_id = t.task_id AND o.record_type = 'QUALIFIED_OUTPUT'
+                           AND o.voided_at IS NULL AND o.review_state = 'CONFIRMED'
+                           AND NOT EXISTS (SELECT 1 FROM p2_output_task_share s
+                                            WHERE s.output_id = o.output_id))
+                     + (SELECT COALESCE(SUM(s.qualified_quantity_ton), 0)
+                          FROM p2_output_task_share s
+                          JOIN p2_output_record o ON o.output_id = s.output_id
+                         WHERE s.task_id = t.task_id AND o.record_type = 'QUALIFIED_OUTPUT'
+                           AND o.voided_at IS NULL AND o.review_state = 'CONFIRMED')
+                       AS confirmed_ton,
+                       (SELECT COUNT(*)
+                          FROM p2_output_record o
+                         WHERE (o.task_id = t.task_id OR EXISTS (
+                                  SELECT 1 FROM p2_output_task_share s
+                                   WHERE s.output_id = o.output_id AND s.task_id = t.task_id))
+                           AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                           AND o.review_state = 'CONFIRMED')
+                       AS confirmed_count
+                  FROM p2_plan_task t
+            ) q ON q.task_id = x.task_id
+            """;
+
+    /** 欠产汇总：区间内「已核对合格量 &lt; 计划合格量」的任务数与合计缺口。 */
+    public record ShortfallSummary(long shortfallTaskCount, BigDecimal shortfallTon,
+                                   long pendingTaskCount) {
+    }
+
+    /**
+     * 欠产统计：与列表同一投影、同一筛选，只把分页换成整段聚合。
+     *
+     * <p>口径与完成率一致——只算已核对的合格量；一条称重都没确认的任务不算欠产，
+     * 单独计为「待统计」，否则会把「还没称」误报成「欠产」。</p>
+     */
+    public ShortfallSummary shortfallSummary(TaskFilter filter) {
+        StringBuilder sql = new StringBuilder("SELECT ")
+                .append("COALESCE(SUM(CASE WHEN q.confirmed_count > 0 ")
+                .append("AND q.confirmed_ton < x.planned_qualified_ton THEN 1 ELSE 0 END), 0) ")
+                .append("AS shortfall_tasks, ")
+                .append("COALESCE(SUM(CASE WHEN q.confirmed_count > 0 ")
+                .append("AND q.confirmed_ton < x.planned_qualified_ton ")
+                .append("THEN x.planned_qualified_ton - q.confirmed_ton ELSE 0 END), 0) ")
+                .append("AS shortfall_ton, ")
+                .append("COALESCE(SUM(CASE WHEN q.confirmed_count = 0 THEN 1 ELSE 0 END), 0) ")
+                .append("AS pending_tasks FROM (").append(TASK_LIST_SELECT).append(") x ")
+                .append(TASK_CONFIRMED_JOIN).append(" WHERE 1 = 1");
         List<Object> args = new ArrayList<>();
+        appendTaskConditions(sql, args, filter);
+        return jdbc.queryForObject(sql.toString(), (rs, n) -> new ShortfallSummary(
+                rs.getLong("shortfall_tasks"),
+                rs.getBigDecimal("shortfall_ton"),
+                rs.getLong("pending_tasks")), args.toArray());
+    }
+
+    /** 单任务的执行状态（详情页用，口径与列表一致）。 */
+    public String taskExecState(long taskId) {
+        return jdbc.queryForObject("SELECT " + EXEC_STATE_SQL
+                + " FROM p2_plan_task t WHERE t.task_id = ?", String.class, taskId);
+    }
+
+
+    /** 列表与计数共用同一套筛选，保证 total 与返回条数永远一致。 */
+    private void appendTaskConditions(StringBuilder sql, List<Object> args, TaskFilter filter) {
         if (filter.workshopId() != null) {
-            sql.append(" AND t.workshop_id = ?");
+            sql.append(" AND x.workshop_id = ?");
             args.add(filter.workshopId());
         }
         if (filter.plannedFrom() != null) {
-            sql.append(" AND t.production_date >= ?");
+            sql.append(" AND x.production_date >= ?");
             args.add(Date.valueOf(filter.plannedFrom()));
         }
         if (filter.plannedTo() != null) {
-            sql.append(" AND t.production_date <= ?");
+            sql.append(" AND x.production_date <= ?");
             args.add(Date.valueOf(filter.plannedTo()));
         }
         if (filter.orderId() != null) {
-            sql.append(" AND EXISTS (SELECT 1 FROM p2_task_order tor WHERE tor.task_id = t.task_id "
+            sql.append(" AND EXISTS (SELECT 1 FROM p2_task_order tor WHERE tor.task_id = x.task_id "
                     + "AND tor.order_id = ?)");
             args.add(filter.orderId());
         }
         if (filter.actualFrom() != null || filter.actualTo() != null) {
-            sql.append(" AND EXISTS (SELECT 1 FROM p2_output_record o WHERE o.task_id = t.task_id AND o.voided_at IS NULL ");
+            sql.append(" AND EXISTS (SELECT 1 FROM p2_output_record o WHERE o.task_id = x.task_id "
+                    + "AND o.voided_at IS NULL ");
             List<String> dateConds = new ArrayList<>();
             if (filter.actualFrom() != null) {
                 dateConds.add("o.actual_date >= ?");
@@ -155,50 +290,154 @@ public class ProductionRepository {
                 dateConds.add("o.actual_date <= ?");
                 args.add(Date.valueOf(filter.actualTo()));
             }
-            sql.append("(").append(String.join(" AND ", dateConds)).append("))");
+            sql.append(" AND (").append(String.join(" AND ", dateConds)).append("))");
         }
-        sql.append(" ORDER BY t.production_date, t.workshop_id, t.sequence_no, t.task_id LIMIT ? OFFSET ?");
+        if (filter.executionState() != null && !filter.executionState().isBlank()) {
+            sql.append(" AND x.exec_state = ?");
+            args.add(filter.executionState());
+        }
+    }
+
+    public List<TaskListRow> listTasks(TaskFilter filter) {
+        StringBuilder sql = new StringBuilder("SELECT * FROM (").append(TASK_LIST_SELECT)
+                .append(") x WHERE 1 = 1");
+        List<Object> args = new ArrayList<>();
+        appendTaskConditions(sql, args, filter);
+        sql.append(" ORDER BY x.production_date, x.workshop_id, x.sequence_no, x.task_id")
+                .append(" LIMIT ? OFFSET ?");
         args.add(filter.pageSize());
         args.add((long) (filter.page() - 1) * filter.pageSize());
-        return jdbc.query(sql.toString(), (rs, n) -> mapTask(rs), args.toArray());
+        return jdbc.query(sql.toString(), (rs, n) -> new TaskListRow(mapTask(rs),
+                rs.getString("exec_state"), rs.getString("material_name"),
+                rs.getString("specification")), args.toArray());
     }
 
     public long countTasks(TaskFilter filter) {
-        StringBuilder sql = new StringBuilder("""
-                SELECT COUNT(*) FROM p2_plan_task t
-                JOIN p2_plan p ON p.plan_id = t.plan_id
-                WHERE p.status = 'ACTIVE' AND t.superseded_by_plan_id IS NULL
-                """);
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM (")
+                .append(TASK_LIST_SELECT).append(") x WHERE 1 = 1");
         List<Object> args = new ArrayList<>();
-        if (filter.workshopId() != null) {
-            sql.append(" AND t.workshop_id = ?");
-            args.add(filter.workshopId());
-        }
-        if (filter.plannedFrom() != null) {
-            sql.append(" AND t.production_date >= ?");
-            args.add(Date.valueOf(filter.plannedFrom()));
-        }
-        if (filter.plannedTo() != null) {
-            sql.append(" AND t.production_date <= ?");
-            args.add(Date.valueOf(filter.plannedTo()));
-        }
-        if (filter.orderId() != null) {
-            sql.append(" AND EXISTS (SELECT 1 FROM p2_task_order tor WHERE tor.task_id = t.task_id "
-                    + "AND tor.order_id = ?)");
-            args.add(filter.orderId());
-        }
+        appendTaskConditions(sql, args, filter);
         Long total = jdbc.queryForObject(sql.toString(), Long.class, args.toArray());
         return total == null ? 0 : total;
     }
 
+    // ---------------------------------------------------------------- 计划外任务
+
+    /**
+     * 计划外任务不属计划序列，但仍占当天的序号位（表约束要求 sequence_no &gt; 0），
+     * 因此取当天该车间最大序号 +1；展示上由 origin 区分，不显示成「第 N 号」。
+     */
+    public long insertUnplannedTask(long workshopId, long materialId, LocalDate productionDate,
+                                    BigDecimal plannedQualifiedTon) {
+        Integer next = jdbc.queryForObject("""
+                SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM p2_plan_task
+                WHERE workshop_id = ? AND production_date = ?
+                """, Integer.class, workshopId, Date.valueOf(productionDate));
+        jdbc.update("""
+                INSERT INTO p2_plan_task
+                    (plan_id, workshop_id, material_id, production_date, sequence_no, origin,
+                     planned_qualified_ton, status)
+                VALUES (NULL, ?, ?, ?, ?, 'UNPLANNED', ?, 'PLANNED')
+                """, workshopId, materialId, Date.valueOf(productionDate),
+                next == null ? 1 : next, plannedQualifiedTon);
+        return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    }
+
+    /** 当日该车间已排产总量（计划内 + 计划外），用于产能判定。 */
+    public BigDecimal workshopDayPlannedTon(long workshopId, LocalDate productionDate) {
+        BigDecimal total = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(t.planned_qualified_ton), 0)
+                FROM p2_plan_task t
+                LEFT JOIN p2_plan p ON p.plan_id = t.plan_id
+                WHERE t.workshop_id = ? AND t.production_date = ?
+                  AND t.superseded_by_plan_id IS NULL
+                  AND (t.plan_id IS NULL OR p.status = 'ACTIVE')
+                """, BigDecimal.class, workshopId, Date.valueOf(productionDate));
+        return total == null ? BigDecimal.ZERO : total;
+    }
+
+    /**
+     * 车间当日产能上限（只读版）。给前端建计划外任务前做占用预览，
+     * 不加锁——真正提交时仍走 {@link #lockWorkshopCapacity(long, LocalDate)}。
+     */
+    public BigDecimal findWorkshopCapacity(long workshopId, LocalDate productionDate) {
+        List<BigDecimal> base = jdbc.query("""
+                SELECT max_daily_output_ton FROM p2_workshop_capacity
+                WHERE workshop_id = ?
+                """, (rs, n) -> rs.getBigDecimal(1), workshopId);
+        BigDecimal override = jdbc.query("""
+                SELECT max_daily_output_ton FROM p2_capacity_override
+                WHERE workshop_id = ? AND capacity_date = ? AND active = 1
+                ORDER BY version DESC LIMIT 1
+                """, rs -> rs.next() ? rs.getBigDecimal(1) : null,
+                workshopId, Date.valueOf(productionDate));
+        if (override != null) {
+            return override;
+        }
+        return base.isEmpty() ? null : base.get(0);
+    }
+
+    /**
+     * 当日排产量（加锁版）。建计划外任务前先调这个：
+     * 用 SELECT ... FOR UPDATE 锁住该车间当天的任务范围，既挡住并发插入（间隙锁），
+     * 又保证读到的是别的请求刚提交的量——否则两个请求各读旧值、同时通过产能校验。
+     */
+    public BigDecimal lockWorkshopDayPlannedTon(long workshopId, LocalDate productionDate) {
+        List<BigDecimal> rows = jdbc.query("""
+                SELECT t.planned_qualified_ton FROM p2_plan_task t
+                WHERE t.workshop_id = ? AND t.production_date = ?
+                  AND t.superseded_by_plan_id IS NULL
+                  AND (t.plan_id IS NULL
+                       OR EXISTS (SELECT 1 FROM p2_plan p
+                                  WHERE p.plan_id = t.plan_id AND p.status = 'ACTIVE'))
+                FOR UPDATE
+                """, (rs, n) -> rs.getBigDecimal(1), workshopId, Date.valueOf(productionDate));
+        BigDecimal total = BigDecimal.ZERO;
+        for (BigDecimal row : rows) {
+            if (row != null) {
+                total = total.add(row);
+            }
+        }
+        return total;
+    }
+
+    /**
+     * 锁定车间产能行并返回当日上限。
+     *
+     * <p>建计划外任务先锁这一行，把同一车间的排产判定串行化：后到的请求在前一个提交后才读到
+     * 新的排产量，不会两个请求各按旧值同时通过校验；锁顺序统一（先产能行、再任务范围），
+     * 也避免两边各持间隙锁互相等待。</p>
+     */
+    public BigDecimal lockWorkshopCapacity(long workshopId, LocalDate productionDate) {
+        List<BigDecimal> base = jdbc.query("""
+                SELECT max_daily_output_ton FROM p2_workshop_capacity
+                WHERE workshop_id = ? FOR UPDATE
+                """, (rs, n) -> rs.getBigDecimal(1), workshopId);
+        BigDecimal override = jdbc.query("""
+                SELECT max_daily_output_ton FROM p2_capacity_override
+                WHERE workshop_id = ? AND capacity_date = ? AND active = 1
+                ORDER BY version DESC LIMIT 1
+                """, rs -> rs.next() ? rs.getBigDecimal(1) : null,
+                workshopId, Date.valueOf(productionDate));
+        if (override != null) {
+            return override;
+        }
+        return base.isEmpty() ? null : base.get(0);
+    }
+
     // ---------------------------------------------------------------- 任务实际量
 
-    /** 任务已记录合格量：独立称重直接计入，共用称重按份额计入。 */
+    /**
+     * 任务已核对合格量：独立称重直接计入，共用称重按份额计入。
+     *
+     * <p>只统计 review_state = 'CONFIRMED' 的记录——待核对数据不改计划完成量（会议口径）。</p>
+     */
     public BigDecimal taskQualifiedTon(long taskId) {
         BigDecimal direct = jdbc.queryForObject("""
                 SELECT COALESCE(SUM(o.qualified_quantity_ton), 0)
                 FROM p2_output_record o
                 WHERE o.task_id = ? AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                  AND o.review_state = 'CONFIRMED'
                   AND NOT EXISTS (SELECT 1 FROM p2_output_task_share s WHERE s.output_id = o.output_id)
                 """, BigDecimal.class, taskId);
         BigDecimal shared = jdbc.queryForObject("""
@@ -206,9 +445,42 @@ public class ProductionRepository {
                 FROM p2_output_task_share s
                 JOIN p2_output_record o ON o.output_id = s.output_id
                 WHERE s.task_id = ? AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                  AND o.review_state = 'CONFIRMED'
                 """, BigDecimal.class, taskId);
         return (direct == null ? BigDecimal.ZERO : direct)
                 .add(shared == null ? BigDecimal.ZERO : shared);
+    }
+
+    /** 任务尚待核对的合格量：登记了但还没确认，不能计入完成进度。 */
+    public BigDecimal taskPendingTon(long taskId) {
+        BigDecimal direct = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(o.qualified_quantity_ton), 0)
+                FROM p2_output_record o
+                WHERE o.task_id = ? AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                  AND o.review_state = 'PENDING'
+                  AND NOT EXISTS (SELECT 1 FROM p2_output_task_share s WHERE s.output_id = o.output_id)
+                """, BigDecimal.class, taskId);
+        BigDecimal shared = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(s.qualified_quantity_ton), 0)
+                FROM p2_output_task_share s
+                JOIN p2_output_record o ON o.output_id = s.output_id
+                WHERE s.task_id = ? AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                  AND o.review_state = 'PENDING'
+                """, BigDecimal.class, taskId);
+        return (direct == null ? BigDecimal.ZERO : direct)
+                .add(shared == null ? BigDecimal.ZERO : shared);
+    }
+
+    /** 该任务下尚未核对的产出落在哪些日期（同一任务允许跨天继续称重）。 */
+    public List<LocalDate> taskPendingDates(long taskId) {
+        return jdbc.queryForList("""
+                SELECT DISTINCT o.actual_date FROM p2_output_record o
+                WHERE (o.task_id = ? OR EXISTS (SELECT 1 FROM p2_output_task_share s
+                        WHERE s.output_id = o.output_id AND s.task_id = ?))
+                  AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                  AND o.review_state = 'PENDING'
+                ORDER BY o.actual_date
+                """, LocalDate.class, taskId, taskId);
     }
 
     public boolean taskHasWeighing(long taskId) {
@@ -217,6 +489,18 @@ public class ProductionRepository {
                 WHERE (o.task_id = ? OR EXISTS (SELECT 1 FROM p2_output_task_share s
                         WHERE s.output_id = o.output_id AND s.task_id = ?))
                   AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                """, Long.class, taskId, taskId);
+        return count != null && count > 0;
+    }
+
+    /** 是否有已核对的称重。只有它为真，任务的完成量才算数（待核对数据不改计划完成量）。 */
+    public boolean taskHasConfirmedOutput(long taskId) {
+        Long count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM p2_output_record o
+                WHERE (o.task_id = ? OR EXISTS (SELECT 1 FROM p2_output_task_share s
+                        WHERE s.output_id = o.output_id AND s.task_id = ?))
+                  AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                  AND o.review_state = 'CONFIRMED'
                 """, Long.class, taskId, taskId);
         return count != null && count > 0;
     }
@@ -250,9 +534,12 @@ public class ProductionRepository {
     // ---------------------------------------------------------------- 事实行
 
     public record OutputRow(long outputId, String recordType, long workshopId, Long taskId,
-                            Long materialId, Long movementId, Long groupId, String groupKey,
+                            Long materialId, Long movementId, Long rejectedMovementId,
+                            Long groupId, String groupKey,
                             LocalDate actualDate, LocalDateTime startedAt, LocalDateTime stoppedAt,
-                            BigDecimal qualifiedTon, String reason, String operatorName,
+                            BigDecimal qualifiedTon, BigDecimal rejectedTon, BigDecimal inputTon,
+                            String reviewState, String reviewedBy, LocalDateTime reviewedAt,
+                            String reason, String operatorName,
                             LocalDateTime recordedAt, long version, LocalDateTime voidedAt,
                             String taskReferences, String inputReferences, String executionReferences) {
     }
@@ -260,8 +547,10 @@ public class ProductionRepository {
     public OutputRow findOutput(long outputId) {
         List<OutputRow> rows = jdbc.query("""
                 SELECT output_id, record_type, workshop_id, task_id, material_id, movement_id,
-                       production_group_id, production_group_key, actual_date, started_at, stopped_at,
-                       qualified_quantity_ton, reason, operator_name, recorded_at, version, voided_at,
+                       rejected_movement_id, production_group_id, production_group_key, actual_date,
+                       started_at, stopped_at, qualified_quantity_ton, rejected_quantity_ton,
+                       input_quantity_ton, review_state, reviewed_by, reviewed_at,
+                       reason, operator_name, recorded_at, version, voided_at,
                        task_references, input_references, execution_references
                 FROM p2_output_record WHERE output_id = ?
                 """, (rs, n) -> mapOutput(rs), outputId);
@@ -271,8 +560,10 @@ public class ProductionRepository {
     public OutputRow lockOutput(long outputId) {
         List<OutputRow> rows = jdbc.query("""
                 SELECT output_id, record_type, workshop_id, task_id, material_id, movement_id,
-                       production_group_id, production_group_key, actual_date, started_at, stopped_at,
-                       qualified_quantity_ton, reason, operator_name, recorded_at, version, voided_at,
+                       rejected_movement_id, production_group_id, production_group_key, actual_date,
+                       started_at, stopped_at, qualified_quantity_ton, rejected_quantity_ton,
+                       input_quantity_ton, review_state, reviewed_by, reviewed_at,
+                       reason, operator_name, recorded_at, version, voided_at,
                        task_references, input_references, execution_references
                 FROM p2_output_record WHERE output_id = ? FOR UPDATE
                 """, (rs, n) -> mapOutput(rs), outputId);
@@ -283,9 +574,13 @@ public class ProductionRepository {
         return new OutputRow(rs.getLong("output_id"), rs.getString("record_type"),
                 rs.getLong("workshop_id"), rs.getObject("task_id", Long.class),
                 rs.getObject("material_id", Long.class), rs.getObject("movement_id", Long.class),
+                rs.getObject("rejected_movement_id", Long.class),
                 rs.getObject("production_group_id", Long.class), rs.getString("production_group_key"),
                 rs.getDate("actual_date").toLocalDate(), ts(rs.getTimestamp("started_at")),
                 ts(rs.getTimestamp("stopped_at")), rs.getBigDecimal("qualified_quantity_ton"),
+                rs.getBigDecimal("rejected_quantity_ton"), rs.getBigDecimal("input_quantity_ton"),
+                rs.getString("review_state"), rs.getString("reviewed_by"),
+                ts(rs.getTimestamp("reviewed_at")),
                 rs.getString("reason"), rs.getString("operator_name"), ts(rs.getTimestamp("recorded_at")),
                 rs.getLong("version"), ts(rs.getTimestamp("voided_at")),
                 rs.getString("task_references"), rs.getString("input_references"),
@@ -487,6 +782,65 @@ public class ProductionRepository {
                 Date.valueOf(actualDate), previousVersion);
     }
 
+    // ---------------------------------------------------------------- 核对历史
+
+    public record ReviewLogRow(long reviewLogId, long workshopId, LocalDate actualDate,
+                               int sequenceNo, long sourceRevision, int reviewedOutputs,
+                               BigDecimal qualifiedTon, BigDecimal pendingTon, BigDecimal rejectedTon,
+                               BigDecimal changedTon, String reviewedBy, LocalDateTime reviewedAt) {
+    }
+
+    /**
+     * 追加一条核对历史。序号在车间日锁内递增，同一天反复核对时按顺序留痕。
+     * 只追加不更新：核对历史本身就是「以最后一次为准」的追溯依据。
+     */
+    public ReviewLogRow insertReviewLog(long workshopId, LocalDate actualDate, long sourceRevision,
+                                        int reviewedOutputs, BigDecimal qualifiedTon,
+                                        BigDecimal pendingTon, BigDecimal rejectedTon,
+                                        BigDecimal changedTon, String reviewedBy,
+                                        LocalDateTime reviewedAt, String requestId) {
+        Long seq = jdbc.queryForObject("""
+                SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM p2_production_review_log
+                WHERE workshop_id = ? AND actual_date = ?
+                """, Long.class, workshopId, Date.valueOf(actualDate));
+        int sequenceNo = seq == null ? 1 : seq.intValue();
+        jdbc.update("""
+                INSERT INTO p2_production_review_log
+                    (workshop_id, actual_date, sequence_no, source_revision, reviewed_outputs,
+                     qualified_ton, pending_ton, rejected_ton, changed_ton, reviewed_by,
+                     reviewed_at, request_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, workshopId, Date.valueOf(actualDate), sequenceNo, sourceRevision,
+                reviewedOutputs, qualifiedTon, pendingTon, rejectedTon, changedTon,
+                reviewedBy, reviewedAt, requestId);
+        return reviewLogs(workshopId, actualDate, 1).get(0);
+    }
+
+    /** 当日核对历史，最新的在最前。 */
+    public List<ReviewLogRow> reviewLogs(long workshopId, LocalDate actualDate, int limit) {
+        return jdbc.query("""
+                SELECT review_log_id, workshop_id, actual_date, sequence_no, source_revision,
+                       reviewed_outputs, qualified_ton, pending_ton, rejected_ton, changed_ton,
+                       reviewed_by, reviewed_at
+                FROM p2_production_review_log
+                WHERE workshop_id = ? AND actual_date = ?
+                ORDER BY sequence_no DESC LIMIT ?
+                """, (rs, n) -> new ReviewLogRow(rs.getLong(1), rs.getLong(2),
+                rs.getDate(3).toLocalDate(), rs.getInt(4), rs.getLong(5), rs.getInt(6),
+                rs.getBigDecimal(7), rs.getBigDecimal(8), rs.getBigDecimal(9), rs.getBigDecimal(10),
+                rs.getString(11), ts(rs.getTimestamp(12))), workshopId, Date.valueOf(actualDate), limit);
+    }
+
+    /** 上一次的核定合格量，用来算这次核对推动了多少。 */
+    public BigDecimal lastReviewedTon(long workshopId, LocalDate actualDate) {
+        List<BigDecimal> rows = jdbc.query("""
+                SELECT qualified_ton FROM p2_production_review_log
+                WHERE workshop_id = ? AND actual_date = ?
+                ORDER BY sequence_no DESC LIMIT 1
+                """, (rs, n) -> rs.getBigDecimal(1), workshopId, Date.valueOf(actualDate));
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     // ---------------------------------------------------------------- 计划外/实际时间线
 
     public record RecordFilter(String recordType, Long taskId, Long groupId, Long workshopId,
@@ -503,25 +857,29 @@ public class ProductionRepository {
                 SELECT o.output_id AS record_id, o.record_type, o.workshop_id, o.task_id,
                        o.production_group_id AS group_id, o.material_id, o.actual_date,
                        o.recorded_at, o.operator_name, o.qualified_quantity_ton AS quantity_ton,
+                       o.rejected_quantity_ton AS rejected_ton,
                        o.reason, o.voided_at,
                        o.started_at, o.stopped_at,
                        NULL AS sent_ton, NULL AS received_ton,
-                       o.task_id AS handover_order_id, NULL AS handover_task_id
+                       o.task_id AS handover_order_id, NULL AS handover_task_id,
+                       o.review_state, o.input_quantity_ton
                 FROM p2_output_record o
                 UNION ALL
                 SELECT i.input_id, 'PLATE_INPUT', COALESCE(t.workshop_id, g.workshop_id), i.task_id,
                        i.production_group_id, i.material_id, i.actual_date, i.recorded_at,
-                       i.operator_name, i.input_quantity_ton, NULL, NULL,
-                       NULL, NULL, NULL, NULL, NULL, NULL
+                       i.operator_name, i.input_quantity_ton, NULL, NULL, NULL,
+                       NULL, NULL, NULL, NULL, NULL, NULL,
+                       NULL, NULL
                 FROM p2_plate_input i
                 LEFT JOIN p2_plan_task t ON t.task_id = i.task_id
                 LEFT JOIN p2_production_group g ON g.production_group_id = i.production_group_id
                 UNION ALL
                 SELECT h.handover_id, 'ROD_HANDOVER', COALESCE(t.workshop_id, g.workshop_id), h.task_id,
                        h.production_group_id, NULL, DATE(h.sent_at), h.recorded_at, h.operator_name,
-                       h.sent_quantity_ton, NULL, NULL,
+                       h.sent_quantity_ton, NULL, NULL, NULL,
                        NULL, NULL,
-                       h.sent_quantity_ton, h.received_quantity_ton, h.order_id, h.task_id
+                       h.sent_quantity_ton, h.received_quantity_ton, h.order_id, h.task_id,
+                       NULL, NULL
                 FROM p2_rod_handover h
                 LEFT JOIN p2_plan_task t ON t.task_id = h.task_id
                 LEFT JOIN p2_production_group g ON g.production_group_id = h.production_group_id
@@ -532,10 +890,10 @@ public class ProductionRepository {
     public record TimelineRow(long recordId, String recordType, Long workshopId, Long taskId,
                               Long groupId, Long materialId, LocalDate actualDate,
                               LocalDateTime recordedAt, String operatorName, BigDecimal quantityTon,
-                              String reason, LocalDateTime voidedAt,
+                              BigDecimal rejectedTon, String reason, LocalDateTime voidedAt,
                               LocalDateTime startedAt, LocalDateTime stoppedAt,
                               BigDecimal sentTon, BigDecimal receivedTon, Long orderId,
-                              Long handoverTaskId) {
+                              Long handoverTaskId, String reviewState, BigDecimal inputTon) {
     }
 
     public List<TimelineRow> timeline(RecordFilter filter, int limit, int offset) {
@@ -550,11 +908,13 @@ public class ProductionRepository {
                 rs.getObject("task_id", Long.class), rs.getObject("group_id", Long.class),
                 rs.getObject("material_id", Long.class), rs.getDate("actual_date").toLocalDate(),
                 ts(rs.getTimestamp("recorded_at")), rs.getString("operator_name"),
-                rs.getBigDecimal("quantity_ton"), rs.getString("reason"), ts(rs.getTimestamp("voided_at")),
+                rs.getBigDecimal("quantity_ton"), rs.getBigDecimal("rejected_ton"),
+                rs.getString("reason"), ts(rs.getTimestamp("voided_at")),
                 ts(rs.getTimestamp("started_at")), ts(rs.getTimestamp("stopped_at")),
                 rs.getBigDecimal("sent_ton"), rs.getBigDecimal("received_ton"),
                 rs.getObject("handover_order_id", Long.class),
-                rs.getObject("handover_task_id", Long.class)), args.toArray());
+                rs.getObject("handover_task_id", Long.class),
+                rs.getString("review_state"), rs.getBigDecimal("input_quantity_ton")), args.toArray());
     }
 
     public long countTimeline(RecordFilter filter) {
@@ -608,13 +968,49 @@ public class ProductionRepository {
 
     // ---------------------------------------------------------------- 车间日事实（日录全/零产出校验）
 
+    /** 车间当日已核对入库的合格量（只有核对确认过的才算）。 */
     public BigDecimal workshopDayQualifiedTon(long workshopId, LocalDate actualDate) {
         BigDecimal total = jdbc.queryForObject("""
                 SELECT COALESCE(SUM(qualified_quantity_ton), 0) FROM p2_output_record
                 WHERE workshop_id = ? AND actual_date = ? AND record_type = 'QUALIFIED_OUTPUT'
-                  AND voided_at IS NULL
+                  AND voided_at IS NULL AND review_state = 'CONFIRMED'
                 """, BigDecimal.class, workshopId, Date.valueOf(actualDate));
         return total == null ? BigDecimal.ZERO : total;
+    }
+
+    /** 车间当日待核对的合格量（已登记但未确认，未入库存、不计入完成进度）。 */
+    public BigDecimal workshopDayPendingTon(long workshopId, LocalDate actualDate) {
+        BigDecimal total = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(qualified_quantity_ton), 0) FROM p2_output_record
+                WHERE workshop_id = ? AND actual_date = ? AND record_type = 'QUALIFIED_OUTPUT'
+                  AND voided_at IS NULL AND review_state = 'PENDING'
+                """, BigDecimal.class, workshopId, Date.valueOf(actualDate));
+        return total == null ? BigDecimal.ZERO : total;
+    }
+
+    /** 车间当日待核对的产出记录（只读，用于核对面板展示）。 */
+    public List<OutputRow> pendingOutputs(long workshopId, LocalDate actualDate) {
+        return queryPendingOutputs(workshopId, actualDate, false);
+    }
+
+    /** 车间当日待核对的产出记录（加锁，核对确认时逐条入库）。 */
+    public List<OutputRow> lockPendingOutputs(long workshopId, LocalDate actualDate) {
+        return queryPendingOutputs(workshopId, actualDate, true);
+    }
+
+    private List<OutputRow> queryPendingOutputs(long workshopId, LocalDate actualDate, boolean lock) {
+        return jdbc.query("""
+                SELECT output_id, record_type, workshop_id, task_id, material_id, movement_id,
+                       rejected_movement_id, production_group_id, production_group_key, actual_date,
+                       started_at, stopped_at, qualified_quantity_ton, rejected_quantity_ton,
+                       input_quantity_ton, review_state, reviewed_by, reviewed_at,
+                       reason, operator_name, recorded_at, version, voided_at,
+                       task_references, input_references, execution_references
+                FROM p2_output_record
+                WHERE workshop_id = ? AND actual_date = ? AND voided_at IS NULL
+                  AND record_type = 'QUALIFIED_OUTPUT' AND review_state = 'PENDING'
+                ORDER BY output_id""" + (lock ? " FOR UPDATE" : ""),
+                (rs, n) -> mapOutput(rs), workshopId, Date.valueOf(actualDate));
     }
 
     public boolean workshopDayHasPositiveOutput(long workshopId, LocalDate actualDate) {
