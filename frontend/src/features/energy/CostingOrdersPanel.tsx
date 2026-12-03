@@ -90,10 +90,8 @@ export function CostingOrdersPanel() {
       <p className="en-scope-banner" role="note">
         <span className="en-scope-banner-tag">盈亏口径</span>
         <span>
-          本页仅计<strong>直接成本：材料（铜板、铜杆）与车间水电煤</strong>；
-          人工、折旧、租金等间接费用<strong>均未计入</strong>。
-          「估算毛利」即结算金额减去这两类成本，<strong>不等于最终财务利润</strong>，
-          请勿作为对外报价或结算依据。
+          <strong>估算毛利 = 结算金额 − 材料与车间能耗费</strong>；
+          人工、折旧、租金未计入，<strong>不等于净利润</strong>，不能作报价或结算依据。
         </span>
       </p>
 
@@ -292,18 +290,18 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
           {data && (
             <>
               {data.cancelled && (
-                <p className="en-notice">订单已取消：保留历史实际与已发生成本，不计算也不展示估算毛利。</p>
+                <p className="en-notice">订单已取消：已发生的成本照常保留，但不再计算估算毛利。</p>
               )}
               {data.recalculationPending && (
                 <p className="en-notice">
-                  成本依据仍有缺失，下方显示的是已归集部分。补齐数据后重新核算，方可给出成本合计与估算毛利。
+                  成本依据不全，下面只是目前能归集的部分。补齐后重新核算，才能给出估算毛利。
                 </p>
               )}
 
               {/* 主角是估算毛利：一个数占满视觉重量，下面一句结论说清它是拿哪两个数减出来的。
                   金额与成本不再各占一节——它们是这句话的两个操作数，拆成两块读者得自己拼。 */}
               <section className="en-summary">
-                <p className="en-summary-label">估算毛利（材料 + 车间能源口径）</p>
+                <p className="en-summary-label">估算毛利</p>
                 <p className={`en-summary-amount${data.profitDisplayable ? ` en-summary-pnl-${profitTone(data.estimatedProfitYuan)}` : ' en-summary-amount-na'}`}>
                   {data.profitDisplayable
                     ? (data.estimatedProfitYuan != null
@@ -314,12 +312,15 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
 
                 <p className="en-summary-line">
                   {data.profitDisplayable
-                    ? `${data.amount.applicableAmountYuan != null ? `结算金额 ${money(data.amount.applicableAmountYuan)}` : '结算金额未确认'}`
-                      + ` − 成本合计 ${data.cost.totalCostAmountYuan != null ? money(data.cost.totalCostAmountYuan) : '待补充'}`
-                      + ` = 估算毛利。人工、折旧、租金未扣，不等于净利润。`
+                    ? <>{data.amount.applicableAmountYuan != null
+                        ? `结算金额 ${money(data.amount.applicableAmountYuan)}`
+                        : '结算金额未确认'}
+                        {' − 材料与能源成本 '}
+                        {data.cost.totalCostAmountYuan != null ? money(data.cost.totalCostAmountYuan) : '待补充'}
+                        {'。人工、折旧、租金未计入，不是净利润。'}</>
                     : (blockedReason
-                      ? `本单暂不出估算毛利：${blockedReason}。`
-                      : '本单暂不出估算毛利。')}
+                      ? `暂不出估算毛利：${blockedReason}。`
+                      : '暂不出估算毛利。')}
                 </p>
 
                 <dl className="en-summary-facts">
@@ -348,31 +349,31 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                         : <span className="en-missing">待补充</span>}
                     </dd>
                   </div>
-                  {/* 只写「用的是哪一个」，不把金额再抄一遍：同一个数字在屏上出现两次，
-                      读者要花时间去确认它们是不是同一个数。 */}
-                  <div>
-                    <dt>采用</dt>
-                    <dd>{data.amount.agreedAmountYuan != null ? '约定金额' : '合同金额（未填约定金额）'}</dd>
-                  </div>
-                  <div className="en-fact-wide">
-                    <dt>其中车间一能源</dt>
-                    <dd>
-                      {data.restoredCost
-                        ? <>
-                            <span className="en-mono">{money(data.restoredCost.amountYuan)}</span>
-                            <span className="en-fact-rule" title="已包含在材料成本里，不另计一笔">
-                              含在铜杆成本内 · 规则 v{data.restoredCost.rule?.version ?? 1}
-                            </span>
-                            {!data.restoredCost.complete && (
-                              <span className="en-fact-flag"
-                                    title={data.restoredCost.missingItems.map(item => item.message).join('；')}>
-                                部分还原
-                              </span>
-                            )}
-                          </>
-                        : <span className="en-muted">本单无此项</span>}
-                    </dd>
-                  </div>
+                  {/* 原先还有一格「采用：约定金额」，回答的是「结算金额取的是哪个数」。
+                      但上格已经写过金额、有约定金额时也写了「已确认」，这一格只是把同一件事
+                      换个说法；没有约定金额时它又变成「合同金额（未填约定金额）」这种半句话。
+                      取哪个数取决于有没有约定金额，这本身就是显而易见的，撤掉。 */}
+                  {/* 「车间一能源」是成本合计里的一块，不是另一笔钱，所以写在「其中」。
+                      原来还挂着「部分还原」牌子与规则版本号，前者要读三遍才懂，后者是审计用的，
+                      都收进悬停说明；行内只留一句人话。 */}
+                  {data.restoredCost && (
+                    <div className="en-fact-wide">
+                      <dt>其中车间一能源</dt>
+                      <dd>
+                        <span className="en-mono">{money(data.restoredCost.amountYuan)}</span>
+                        {/* 行内只留「含在铜杆成本里」这一条必须说的；规则版本、哪一段拆不出来
+                            都收进悬停。原来把「部分金额无法拆分」也印在行里，一句话变成两句，
+                            挤得那个数字后面几乎没留白。 */}
+                        <span className="en-fact-rule"
+                              title={`已含在铜杆成本里，不另计一笔。规则 v${data.restoredCost.rule?.version ?? 1}`
+                                + (data.restoredCost.complete
+                                  ? ''
+                                  : `。部分金额无法拆分：${data.restoredCost.missingItems.map(item => item.message).join('；')}`)}>
+                          含在铜杆成本内
+                        </span>
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </section>
 
@@ -381,7 +382,7 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                   <p className="en-sheet-row">
                     <span className="en-sheet-row-title">成本明细</span>
                     <span className="en-sheet-row-text">
-                      本次核算未为本订单生成成本明细：无可核算的领料或能源归属，不代表成本为零。
+                      本单没有可核算的领料或能源归属，因此没有成本明细。这不代表成本为零。
                     </span>
                   </p>
                 ) : (
@@ -391,15 +392,14 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                       <span className="en-sheet-summary-title">成本明细</span>
                       <span className="en-sheet-summary-aside">
                         {data.costItems.length} 笔
-                        {data.cost.totalCostAmountYuan != null ? ` · 合计 ${money(data.cost.totalCostAmountYuan)}` : ''}
                       </span>
                     </summary>
                     <div className="en-table-wrap">
                       <table className="en-table en-table-statement">
                         <thead>
                           <tr>
-                            <th>类型</th><th>业务日期</th><th>来源</th>
-                            <th className="en-col-money">金额</th><th>对应记录</th>
+                            <th>类型</th><th>日期</th><th>来源</th>
+                            <th className="en-col-money">金额</th><th className="en-col-ref">依据</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -428,27 +428,37 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
   );
 }
 
+/** 依据格的悬停说明：把「成本流水 / 能源分摊」的全称补出来，行内只留编号。 */
+function refTitle(line: CostOrderCostItem): string | undefined {
+  if (line.stockCostLedgerId) return `库存成本记录 #${line.stockCostLedgerId}（成本流水抽屉可查这笔钱怎么算出来）`;
+  if (line.energyAllocationId) return `能源分摊记录 #${line.energyAllocationId}（见总量统计当日结算单）`;
+  return undefined;
+}
+
 function CostItemRow({line}: {line: CostOrderCostItem}) {
   return (
     <tr className={line.missingItems.length > 0 ? 'en-row-gap' : undefined}>
       <td>{labelOf(COST_ITEM_LABELS, line.itemType)}</td>
       <td className="en-mono">{line.businessDate}</td>
       <td className="en-mono" title={line.sourceKey}>{sourceKeyText(line.sourceKey)}</td>
-      <td className="en-mono">
-        {money(line.amountYuan)}
+      {/* 金额格只放一个数。「其中车间一能源」是这一笔的构成说明，属依据不属金额，
+          挪到依据列里做成小注：原来挤在金额下面，五列宽度被撑歪，数字还容易读串。 */}
+      <td className="en-mono en-col-money">{money(line.amountYuan)}
         {line.missingItems.length > 0 && <span className="en-scope-detail en-missing">已知部分</span>}
-        {line.restored && (
-          <span className="en-cost-within">
-            其中车间一能源 {money(line.restored.amountYuan)}
-          </span>
-        )}
       </td>
       {/* 这里不能用 en-scope-detail：那个类是 display:block，套在 td 上会让浏览器
           另建匿名单元格，整张表行高被拉到 84px。单元格里只用颜色与字号。 */}
-      <td className="en-cost-ref">
-        {line.stockCostLedgerId && <span>库存成本记录 #{line.stockCostLedgerId}</span>}
-        {line.energyAllocationId && <span>能源分摊记录 #{line.energyAllocationId}</span>}
-        {!line.stockCostLedgerId && !line.energyAllocationId && <span className="en-muted">无对应记录</span>}
+      {/* 列头已经叫「依据」，格子里再写「库存成本记录 #94」等于把列名重复一遍，
+          还挤得别的格子没地方。只留编号；想知道是哪种记录，悬停看全称。 */}
+      <td className="en-cost-ref" title={refTitle(line)}>
+        {line.stockCostLedgerId && <span>成本流水 #{line.stockCostLedgerId}</span>}
+        {line.energyAllocationId && <span>能源分摊 #{line.energyAllocationId}</span>}
+        {!line.stockCostLedgerId && !line.energyAllocationId && <span className="en-muted">无</span>}
+        {line.restored && (
+          <span className="en-cost-within" title="这笔金额里含的车间一能源；已包含在里面，不另计一笔">
+            其中能源 {money(line.restored.amountYuan)}
+          </span>
+        )}
       </td>
     </tr>
   );

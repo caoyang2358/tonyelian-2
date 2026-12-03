@@ -208,11 +208,14 @@
 
 /* 「其中」还原额：是成本项的组成部分，不是新增一笔，所以字号小一号、色退一档，
    紧跟在金额下面，避免被读成两笔费用相加。 */
+/* 「其中车间一能源」是构成说明，不是另一笔钱：小一号、降一档颜色，
+   跟着依据列走，不跟金额数字抢宽度。 */
 .en-cost-within {
   display: block;
   margin-top: 2px;
-  color: #6b7a72;
-  font-size: 11.5px;
+  color: #8d9a93;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .en-cost-within-note {
