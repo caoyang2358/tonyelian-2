@@ -241,3 +241,115 @@
   vertical-align: 2px;
   cursor: help;
 }
+
+/* ---------------------------------------------------------------- 铜价与库存估值
+   铜价是人工维护的输入，账面成本是算出来的结果。两者在页面上并列，用中性的冷灰蓝
+   把「输入」和「结果」区分开，不用暖色——暖色在这页已经代表「口径有限定」。 */
+
+.en-copper-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  background: #f4f7f9;
+  border: 1px solid #dfe7ec;
+  border-radius: 9px;
+}
+
+/* 没维护铜价时用虚线边：这是「待补的一件事」，不是错误，也不该用红色报警。 */
+.en-copper-bar-missing {
+  background: #fafbfc;
+  border-style: dashed;
+}
+
+.en-copper-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.en-copper-label {
+  color: #4a5a63;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.en-copper-price {
+  color: #1f3a2e;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.en-copper-empty {
+  color: #8a949a;
+  font-size: 13px;
+}
+
+.en-copper-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 数量与价值的关系是常驻说明，不折叠：这一页最容易误读的就是「哪几个数是同一件东西」。 */
+.en-stock-relation {
+  display: block;
+  margin: 8px 0 0;
+  color: #7c8781;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 铜价抽屉 */
+.en-price-current,
+.en-price-form {
+  margin-bottom: 18px;
+}
+
+.en-price-current h4,
+.en-price-form h4,
+.en-drawer-body section h4 {
+  margin: 0 0 8px;
+  color: #33443b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.en-price-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.en-price-reason {
+  flex: 1 1 220px;
+}
+
+.en-price-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.en-price-notice {
+  color: #2f6b4f;
+  font-size: 12px;
+}
+
+/* 说明列可能很长，限宽截断并保留 title，避免把表格撑到横向滚动。 */
+.en-price-reason-cell {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #6b7a72;
+  font-size: 12px;
+}

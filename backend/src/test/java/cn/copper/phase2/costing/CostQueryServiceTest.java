@@ -1,5 +1,6 @@
 package cn.copper.phase2.costing;
 
+import cn.copper.phase2.common.DataClock;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -54,7 +55,10 @@ class CostQueryServiceTest {
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> firstOrder(CostRepository repo) {
-        Map<String, Object> page = new CostQueryService(repo).orders(null, null, 1, 20);
+        DataClock clock = mock(DataClock.class);
+        when(clock.today()).thenReturn(LocalDate.of(2026, 12, 6));
+        Map<String, Object> page = new CostQueryService(repo, mock(MaterialPriceService.class), clock)
+                .orders(null, null, 1, 20);
         List<Map<String, Object>> items = (List<Map<String, Object>>) page.get("items");
         assertThat(items).hasSize(1);
         return items.get(0);

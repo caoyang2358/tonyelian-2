@@ -4,7 +4,10 @@
 -- 二期直接读它就等于只拿到结论，回答不了三个问题——这个数是从哪两个表码减出来的、
 -- 中间换过表没有、倍率乘在里面没有。少抄一次也看不出来：差值表里那一格就是空的，
 -- 而实际两个端点在，本可以照算。
-CREATE TABLE p2_meter_reading (
+--
+-- IF NOT EXISTS：这张表在本机已按脚本手工建过一次（当时迁移未开），Flyway 里没有对应记录。
+-- 补上版本号后如果直接 CREATE，会把「已存在」当成失败，而实际状态是正确的。
+CREATE TABLE IF NOT EXISTS p2_meter_reading (
     reading_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     sensor_id BIGINT NOT NULL,
     reading_at DATETIME NOT NULL,

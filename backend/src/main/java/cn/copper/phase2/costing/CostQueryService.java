@@ -1,6 +1,7 @@
 package cn.copper.phase2.costing;
 
 import cn.copper.phase2.common.BusinessException;
+import cn.copper.phase2.common.DataClock;
 import cn.copper.phase2.common.ErrorCode;
 import cn.copper.phase2.common.Json;
 import org.springframework.stereotype.Service;
@@ -29,9 +30,13 @@ public class CostQueryService {
     private static final int MAX_PAGE_SIZE = 200;
 
     private final CostRepository repo;
+    private final MaterialPriceService prices;
+    private final DataClock clock;
 
-    public CostQueryService(CostRepository repo) {
+    public CostQueryService(CostRepository repo, MaterialPriceService prices, DataClock clock) {
         this.repo = repo;
+        this.prices = prices;
+        this.clock = clock;
     }
 
     // ---------------------------------------------------------------- K01
@@ -50,6 +55,17 @@ public class CostQueryService {
         Map<Long, Map<String, Object>> snapshot = run == null
                 ? Map.of() : snapshotByMaterial(run.inputSnapshot());
 
+        // 铜价估值与账面成本是两套数：账面成本来自成本流水（含铜料与能源），
+        // 铜价估值只是「数量 × 当日铜价」。两者并列给出，谁也不覆盖谁。
+        LocalDate asOf = clock.today();
+        List<MaterialPriceModels.CurrentPrice> copperPrices = prices.currentPrices(asOf);
+        Map<String, MaterialPriceModels.CurrentPrice> priceByType = new LinkedHashMap<>();
+        copperPrices.forEach(price -> {
+            if (price.unitPriceYuanPerTon() != null) {
+                priceByType.put(price.materialType(), price);
+            }
+        });
+
         List<Map<String, Object>> items = new ArrayList<>();
         int matched = 0;
         for (CostRepository.MaterialRow material : repo.materials()) {
@@ -65,7 +81,8 @@ public class CostQueryService {
                 continue;
             }
             items.add(stockItem(material, balances.get(material.materialId()), reservations,
-                    values.get(material.materialId()), snapshot.get(material.materialId()), run));
+                    values.get(material.materialId()), snapshot.get(material.materialId()), run,
+                    priceByType.get(material.type())));
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
@@ -75,6 +92,9 @@ public class CostQueryService {
         envelope.put("total", matched);
         envelope.put("costRun", runSummary(run));
         envelope.put("unitCostBasis", "MOVING_WEIGHTED_AVERAGE");
+        envelope.put("asOfDate", asOf.toString());
+        envelope.put("copperPrices", copperPrices);
+        envelope.put("copperPriceMaintained", !priceByType.isEmpty());
         envelope.put("missingItems", run == null
                 ? List.of(CostModels.missing(CODE_COST_RUN_MISSING_TEXT))
                 : List.of());
@@ -88,7 +108,8 @@ public class CostQueryService {
                                           Map<Long, BigDecimal> reservations,
                                           CostRepository.MaterialValue value,
                                           Map<String, Object> snapshot,
-                                          CostRepository.RunRow run) {
+                                          CostRepository.RunRow run,
+                                          MaterialPriceModels.CurrentPrice copperPrice) {
         BigDecimal physical = balance == null
                 ? BigDecimal.ZERO.setScale(CostModels.TON_SCALE) : balance.physicalQuantityTon();
         BigDecimal reserved = reservations.getOrDefault(material.materialId(),
@@ -135,7 +156,8 @@ public class CostQueryService {
         item.put("specification", material.specification());
         item.put("physicalQuantityTon", CostModels.ton(physical));
         item.put("reservedQuantityTon", CostModels.ton(reserved));
-        item.put("availableQuantityTon", CostModels.ton(physical.subtract(reserved)));
+        BigDecimal available = physical.subtract(reserved);
+        item.put("availableQuantityTon", CostModels.ton(available));
         item.put("knownValueYuan", CostModels.money(knownValue));
         item.put("totalValueYuan", CostModels.money(totalValue));
         item.put("unitCostYuanPerTon", CostModels.unit(totalValue == null ? null : unitCost));
@@ -172,8 +194,36 @@ public class CostQueryService {
         item.put("freePublicQuantityTon", CostModels.ton(freeQuantity));
         item.put("freePublicValueYuan", CostModels.money(freeValue));
         item.put("freePublicUnitCostYuanPerTon", CostModels.unit(freeValue == null ? null : unitCost));
+
+        // 铜价估值：数量 × 当日铜价。与上面的账面成本是两套口径——
+        // 账面成本是「这批货实际花了多少」（含铜料与能源，来自成本流水），
+        // 估值是「按今天的铜价折多少」（不含加工与能源）。只做参考，不进成本流水，
+        // 不进缺项，也不影响 complete：没维护铜价时它整块为空，而不是 0。
+        if (copperPrice != null && copperPrice.unitPriceYuanPerTon() != null) {
+            BigDecimal unitPrice = copperPrice.unitPriceYuanPerTon();
+            item.put("valuationPriceYuanPerTon", CostModels.unit(unitPrice));
+            item.put("valuationEffectiveDate", copperPrice.effectiveDate());
+            item.put("valuationInherited", copperPrice.inherited());
+            item.put("valuationSourceType", copperPrice.sourceMaterialType());
+            item.put("estimatedTotalValueYuan", estimate(physical, unitPrice));
+            item.put("estimatedReservedValueYuan", estimate(reserved, unitPrice));
+            item.put("estimatedAvailableValueYuan", estimate(available, unitPrice));
+        } else {
+            item.put("valuationPriceYuanPerTon", null);
+            item.put("valuationEffectiveDate", null);
+            item.put("valuationInherited", null);
+            item.put("valuationSourceType", null);
+            item.put("estimatedTotalValueYuan", null);
+            item.put("estimatedReservedValueYuan", null);
+            item.put("estimatedAvailableValueYuan", null);
+        }
         item.put("missingItems", missing.stream().distinct().map(CostModels::missing).toList());
         return item;
+    }
+
+    /** 数量 × 单价，按分保留。数量为 0 时是明确的 0，不是「算不出来」。 */
+    private static BigDecimal estimate(BigDecimal quantityTon, BigDecimal unitPrice) {
+        return quantityTon.multiply(unitPrice).setScale(CostModels.AMOUNT_SCALE, RoundingMode.HALF_UP);
     }
 
     // ---------------------------------------------------------------- K02

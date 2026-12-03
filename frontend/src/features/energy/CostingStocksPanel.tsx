@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, COST_MATERIAL_TYPES, api } from '../../lib/api';
 import type { CostLedgerItem, CostLedgerPage, CostStockItem, CostStockPage, CostMissingItem } from '../../lib/api';
 import { LEDGER_ENTRY_LABELS, RUN_STATUS_LABELS, SOURCE_TYPE_LABELS, labelOf, missingText, money, ton, unitCost } from './costingFormat';
+import { MaterialPriceDrawer } from './MaterialPriceDrawer';
 import './costing.css';
 import './energy.css';
 
@@ -29,6 +30,7 @@ export function CostingStocksPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ledger, setLedger] = useState<{materialId: string; materialName: string} | null>(null);
+  const [priceOpen, setPriceOpen] = useState(false);
 
   const controller = useRef<AbortController | null>(null);
 
@@ -99,6 +101,13 @@ export function CostingStocksPanel() {
         <MissingList items={data.missingItems} />
       )}
 
+      <CopperPriceBar page={data} onMaintain={() => setPriceOpen(true)} />
+
+      <p className="en-hint en-stock-relation">
+        实物数量 = 订单占用 + 可用数量；账面成本来自成本流水（含铜料与能源），
+        按铜价估值 = 数量 × 当日铜价（不含加工与能源）。两者口径不同，不能相减当盈亏。
+      </p>
+
       <div className="en-table-wrap">
         <table className="en-table">
           <thead>
@@ -107,18 +116,19 @@ export function CostingStocksPanel() {
               <th>库存数量</th>
               <th title="已被订单占用、不可再分配的数量">订单占用</th>
               <th title="库存数量扣除订单占用">可用数量</th>
-              <th title="尚未归属任何订单的成品数量；其价值按平均单价折算">待分配数量</th>
+              <th title="尚未归属任何订单的份额，按平均单价折算成金额">未归属订单价值</th>
               <th title="已取得成本依据、可确定的价值部分">已归集价值</th>
               <th title="补齐缺失依据后的总价值；依据缺失时不给数值，也不记为 0">库存总价值</th>
               <th>平均单价</th>
+              <th title="库存数量 × 当日铜价；未维护铜价时不给数值">按铜价估值</th>
               <th>缺失项</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
-            {loading && !data && <tr><td className="en-empty" colSpan={10}>读取中…</td></tr>}
+            {loading && !data && <tr><td className="en-empty" colSpan={11}>读取中…</td></tr>}
             {data && items.length === 0 && (
-              <tr><td className="en-empty" colSpan={10}>无匹配物料。</td></tr>
+              <tr><td className="en-empty" colSpan={11}>无匹配物料。</td></tr>
             )}
             {items.map(item => (
               <StockRow key={item.materialId} item={item}
@@ -145,6 +155,52 @@ export function CostingStocksPanel() {
         <CostLedgerDrawer materialId={ledger.materialId} materialName={ledger.materialName}
                           onClose={() => setLedger(null)} />
       )}
+
+      {priceOpen && (
+        <MaterialPriceDrawer asOfDate={data?.asOfDate ?? null}
+                             onClose={() => setPriceOpen(false)}
+                             onSaved={load} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * 页头的铜价条。
+ *
+ * <p>没维护铜价时不给「¥0.00」，而是明说没有——零元库存和「不知道值多少」是两件事。
+ * 铜杆铜丝借用铜原材料价时也在这里说清，避免有人拿它当结算价。</p>
+ */
+function CopperPriceBar({page, onMaintain}: {page: CostStockPage | null; onMaintain: () => void}) {
+  const plate = page?.copperPrices?.find(price => price.materialType === 'COPPER_PLATE');
+  const inherited = (page?.copperPrices ?? []).filter(price => price.inherited && price.unitPriceYuanPerTon != null);
+  const maintained = page?.copperPriceMaintained === true && plate?.unitPriceYuanPerTon != null;
+
+  return (
+    <div className={`en-copper-bar ${maintained ? '' : 'en-copper-bar-missing'}`}>
+      <div className="en-copper-main">
+        <span className="en-copper-label">铜原材料单价</span>
+        {maintained && plate
+          ? (
+            <>
+              <strong className="en-copper-price">
+                {money(plate.unitPriceYuanPerTon)}<span className="en-unit">元/吨</span>
+              </strong>
+              <span className="en-muted">{plate.effectiveDate} 起生效</span>
+            </>
+          )
+          : <span className="en-copper-empty">尚未维护：库存估值暂不给出</span>}
+      </div>
+      <div className="en-copper-side">
+        {maintained && inherited.length > 0 && (
+          <span className="en-hint">
+            {inherited.map(price => price.materialTypeLabel).join('、')}未单独定价，按铜原材料价估算，不含加工费
+          </span>
+        )}
+        <button type="button" className="button button-small" onClick={onMaintain}>
+          {maintained ? '维护铜价' : '去维护铜价'}
+        </button>
+      </div>
     </div>
   );
 }
@@ -161,8 +217,18 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
       <td className="en-mono">{ton(item.reservedQuantityTon)}</td>
       <td className="en-mono">{ton(item.availableQuantityTon)}</td>
       <td className="en-mono">
+        {/* 这一格只放金额：数量就在左边的「可用数量」里，再抄一遍就成了相邻两列同值，
+            而「未归属订单」真正要回答的是这些货值多少钱。数量留在悬停提示里备查。 */}
         {publicPoolTracked
-          ? <>{ton(item.freePublicQuantityTon)}<span className="en-unit">吨</span></>
+          ? (
+            item.freePublicValueYuan != null
+              ? (
+                <span title={`${ton(item.freePublicQuantityTon)} 吨`}>
+                  {money(item.freePublicValueYuan)}
+                </span>
+              )
+              : <span className="en-missing" title="总价值未定，这部分折算不出金额">待补充</span>
+          )
           : <span className="en-muted" title="该部分成品缺规格或成本依据，当前无法折算数量">无法折算</span>}
       </td>
       <td className="en-mono">
@@ -179,6 +245,19 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
         {item.unitCostYuanPerTon != null
           ? <span title={`${item.unitCostYuanPerTon} 元/吨`}>{unitCost(item.unitCostYuanPerTon)}<span className="en-unit">元/吨</span></span>
           : <span className="en-missing" title="总价值无法计算，单价同时不予给出">—</span>}
+      </td>
+      <td className="en-mono">
+        {item.estimatedTotalValueYuan != null
+          ? (
+            <>
+              <span title={`${item.estimatedTotalValueYuan} 元`}>{money(item.estimatedTotalValueYuan)}</span>
+              <span className="en-scope-detail">
+                其中可用 {item.estimatedAvailableValueYuan != null ? money(item.estimatedAvailableValueYuan) : '待补充'}
+                {item.valuationInherited && ' · 借用铜原材料价'}
+              </span>
+            </>
+          )
+          : <span className="en-muted" title="尚未维护铜价，无法按铜价估算">未维护铜价</span>}
       </td>
       <td>
         {item.missingItems.length === 0
