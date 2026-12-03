@@ -12,7 +12,7 @@ import './costing.css';
 import './energy.css';
 
 /**
- * 「订单成本测算」视图：S2-K03 列表 + S2-K04 依据。
+ * 「订单盈亏」视图：S2-K03 列表 + S2-K04 依据。
  *
  * <p>差额不是一个数字，是四道门都通过之后才给的结论：金额确认、成本完整、生产结束、
  * 订单未取消。任一道没过，页面就显示「—」并说明卡在哪——显示 0 元差额会被当成真实结果。</p>
@@ -54,7 +54,7 @@ export function CostingOrdersPanel() {
       .then(result => { if (!current.signal.aborted) { setData(result.data); setError(null); } })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === 'AbortError') return;
-        setError(cause instanceof ApiError ? cause.message : '读取订单成本测算失败，请稍后重试。');
+        setError(cause instanceof ApiError ? cause.message : '读取订单盈亏失败，请稍后重试。');
       })
       .finally(() => { if (!current.signal.aborted) setLoading(false); });
   }, [accountingState, page]);
@@ -100,11 +100,11 @@ export function CostingOrdersPanel() {
           两件事必须同时说到——算进了什么（材料 + 水电煤），以及没算进什么（人工、折旧、租金）。
           只说前者会让人高估完整度，只说后者又讲不清这个数到底含什么。 */}
       <p className="en-scope-banner" role="note">
-        <span className="en-scope-banner-tag">成本测算范围</span>
+        <span className="en-scope-banner-tag">盈亏口径</span>
         <span>
-          本页只计入<strong>材料费（铜板、铜杆）与车间水电煤</strong>；
+          本页的盈亏只按<strong>材料费（铜板、铜杆）与车间水电煤</strong>计算；
           人工、折旧、厂房租金及其他制造费用<strong>均未计入</strong>。
-          因此下方的「材料与能源差额」只是这两类成本的比较结果，<strong>不是订单利润</strong>，
+          因此下方的「材料与能源差额」是这两类成本的比较结果，<strong>不等于会计利润</strong>，
           可用于横向比较订单的料、能成本高低，不能作为对外报价或结算依据。
         </span>
       </p>
@@ -324,7 +324,7 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
       .then(result => { if (!current.signal.aborted) { setData(result.data); setError(null); } })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === 'AbortError') return;
-        setError(cause instanceof ApiError ? cause.message : '读取成本测算依据失败。');
+        setError(cause instanceof ApiError ? cause.message : '读取盈亏依据失败。');
       })
       .finally(() => { if (!current.signal.aborted) setLoading(false); });
     return () => current.abort();
@@ -333,7 +333,7 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
       <aside className="en-drawer" onClick={event => event.stopPropagation()}
-             role="dialog" aria-label="订单成本测算依据">
+             role="dialog" aria-label="订单盈亏依据">
         <header className="en-drawer-head">
           <div>
             <h3>{data ? `${data.orderNo} · ${data.customerName}` : `订单 #${orderId}`}</h3>

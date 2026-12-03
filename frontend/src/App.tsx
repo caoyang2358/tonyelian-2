@@ -22,7 +22,7 @@ const navigation: {id: Page; label: string; system: 1 | 2; description: string; 
   {id: 'network', label: '设备组网', system: 1, description: '车间工艺、设备与测点的二维示意', features: ['二维工艺与设备关系', '测点信息及档案关联', '示意位置与连线维护']},
   {id: 'planning', label: '订单与计划', system: 2, description: '订单、库存、产能与日生产计划', features: ['订单与物料需求', '生产草稿与日计划', '库存分配和交付记录']},
   {id: 'production', label: '生产记录', system: 2, description: '真实投入、领用、交接与合格产量', features: ['车间一投料与铜杆称重', '车间二领料及交接', '每日合格铜丝与订单归属']},
-  {id: 'statistics', label: '生产与能源统计', system: 2, description: '生产总量、能源消耗与订单成本测算', features: ['分车间生产与能源总量', '能源价格与日期适用', '订单材料与能源成本测算']},
+  {id: 'statistics', label: '生产与能源统计', system: 2, description: '生产总量、能源消耗与订单盈亏', features: ['分车间生产与能源总量', '能源价格与日期适用', '订单材料与能源盈亏']},
 ];
 
 const pageComponents = {

@@ -1699,7 +1699,7 @@ function mapAllocationRule(value: unknown): EnergyAllocationRule {
   };
 }
 
-// ------------------------------------------------ 库存成本与订单成本测算（S2-K01—K04）
+// ------------------------------------------------ 库存价值与订单盈亏（S2-K01—K04）
 
 /**
  * 成本模块的缺项只有码和中文说明，不带能源缺项那套来源范围。
@@ -2178,8 +2178,8 @@ function mapCostRun(value: unknown): CostRunSummary {
 }
 
 export function mapCostStockPage(value: unknown): CostStockPage {
-  const data = record(value, '库存成本');
-  if (!Array.isArray(data.items)) throw new ApiError('库存成本缺少物料列表。', 'INVALID_RESPONSE');
+  const data = record(value, '库存价值');
+  if (!Array.isArray(data.items)) throw new ApiError('库存价值缺少物料列表。', 'INVALID_RESPONSE');
   return {
     items: data.items.map((entry: unknown) => {
       const row = record(entry, '物料成本');
@@ -2352,11 +2352,11 @@ export function mapCostEnergyPool(value: unknown): CostEnergyPool {
 }
 
 export function mapCostOrderPage(value: unknown): CostOrderPage {
-  const data = record(value, '订单成本测算');
-  if (!Array.isArray(data.items)) throw new ApiError('订单成本测算缺少列表。', 'INVALID_RESPONSE');
+  const data = record(value, '订单盈亏');
+  if (!Array.isArray(data.items)) throw new ApiError('订单盈亏缺少列表。', 'INVALID_RESPONSE');
   return {
     items: data.items.map((entry: unknown) => {
-      const row = record(entry, '订单成本测算行');
+      const row = record(entry, '订单盈亏行');
       return {
         orderId: id(row.orderId, '订单ID'),
         orderNo: str(row.orderNo, '订单号'),
@@ -2391,10 +2391,10 @@ export function mapCostOrderPage(value: unknown): CostOrderPage {
 }
 
 export function mapCostOrderDetail(value: unknown): CostOrderDetail {
-  const data = record(value, '订单成本测算依据');
+  const data = record(value, '订单盈亏依据');
   const amount = record(data.amount, '金额块');
   const cost = record(data.cost, '成本块');
-  if (!Array.isArray(data.costItems)) throw new ApiError('订单成本测算依据缺少计费项列表。', 'INVALID_RESPONSE');
+  if (!Array.isArray(data.costItems)) throw new ApiError('订单盈亏依据缺少计费项列表。', 'INVALID_RESPONSE');
   return {
     orderId: id(data.orderId, '订单ID'),
     orderNo: str(data.orderNo, '订单号'),
@@ -2723,7 +2723,7 @@ export const api = {
                          meta: {requestId: string; operatorName: string; expectedVersion: number; reason: string}) =>
     requestApi(`/api/v1/costing/material-prices/${encodeURIComponent(priceId)}/corrections`,
       mapMaterialPriceWriteResult, {method: 'POST', body: {...meta, changes}}),
-  /** S2-K03 订单成本测算列表。差额是否可展示由后端判定，前端不改写这个结论。 */
+  /** S2-K03 订单盈亏列表。差额是否可展示由后端判定，前端不改写这个结论。 */
   costingOrders: (query: CostOrderQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.orderId) params.set('orderId', query.orderId);
@@ -2733,7 +2733,7 @@ export const api = {
     const text = params.toString();
     return requestApi(`/api/v1/costing/orders${text ? `?${text}` : ''}`, mapCostOrderPage, {signal});
   },
-  /** S2-K04 单订单成本测算依据：计费项、来源引用与缺项。 */
+  /** S2-K04 单订单盈亏依据：计费项、来源引用与缺项。 */
   costingOrderDetail: (orderId: string, signal?: AbortSignal) =>
     requestApi(`/api/v1/costing/orders/${encodeURIComponent(orderId)}`, mapCostOrderDetail, {signal}),
   /**

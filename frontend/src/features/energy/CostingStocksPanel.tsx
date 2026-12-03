@@ -7,7 +7,7 @@ import './costing.css';
 import './energy.css';
 
 /**
- * 「库存成本」视图：S2-K01 物料成本 + S2-K02 成本流水。
+ * 「库存价值」视图：S2-K01 物料价值 + S2-K02 成本流水。
  *
  * <p>三件事必须分开说清楚，否则这一页会误导人：</p>
  * <ul>
@@ -47,7 +47,7 @@ export function CostingStocksPanel() {
       .then(result => { if (!current.signal.aborted) { setData(result.data); setError(null); } })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === 'AbortError') return;
-        setError(cause instanceof ApiError ? cause.message : '读取库存成本失败，请稍后重试。');
+        setError(cause instanceof ApiError ? cause.message : '读取库存价值失败，请稍后重试。');
       })
       .finally(() => { if (!current.signal.aborted) setLoading(false); });
   }, [materialType, page]);
