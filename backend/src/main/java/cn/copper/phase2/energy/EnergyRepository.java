@@ -235,6 +235,30 @@ public class EnergyRepository {
     }
 
     /**
+     * 某能源在某范围、某一天是否已有一条当前有效价。
+     *
+     * <p>用来实现「同一天重复录入时以新录的为准」：录入前先找出会被替换的那一条，
+     * 把它停用并记为新品行的 supersedes_price_id。旧行整体保留，只是退出当前有效集合。</p>
+     */
+    public Optional<PriceRow> currentAt(String energyType, Long workshopId, LocalDate effectiveDate) {
+        List<Object> args = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("""
+                SELECT * FROM p2_energy_price
+                 WHERE energy_type = ? AND is_current = 1 AND effective_date = ?
+                """);
+        args.add(energyType);
+        args.add(Date.valueOf(effectiveDate));
+        if (workshopId == null) {
+            sql.append(" AND workshop_id IS NULL");
+        } else {
+            sql.append(" AND workshop_id = ?");
+            args.add(workshopId);
+        }
+        List<PriceRow> rows = jdbc.query(sql.toString(), PRICE_ROW_MAPPER, args.toArray());
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    /**
      * 同范围同能源中，比给定日期更晚的下一条当前有效价的生效日。
      *
      * <p>用来算出"这次价格影响到哪里为止"：下一条价的前一天就是本次影响的终点。

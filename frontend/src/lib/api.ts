@@ -2678,10 +2678,9 @@ export const api = {
     requestApi('/api/v1/energy/prices', mapEnergyPriceWriteResult,
       {method: 'POST', body: {...meta, ...values}}),
   /** S2-E06 更正原价格：原行保留并退出当前有效，新行经 supersedesPriceId 指向它，必须填原因。 */
-  correctEnergyPrice: (priceId: string, changes: EnergyPriceChanges,
-                       meta: {requestId: string; operatorName: string; expectedVersion: number; reason: string}) =>
-    requestApi(`/api/v1/energy/prices/${encodeURIComponent(priceId)}/corrections`,
-      mapEnergyPriceCorrectionResult, {method: 'POST', body: {...meta, changes}}),
+  // correctEnergyPrice 已于 2026-12-03 撤下：后端 /corrections 接口停用。
+  // 详见 EnergyPriceController 里的说明——已算过的账不会因改价而变，
+  // 改价只会让查价页与成本页对不上。录错价请直接调 createEnergyPrice 重录。
   /**
    * S2-E01 分车间四项总量。省略 workshopId 时返回全部生产车间。
    * 缺表计、覆盖未核验、产量未确认都会体现为 completeness，页面照实展示即可。

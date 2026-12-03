@@ -144,18 +144,31 @@ class EnergyPriceWriteServiceTest {
         assertEquals("张工", captor.getValue().operatorName());
     }
 
+    /**
+     * 同一天同范围再录一次：不再拒绝，改为停用旧行、以新行承接。
+     *
+     * <p>这是「更正原价格」停用后录错价的唯一出路（2026-12-03）。旧行整体保留、
+     * 只把 is_current 置 0，并把它的主键记到新行的 supersedes_price_id 上，链路不断。</p>
+     */
     @Test
-    void 同能源同范围同生效日重复时提示核对原价格() {
+    void 同日同范围重复录入时以新录的为准并保留旧行() {
         EnergyRepository repository = mock(EnergyRepository.class);
+        ChangeLogRepository changeLog = mock(ChangeLogRepository.class);
         when(repository.workshopExists(anyLong())).thenReturn(true);
-        when(repository.existsCurrent(anyString(), any(), any(), any())).thenReturn(true);
+        when(repository.currentAt(anyString(), any(), any()))
+                .thenReturn(Optional.of(new PriceRow(9100L, "ELECTRICITY", 1L, LocalDate.of(2026, 12, 1),
+                        "kWh", new BigDecimal("0.85"), true, null, "张工", null, 0L,
+                        OffsetDateTime.parse("2026-11-17T14:56:20+08:00"))));
+        when(repository.insert(anyString(), any(), any(), anyString(), any(), any(), any(), anyString()))
+                .thenReturn(9300L);
+        when(repository.nextEffectiveDate(anyString(), any(), any(), any())).thenReturn(Optional.empty());
+        when(changeLog.insert(any())).thenReturn(9602L);
 
-        BusinessException error = assertThrows(BusinessException.class,
-                () -> service(repository, mock(ChangeLogRepository.class)).create(json(CREATE_BODY)));
+        service(repository, changeLog).create(json(CREATE_BODY));
 
-        assertEquals(ErrorCode.DUPLICATE_CODE, error.errorCode());
-        assertTrue(error.getMessage().contains("更正原价格"));
-        verify(repository, never()).insert(anyString(), any(), any(), anyString(), any(), any(), any(), anyString());
+        // 旧行退出当前有效集合，新行指向它
+        verify(repository).deactivate(9100L);
+        verify(repository).insert(eq("ELECTRICITY"), any(), any(), eq("kWh"), any(), eq(9100L), any(), anyString());
     }
 
     @Test

@@ -18,6 +18,7 @@ import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * S2-E05 新增生效价、S2-E06 原价更正。
@@ -79,11 +80,23 @@ public class EnergyPriceWriteService {
 
     private PriceWriteResult doCreate(CreateRequest request) {
         assertWorkshopExists(request.workshopId());
-        assertNoDuplicate(request.energyType(), request.workshopId(), request.effectiveDate(), null);
+
+        // 同一天同范围重复录入不再拒绝，改为「以新录的为准」：旧行退出当前有效集合，
+        // 新行承接匹配。这是「更正原价格」停用后录错价的唯一出路——记错电价重录一遍
+        // 即可，不必先去把原行删掉，那条路本身还要按对象逐个解释。
+        //
+        // 旧行不删、不丢字段，只是 is_current 置 0，`includeHistory` 仍查得到；
+        // 若这次录入是承接某条被替换的行，顺手记下 supersedes_price_id，链路不断。
+        Optional<PriceRow> replaced = repository
+                .currentAt(request.energyType(), request.workshopId(), request.effectiveDate());
+        if (replaced.isPresent()) {
+            repository.deactivate(replaced.get().priceId());
+        }
 
         long priceId = repository.insert(request.energyType(), request.workshopId(),
                 request.effectiveDate(), request.unitCode(), request.unitPrice(),
-                null, request.reason(), request.operatorName());
+                replaced.map(PriceRow::priceId).orElse(null),
+                request.reason(), request.operatorName());
 
         Map<String, Object> after = snapshot(request);
         changeLog.insert(new ChangeLogWrite(OBJECT_TYPE, String.valueOf(priceId), "CREATE",

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, ENERGY_SCOPE_LABELS, ENERGY_TYPES, api } from '../../lib/api';
 import type {
-  AffectedScope, CostingStatus, EnergyPricePageResult, EnergyPriceSummary, EnergyType, WorkshopOption,
+  AffectedScope, CostingStatus, EnergyPricePageResult, EnergyType, WorkshopOption,
 } from '../../lib/api';
 import { formatPrice, priceError } from './energyPriceFormat';
 import { today } from '../../lib/dataClock';
@@ -16,13 +16,14 @@ import './energy.css';
  *   <li>「某天该用哪个价」——选定车间与用能日后的匹配结果，专用优先、无则回退通用。</li>
  * </ul>
  *
- * <p>录错价不改行：走「更正原价格」，原值原样留在历史里。价格是核算依据，
- * 改掉它会让已经算过的账无法复算。</p>
+ * <p>录错价不改行：同一天同范围再录一次，新价生效、旧价自动留档（2026-12-03 起
+ * 不再提供「更正原价格」）。价格是核算依据，改掉它会让已经算过的账无法复算——
+ * 而已经算过的账本来也不会因为改价而变。</p>
  */
 
 const OPERATOR_STORAGE_KEY = 'en-operator-name';
 
-/** 更正后受影响区间的核算状态。三值来自接口校验，未知值原样回退，不吞信息。 */
+/** 登记价格后受影响区间的核算状态。三值来自接口校验，未知值原样回退，不吞信息。 */
 const CORRECTION_STATUS_LABELS: Record<string, string> = {
   PENDING: '该区间需重新核算',
   COMPLETE: '该区间已核算',
@@ -146,9 +147,8 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
     reload(1);
   };
 
-  // 表格只列价、不再挂操作列，所以「哪几条还能改」必须由这里备齐：只取当前有效的行，
-  // 已更正的历史行是只读的审计痕迹，不能在弹窗里选到、再改一次。
-  const changeable = (data?.items ?? []).filter(row => row.current);
+  // 「更正原价格」已停用（2026-12-03）：已算过的账不会因改价而变，改价只会让查价页
+  // 与成本页对不上。录错价的出路改为「新增」，同一天同范围直接覆盖，旧行自动留档。
 
   return (
     <div className="en-price">
@@ -183,7 +183,7 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
         <label className="en-checkbox">
           <input type="checkbox" checked={filters.includeHistory}
             onChange={event => { setFilters({...filters, includeHistory: event.target.checked}); setPage(1); }} />
-          <span>含被更正的旧价格</span>
+          <span>含已失效的旧价格</span>
         </label>
         <button type="button" className="button button-primary en-add" onClick={() => setDialogOpen(true)}>
           维护价格
@@ -305,7 +305,7 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
                 <td>
                   {row.current
                     ? <span className="en-badge en-badge-current">当前有效</span>
-                    : <span className="en-badge">已被更正</span>}
+                    : <span className="en-badge">已失效</span>}
                 </td>
                 <td>{row.operatorName ?? '—'}</td>
               </tr>
@@ -324,7 +324,7 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
       </div>
 
       {dialogOpen && (
-        <PriceDialog workshops={workshops} changeable={changeable}
+        <PriceDialog workshops={workshops}
           onClose={() => setDialogOpen(false)} onSaved={handleSaved} />
       )}
     </div>
@@ -333,29 +333,25 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
 
 interface PriceDialogProps {
   workshops: WorkshopOption[];
-  /** 当前有效、可以被更正的价格；弹窗里直接选一条进入更正模式。 */
-  changeable: EnergyPriceSummary[];
   onClose: () => void;
   onSaved: (message: string, scope: AffectedScope, status: CostingStatus) => void;
 }
 
 /**
- * 新增与更正共用一个弹窗：两者字段相同，差别只在「从空白开始」还是「从原价带出」，
- * 以及提交走哪个接口。分成两个组件会把同一套校验写两遍。
+ * 登记能源价格。
  *
- * <p>入口也合并了：列表不再为每行配一个「更正」按钮，改价先进这个弹窗，
- * 在「维护方式」里选一条已有价格。这样删除列表操作列之后，改价的路径不但没丢，
- * 反而只剩一条——登记和更正不会因为点错位置而走岔。</p>
+ * <p>只有「新增」一种模式：2026-12-03 起「更正原价格」停用。理由是已算过的账不会因为
+ * 改价而变（核算把当时的价快照存在分摊行里），改完会出现「查价页显示 0.85、11-19
+ * 那张单仍按 0.80 算」的不一致，而且没有任何提示。</p>
+ *
+ * <p>录错价的出路是「重录一遍」：同一天同范围允许再录，后录入的生效，旧行自动留档。
+ * 这比先找原价再改少一步，也不会漏改。</p>
  */
-function PriceDialog({workshops, changeable, onClose, onSaved}: PriceDialogProps) {
-  const [selectedId, setSelectedId] = useState('');
-  const origin = changeable.find(row => row.priceId === selectedId) ?? null;
-  const correcting = origin !== null;
+function PriceDialog({workshops, onClose, onSaved}: PriceDialogProps) {
   const [energyType, setEnergyType] = useState<EnergyType>('ELECTRICITY');
   const [workshopId, setWorkshopId] = useState<string>('');
   const [effectiveDate, setEffectiveDate] = useState(today());
   const [unitPrice, setUnitPrice] = useState('');
-  const [reason, setReason] = useState('');
   const [operatorName, setOperatorName] = useState(rememberedOperator());
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -363,36 +359,12 @@ function PriceDialog({workshops, changeable, onClose, onSaved}: PriceDialogProps
 
   const unit = ENERGY_TYPES.find(item => item.code === energyType)?.unit ?? '';
 
-  const scopeLabel = (id: string | null) =>
-    id ? (workshops.find(item => item.id === id)?.name ?? `车间 ${id}`) : '通用';
-
-  /** 切换维护方式：选中已有价就带出它的四个字段，退回「新增」则清空成一张白纸。 */
-  const pick = (id: string) => {
-    setSelectedId(id);
-    setFieldErrors({});
-    setFailure(null);
-    setReason('');
-    const row = changeable.find(item => item.priceId === id);
-    if (row) {
-      setEnergyType(row.energyType);
-      setWorkshopId(row.workshopId ?? '');
-      setEffectiveDate(row.effectiveDate);
-      setUnitPrice(row.unitPriceYuanPerUnit);
-      return;
-    }
-    setEnergyType('ELECTRICITY');
-    setWorkshopId('');
-    setEffectiveDate(today());
-    setUnitPrice('');
-  };
-
   const submit = () => {
     const errors: Record<string, string> = {};
     const priceProblem = priceError(unitPrice);
     if (priceProblem) errors.unitPriceYuanPerUnit = priceProblem;
     if (!effectiveDate) errors.effectiveDate = '生效日期为必填项。';
     if (!operatorName.trim()) errors.operatorName = '经办人为必填项。';
-    if (correcting && !reason.trim()) errors.reason = '更正原因不得为空，该内容将写入变更记录。';
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
@@ -410,89 +382,30 @@ function PriceDialog({workshops, changeable, onClose, onSaved}: PriceDialogProps
       setFailure(cause instanceof ApiError ? cause.message : '保存失败，请稍后重试。');
     };
 
-    if (origin) {
-      api.correctEnergyPrice(origin.priceId, {
-        energyType,
-        // 空字符串即"改为通用范围"，必须显式传 null，漏传会被当成"范围不变"。
-        workshopId: workshopId || null,
-        effectiveDate,
-        unitCode: unit,
-        unitPriceYuanPerUnit: unitPrice.trim(),
-      }, {requestId, operatorName: operatorName.trim(), expectedVersion: origin.version, reason: reason.trim()})
-        .then(result => {
-          const scope = result.data.affectedScope;
-          const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
-          done(`已更正：原价格 ${result.data.previousPriceId} 不再适用，新价格 ${result.data.priceId} 自 ${range} 起用；`
-            + `${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`,
-            scope, result.data.status);
-        })
-        .catch(fail);
-    } else {
-      api.createEnergyPrice({
-        energyType,
-        workshopId: workshopId || null,
-        effectiveDate,
-        unitCode: unit,
-        unitPriceYuanPerUnit: unitPrice.trim(),
-      }, {requestId, operatorName: operatorName.trim()})
-        .then(result => {
-          const scope = result.data.affectedScope;
-          const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
-          done(`已新增价格 ${result.data.priceId}，自 ${range} 起用；`
-            + `${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`
-            + '已经算过的历史成本仍按原价格，不会跟着变。', scope, result.data.status);
-        })
-        .catch(fail);
-    }
+    api.createEnergyPrice({
+      energyType,
+      workshopId: workshopId || null,
+      effectiveDate,
+      unitCode: unit,
+      unitPriceYuanPerUnit: unitPrice.trim(),
+    }, {requestId, operatorName: operatorName.trim()})
+      .then(result => {
+        const scope = result.data.affectedScope;
+        const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
+        done(`已登记价格 ${result.data.priceId}，自 ${range} 起用；`
+          + `${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`
+          + '已经算过的历史成本仍按原价格，不会跟着变。', scope, result.data.status);
+      })
+      .catch(fail);
   };
 
   return (
-    <div className="en-overlay" role="dialog" aria-modal="true" aria-label={correcting ? '更正原价格' : '新增价格'}>
+    <div className="en-overlay" role="dialog" aria-modal="true" aria-label="登记能源价格">
       <div className="en-dialog">
         <header>
-          <h3>{correcting ? '更正原价格' : '新增价格'}</h3>
+          <h3>登记能源价格</h3>
           <button type="button" className="en-close" aria-label="关闭" onClick={onClose}>×</button>
         </header>
-
-        {/* 登记与更正都从这里进：选「新增一条价格」是白纸，选某一条是把它的现值带出来。
-            列表里已经不挂更正按钮，这是改价的唯一入口，所以放在最前面，不藏在角落。
-            它决定下面这张表单是新登记还是改旧的，与字段不同层级，用一条分隔线隔开，
-            免得被当成第一个待填字段。 */}
-        <div className="en-mode">
-          <label className="en-field">
-            <span>维护方式</span>
-            <select value={selectedId} onChange={event => pick(event.target.value)}>
-              <option value="">新增一条价格</option>
-              {changeable.length > 0 && (
-                <optgroup label="更正已有价格">
-                  {changeable.map(row => (
-                    <option key={row.priceId} value={row.priceId}>
-                      {ENERGY_TYPES.find(item => item.code === row.energyType)?.label ?? row.energyType}
-                      {' · '}{scopeLabel(row.workshopId)}
-                      {' · '}{formatPrice(row.unitPriceYuanPerUnit)} 元/{row.unitCode}
-                      {' · '}{row.effectiveDate} 起
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-            <em className="en-hint">
-              {correcting
-                ? '要改登记新价，请在上面选回「新增一条价格」。'
-                : changeable.length > 0
-                  ? `当前可改的有效价 ${changeable.length} 条；选一条即进入更正，原价留档、需填原因。`
-                  : '当前没有可更正的价格，本次为首次登记。'}
-            </em>
-          </label>
-        </div>
-
-        {correcting && origin && (
-          <div className="en-origin">
-            <p>原价格 {origin.priceId}：{formatPrice(origin.unitPriceYuanPerUnit)} 元/{origin.unitCode}，
-              自 {origin.effectiveDate} 起用，{ENERGY_SCOPE_LABELS[origin.scope]}。</p>
-            <p className="en-muted">保存后旧价格会留在历史里，只是不再适用，不会被删掉。</p>
-          </div>
-        )}
 
         <div className="en-form">
           <label className="en-field">
@@ -527,21 +440,13 @@ function PriceDialog({workshops, changeable, onClose, onSaved}: PriceDialogProps
               onChange={event => setOperatorName(event.target.value)} />
             {fieldErrors.operatorName && <em className="en-field-error">{fieldErrors.operatorName}</em>}
           </label>
-          {correcting && (
-            <label className="en-field en-field-wide">
-              <span>更正原因</span>
-              <textarea rows={2} value={reason} placeholder="说明为什么要改，例如：核对约定价格后更正原录入值"
-                onChange={event => setReason(event.target.value)} />
-              {fieldErrors.reason && <em className="en-field-error">{fieldErrors.reason}</em>}
-            </label>
-          )}
         </div>
 
-        {/* 只留一条提醒，说的是「保存后会发生什么」+「单价填什么」两件事，
-            各一句。原来是三句叠在一起，读者要拆开才知道哪句是口径、哪句是后果。 */}
+        {/* 只留一条提醒，说两件事：这条价怎么生效、单价填什么。
+            顺带交代「同一天再录一次会覆盖」——这是录错价唯一的修正方式，
+            不写出来，用户会以为又录重了。 */}
         <p className="en-dialog-note">
-          {correcting ? '保存后旧价留档不再适用，受影响的成本需重新核算。'
-            : '按用能日生效，已算过的历史成本不受影响。'}
+          按用能日生效，已算过的历史成本不受影响；同一天同范围再录一次会覆盖旧价。
           {' '}
           单价填<strong>账单总额 ÷ 用量</strong>。
         </p>
@@ -551,7 +456,7 @@ function PriceDialog({workshops, changeable, onClose, onSaved}: PriceDialogProps
         <footer>
           <button type="button" className="button" onClick={onClose} disabled={saving}>取消</button>
           <button type="button" className="button button-primary" onClick={submit} disabled={saving}>
-            {saving ? '保存中…' : correcting ? '确认更正' : '保存'}
+            {saving ? '保存中…' : '保存'}
           </button>
         </footer>
       </div>

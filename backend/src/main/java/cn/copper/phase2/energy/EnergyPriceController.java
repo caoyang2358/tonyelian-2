@@ -2,7 +2,6 @@ package cn.copper.phase2.energy;
 
 import cn.copper.phase2.common.ApiResponse;
 import cn.copper.phase2.energy.EnergyModels.EnergyPricePage;
-import cn.copper.phase2.energy.EnergyModels.PriceCorrectionResult;
 import cn.copper.phase2.energy.EnergyModels.PriceWriteResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -55,10 +54,15 @@ public class EnergyPriceController {
         return ApiResponse.success(writeService.create(body));
     }
 
-    /** E06：更正原价格；原行保留并退出当前有效集合，新行承接后续匹配。 */
-    @PostMapping("/{priceId}/corrections")
-    public ApiResponse<PriceCorrectionResult> correct(@PathVariable String priceId,
-                                                      @RequestBody JsonNode body) {
-        return ApiResponse.success(writeService.correct(priceId, body));
-    }
+    /**
+     * E06「更正原价格」已于 2026-12-03 停用，接口撤下。
+     *
+     * <p>理由：已算过的账不会因为改价而变——核算把当时的价快照存在分摊行里。
+     * 于是改完价会出现「查价页显示 0.85、11-19 那张单仍按 0.80 算」的不一致，
+     * 而且没有任何提示。与其修这个不一致，不如关掉这条会制造不一致的路。</p>
+     *
+     * <p>录错价的出路改走「新增」：同一天同范围允许再录一条，后录入的生效（见
+     * {@link EnergyPriceWriteService#create}）。旧值仍在库里，只是不再被取用。
+     * 服务层的 {@code correct} 保留未删，历史更正痕迹（#5）仍可读。</p>
+     */
 }
