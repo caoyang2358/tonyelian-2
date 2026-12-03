@@ -49,17 +49,89 @@ export function CostingRunsPanel({preset, onPresetUsed}: {
 
   return (
     <div className="en-cost en-runs">
-      {/* 用独立的块级说明类，不复用 .en-notice：后者是 flex，为「一句话 + 一个按钮」设计，
-          装多句说明会把文本拆成各自独立的 flex 项。 */}
-      <p className="en-run-note">
-        重新核算将按当前数据整体重算成本，并生成一条新记录。提交后即时返回，无需排队；
-        中途出错则整批不写入，不会产生部分结果。同一时间仅最近一次核算结果有效。
-      </p>
+      {/* 顺序回答三件事：现在的成本是哪次算的 → 要不要重算 → 以前算过几次。
+          原来开头是一段 60 字的流程说明，读完还不知道「当前成本可不可信」；
+          现在第一屏就是结论。 */}
+      <CurrentRunCard current={current} ready={currentReady} />
 
       <RecalcForm onDone={() => loadCurrent()} preset={preset} onPresetUsed={onPresetUsed} />
 
       <RunLookup current={current} currentReady={currentReady} materialNames={materialNames} />
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ 当前成本
+
+/**
+ * 「当前成本」结论卡。
+ *
+ * <p>这一页最先要回答的是「现在账上的成本是哪次算的、可不可信」，而不是「怎么点重算」。
+ * 原来页首是一段 60 字流程说明，读完仍不知道当前结果的状态，所以改成一张结论卡。</p>
+ */
+function CurrentRunCard({current, ready}: {current: CostRunSummary | null; ready: boolean}) {
+  // 摘要里只有批次、状态、完成时间；经办人与原因要从运行详情取一次。
+  // 与其在卡上留两个「—」，不如多请求一次把它们填实——这两项是判断「这次重算该不该信」的依据。
+  const [detail, setDetail] = useState<CostRunDetail | null>(null);
+  const id = current?.costRunId ?? null;
+  useEffect(() => {
+    if (!id) { setDetail(null); return; }
+    let alive = true;
+    api.costingRun(id)
+      .then(result => { if (alive) setDetail(result.data); })
+      .catch(() => { if (alive) setDetail(null); });
+    return () => { alive = false; };
+  }, [id]);
+
+  if (!ready) return <p className="en-hint">读取当前成本…</p>;
+
+  if (!current || current.costRunId == null) {
+    return (
+      <section className="en-summary">
+        <p className="en-summary-label">当前成本</p>
+        <p className="en-summary-amount en-summary-amount-na">尚未核算</p>
+        <p className="en-summary-line">
+          订单一栏的「估算毛利」与库存页的账面金额都取自核算结果，因此现在只显示数量、不显示金额。
+          在下方点「开始重算」即可生成第一次结果。
+        </p>
+      </section>
+    );
+  }
+
+  const complete = current.status === 'COMPLETED';
+  return (
+    <section className="en-summary">
+      <div className="en-summary-head">
+        <p className="en-summary-label">当前成本</p>
+        <span className={`en-state en-state-${complete ? 'ok' : 'warn'}`}>
+          {complete ? '已算全' : labelOf(RUN_STATUS_LABELS, current.status)}
+        </span>
+      </div>
+      {/* 主位给「这次算到什么时候」而不是批次号：批次号是审计编号，放大当标题读起来
+          像在强调一个没有业务含义的序号。时间才是「数据新不新」的判断依据，批次跟在旁边。 */}
+      <p className="en-summary-amount en-summary-date">
+        {current.completedAt ? current.completedAt.replace('T', ' ').slice(0, 16) : '—'}
+      </p>
+      <p className="en-summary-line">
+        {complete
+          ? '订单盈亏与库存价值里的金额都来自这次核算。数据补齐或价格改动后，需在这里重算才会更新。'
+          : '这次核算有缺失项，金额只覆盖已能归集的部分；补齐后可重算。'}
+      </p>
+      <dl className="en-summary-facts">
+        <div>
+          <dt>核算批次</dt>
+          <dd>第 {current.costRunId} 次</dd>
+        </div>
+        <div>
+          <dt>经办人</dt>
+          <dd>{detail?.operatorName ?? '—'}</dd>
+        </div>
+        <div className="en-fact-wide">
+          <dt>重算原因</dt>
+          <dd>{detail?.reason ?? '—'}</dd>
+        </div>
+      </dl>
+    </section>
   );
 }
 
@@ -130,10 +202,8 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
   return (
     <section className="en-run-form">
       <header className="en-run-form-head">
-        <h3>重新核算成本</h3>
-        <p>
-          核算范围由系统按来源自动追溯，此处仅可缩小范围，不能指定金额；日期留空表示重算全部历史。
-        </p>
+        <h3>重算成本</h3>
+        <p>日期留空即重算全部。范围由系统按数据来源自动追溯，这里只能缩小，不能指定金额。</p>
       </header>
 
       <div className="en-run-fields">
@@ -146,8 +216,8 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
           <input type="date" value={to} onChange={event => { setTo(event.target.value); touch(); }} />
         </label>
         <label className="en-field en-field-wide">
-          <span>重算原因（必填）</span>
-          <input value={reason} placeholder="例如：补录 11-18 铜板投料金额后重算"
+          <span>原因（必填，会记进这次记录）</span>
+          <input value={reason} placeholder="例如：补录 11-18 铜板投料金额"
                  onChange={event => { setReason(event.target.value); touch(); }} />
         </label>
         <label className="en-field">
@@ -158,7 +228,7 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
       </div>
 
       <details className="en-run-advanced">
-        <summary>指定物料或订单范围（可选）</summary>
+        <summary>只重算指定物料或订单（可选）</summary>
         <div className="en-run-fields">
           <label className="en-field">
             <span>物料编号，逗号分隔</span>
@@ -171,7 +241,7 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
                    onChange={event => { setOrderIds(event.target.value); touch(); }} />
           </label>
         </div>
-        <p className="en-hint">此处需填写系统内部编号，仅排查个别物料时使用。</p>
+        <p className="en-hint">填的是系统内部编号，只有排查个别物料时才需要。</p>
       </details>
 
       {error && <p className="en-error" role="alert">{error}</p>}
@@ -182,23 +252,23 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
             <>
               <button type="button" className="button button-small en-run-confirm"
                       onClick={submit} disabled={submitting}>
-                {submitting ? '核算中…' : '确认，开始核算'}
+                {submitting ? '重算中…' : '确认重算'}
               </button>
               <button type="button" className="button button-small" onClick={() => setArmed(false)}
                       disabled={submitting}>
                 取消
               </button>
-              <span className="en-hint">将新增一条核算记录；上一次的记录与结果保留，不被覆盖。</span>
+              <span className="en-hint">上一次的记录与结果会保留，不会被覆盖。</span>
             </>
           )
           : (
             <>
               <button type="button" className="button button-small button-primary"
                       onClick={() => { setError(null); setArmed(true); }} disabled={submitting}>
-                重新核算
+                开始重算
               </button>
               <span className="en-hint">
-                仅重算成本与分摊，不会重复生成投料、产出或领用。需二次确认，以免误生成记录。
+                只重算成本与分摊，不会新增投料、产出或领用记录。
               </span>
             </>
           )}
@@ -276,8 +346,8 @@ function RunLookup({current, currentReady, materialNames}: {
   return (
     <section className="en-run-lookup">
       <header className="en-run-form-head">
-        <h3>查询核算记录</h3>
-        <p>输入记录号可查阅任一次核算的核算范围、数据来源与结果。</p>
+        <h3>历次核算</h3>
+        <p>每次重算都会留下一条记录。可按编号查任一次的范围与结果。</p>
       </header>
 
       <div className="en-toolbar">
@@ -295,20 +365,18 @@ function RunLookup({current, currentReady, materialNames}: {
           <button type="button" className="button button-small en-run-current"
                   onClick={() => void open(String(current.costRunId))}
                   disabled={loading || detail?.costRunId === current.costRunId}>
-            查看最近一次 #{current.costRunId}
+            回到最近一次 #{current.costRunId}
           </button>
         )}
         {currentReady && !current?.costRunId && (
-          <span className="en-hint">尚无核算记录。完成一次重新核算后即可查询。</span>
+          <span className="en-hint">还没有核算记录。完成一次重算后即可查询。</span>
         )}
       </div>
 
       {error && <p className="en-error" role="alert">{error}</p>}
       {detail && <RunDetailCard run={detail} materialNames={materialNames} onOpen={id => void open(id)} />}
       {!detail && !error && (
-        <p className="en-notice">
-          暂无可查看的记录。执行一次重新核算，或输入记录号，此处将显示核算范围、结果与缺失项。
-        </p>
+        <p className="en-notice">没有可显示的结果。先在上方重算一次，或输入记录号查询。</p>
       )}
     </section>
   );
@@ -328,8 +396,8 @@ function RunDetailCard({run, materialNames, onOpen}: {
             <span>{labelOf(TRIGGER_TYPE_LABELS, run.triggerType)}</span>
             {/* 后端 retryable 的语义是「补齐后可再算」，本版没有重试按钮，别让人去找。 */}
             {run.retryable && (
-              <span className="en-badge en-badge-partial" title="补齐缺失项后重新核算即可">
-                可重新核算
+              <span className="en-badge en-badge-partial" title="补齐缺失项后重算即可">
+                补齐后可重算
               </span>
             )}
           </p>

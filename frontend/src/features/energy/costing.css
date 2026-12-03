@@ -69,6 +69,19 @@
    同一套宽度会把标签折成两行、把网格撑高。只放宽订单这张单，不动结算单的节律。 */
 .en-order-sheet .en-summary-facts dt { flex: 0 0 92px; }
 
+/* 「当前成本」卡：标签与状态一行两端。状态贴着标签走，读起来是「当前成本 · 已算全」，
+   而不是先看见一个孤零零的徽标再去猜它修饰什么。 */
+/* 这一格放的是日期不是金额，34px 的金额字号会把数字撑成两截。
+   收到 26px 并把字距放开一点，让它读成一个时刻而不是一个数。 */
+.en-summary-date { font-size: 26px; letter-spacing: 0; }
+
+.en-summary-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
 /* 库存价值抽屉的三行信息（数量 / 已占用 / 可用）：每行整宽。
    两列排布时第二、第三个数的金额与小字会挤在同一条线上，读不出哪个数属于哪一行。 */
 .en-order-sheet .en-summary-facts.en-facts-stack { grid-template-columns: minmax(0, 1fr); }
