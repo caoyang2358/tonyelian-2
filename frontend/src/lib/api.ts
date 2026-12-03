@@ -1974,7 +1974,7 @@ export interface CostEnergyPool {
   costRunId: string | null;
   status: string;
   completedAt: string | null;
-  /** 本批次没有去向记录时为 false：页面显示「该批次未记录去向」，不显示四个 0。 */
+  /** 本批次没有去向记录时为 false：不返回四个 0 让人读成「没有投入」。 */
   available: boolean;
   reason: string | null;
   rule: EnergyAllocationRule | null;
