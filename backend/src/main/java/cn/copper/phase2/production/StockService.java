@@ -71,6 +71,15 @@ public class StockService {
                                        String sourceType, String sourceId, int sourceLineNo,
                                        String requestId, LocalDate businessDate, BigDecimal deltaTon,
                                        String operatorName, String reason, Long correctsMovementId) {
+        return postMovement(materialId, movementType, orderId, taskId, sourceType, sourceId, sourceLineNo,
+                requestId, businessDate, deltaTon, operatorName, reason, correctsMovementId, null);
+    }
+
+    public MovementResult postMovement(long materialId, String movementType, Long orderId, Long taskId,
+                                       String sourceType, String sourceId, int sourceLineNo,
+                                       String requestId, LocalDate businessDate, BigDecimal deltaTon,
+                                       String operatorName, String reason, Long correctsMovementId,
+                                       Long workshopId) {
         BalanceSnapshot before = lockBalance(materialId);
         BigDecimal after = before.physicalTon().add(deltaTon);
         if (deltaTon.signum() < 0 && !"DELIVERY".equals(movementType)) {
@@ -94,7 +103,9 @@ public class StockService {
                     "库存实物不足，无法完成本次扣减。", Map.of("conflicts", conflicts));
         }
         // 车间随任务落库：不合格回库要能直接答出「哪个车间产出的」，不必再反查产出记录。
-        Long workshopId = resolveWorkshopId(taskId, sourceId);
+        if (workshopId == null) {
+            workshopId = resolveWorkshopId(taskId, sourceId);
+        }
         jdbc.update("""
                 INSERT INTO p2_stock_movement
                     (material_id, order_id, task_id, workshop_id, movement_type, source_type, source_id,

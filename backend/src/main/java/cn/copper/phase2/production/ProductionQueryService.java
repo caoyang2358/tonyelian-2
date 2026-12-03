@@ -316,6 +316,7 @@ public class ProductionQueryService {
                                            String actualTo, String source, Integer page,
                                            Integer pageSize) {
         validateRecordType(recordType);
+        recordType = recordType == null || recordType.isBlank() ? null : recordType;
         if (source != null && !source.isBlank()
                 && !ProductionTypes.SOURCE_PLANNED.equals(source)
                 && !ProductionTypes.SOURCE_UNPLANNED.equals(source)) {
@@ -326,7 +327,7 @@ public class ProductionQueryService {
                 recordType, taskId, productionGroupId, workshopId, orderId,
                 ProductionTypes.parseDate("actualFrom", actualFrom, false),
                 ProductionTypes.parseDate("actualTo", actualTo, false),
-                source, pageSpec.page(), pageSpec.pageSize());
+                source == null || source.isBlank() ? null : source, pageSpec.page(), pageSpec.pageSize());
         List<ProductionRepository.TimelineRow> rows = repo.timeline(filter,
                 pageSpec.pageSize(), (int) ((pageSpec.page() - 1) * pageSpec.pageSize()));
         long total = repo.countTimeline(filter);
@@ -375,7 +376,7 @@ public class ProductionQueryService {
         item.put("operatorName", row.operatorName());
         item.put("startedAt", ProductionTypes.time(row.startedAt()));
         item.put("stoppedAt", ProductionTypes.time(row.stoppedAt()));
-        item.put("source", row.taskId() == null ? ProductionTypes.SOURCE_UNPLANNED
+        item.put("source", row.unplanned() ? ProductionTypes.SOURCE_UNPLANNED
                 : ProductionTypes.SOURCE_PLANNED);
         if (row.groupId() != null) {
             ProductionRepository.GroupRow group = repo.findGroup(row.groupId());
@@ -448,7 +449,7 @@ public class ProductionQueryService {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("recordType", actualType);
         data.put("recordId", ProductionTypes.id(outputId));
-        data.put("original", factSnapshot(row));
+        data.put("original", originalSnapshot("P2_OUTPUT_RECORD", outputId, factSnapshot(row)));
         data.put("current", factSnapshot(row));
         data.put("version", row.version());
         data.put("voidedAt", ProductionTypes.time(row.voidedAt()));
@@ -492,7 +493,7 @@ public class ProductionQueryService {
         snapshot.put("inputQuantityTon", ProductionTypes.ton(row.inputTon()));
         snapshot.put("materialAmountYuan", ProductionTypes.yuan(row.materialAmountYuan()));
         snapshot.put("operatorName", row.operatorName());
-        data.put("original", snapshot);
+        data.put("original", originalSnapshot("P2_PLATE_INPUT", inputId, snapshot));
         data.put("current", snapshot);
         data.put("version", row.version());
         data.put("corrections", changeLogs("P2_PLATE_INPUT", inputId));
@@ -522,7 +523,7 @@ public class ProductionQueryService {
         snapshot.put("receivedAt", ProductionTypes.time(row.receivedAt()));
         snapshot.put("releaseReason", row.releaseReason());
         snapshot.put("operatorName", row.operatorName());
-        data.put("original", snapshot);
+        data.put("original", originalSnapshot("P2_ROD_HANDOVER", handoverId, snapshot));
         data.put("current", snapshot);
         data.put("version", row.version());
         data.put("handoverState", handoverState(row));
@@ -578,6 +579,19 @@ public class ProductionQueryService {
         snapshot.put("reason", row.reason());
         snapshot.put("operatorName", row.operatorName());
         return snapshot;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> originalSnapshot(String objectType, long objectId,
+                                                  Map<String, Object> current) {
+        List<Map<String, Object>> logs = changeLogs(objectType, objectId);
+        for (int index = logs.size() - 1; index >= 0; index--) {
+            Object before = logs.get(index).get("before");
+            if (before instanceof Map<?, ?>) {
+                return new LinkedHashMap<>((Map<String, Object>) before);
+            }
+        }
+        return current;
     }
 
     private List<Map<String, Object>> changeLogs(String objectType, long objectId) {

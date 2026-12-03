@@ -151,8 +151,10 @@ public class DayStatusService {
         if (body.get("requestId") == null || String.valueOf(body.get("requestId")).isBlank()) {
             throw BusinessException.invalid("requestId", "请求编号为必填项。");
         }
+        Map<String, Object> targeted = new java.util.LinkedHashMap<>(body);
+        targeted.put("_target:workshopDay", workshopId + ":" + actualDateParam);
         return idempotency.execute(String.valueOf(body.get("requestId")),
-                "PRODUCTION_DAY_RECORD_COMPLETION", body, Map.class,
+                "PRODUCTION_DAY_RECORD_COMPLETION", targeted, Map.class,
                 () -> confirmDayTx(workshopId, actualDateParam, body));
     }
 
@@ -328,7 +330,9 @@ public class DayStatusService {
                     "REVIEW:" + row.outputId(), actualDate, rejected, operatorName,
                     "不合格品回炉作原料（核对确认）", null).movementId();
         }
-        jdbc.update("""
+        // 条件更新必须命中一行：命中 0 行说明这条产出已被别人核对过（或已作废），
+        // 此时若继续写归属与承诺，就会把同一批产量重复记到订单上。
+        int updated = jdbc.update("""
                 UPDATE p2_output_record
                 SET movement_id = ?, rejected_movement_id = ?, rejected_quantity_ton = ?,
                     input_quantity_ton = ?, review_state = 'CONFIRMED', reviewed_by = ?,
@@ -336,6 +340,14 @@ public class DayStatusService {
                 WHERE output_id = ? AND review_state = 'PENDING'
                 """, qualifiedMovementId, rejectedMovementId, rejected, inputTon, operatorName,
                 StockService.now(), row.outputId());
+        if (updated != 1) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "该条产出已被核对或已作废，请刷新后重试。");
+        }
+        if (row.materialId() != null && row.materialId() != materialIdByCode("COPPER-ROD-PHI8")
+                && qualified.compareTo(BigDecimal.ZERO) > 0) {
+            allocatePendingWireAllocations(row, qualified, operatorName);
+        }
         if (row.taskId() != null && qualified.compareTo(BigDecimal.ZERO) > 0) {
             allocateDirectOutputOrder(row, qualified, operatorName);
             BigDecimal fulfilled = BigDecimal.ZERO;
@@ -385,12 +397,57 @@ public class DayStatusService {
                 allocated, allocated, operatorName);
     }
 
+    /** 核对铜丝称重时按称重阶段保存的意图写订单归属，并受订单剩余量限制。 */
+    private void allocatePendingWireAllocations(ProductionRepository.OutputRow row,
+                                                BigDecimal qualified, String operatorName) {
+        if (row.allocationReferences() == null || row.allocationReferences().isBlank()) {
+            return;
+        }
+        try {
+            var nodes = cn.copper.phase2.common.Json.MAPPER.readTree(row.allocationReferences());
+            BigDecimal total = BigDecimal.ZERO;
+            for (var node : nodes) {
+                long orderId = Long.parseLong(node.path("orderId").asText());
+                long taskId = Long.parseLong(node.path("taskId").asText());
+                BigDecimal requested = new BigDecimal(node.path("quantityTon").asText());
+                ProductionRepository.OrderRow order = repo.lockOrder(orderId);
+                if (order == null || !"PENDING".equals(order.deliveryResult())
+                        || order.wireMaterialId() != row.materialId()) {
+                    continue;
+                }
+                BigDecimal applied = requested.min(repo.orderRemainingTon(order))
+                        .min(qualified.subtract(total).max(BigDecimal.ZERO));
+                if (applied.signum() <= 0) {
+                    continue;
+                }
+                jdbc.update("""
+                        INSERT INTO p2_stock_reservation
+                            (material_id, order_id, task_id, source_type, source_id, reserved_quantity_ton)
+                        VALUES (?, ?, ?, 'DIRECT_OUTPUT', ?, ?)
+                        """, row.materialId(), orderId, taskId, "WIRE_OUTPUT:" + row.outputId(), applied);
+                long reservation = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+                jdbc.update("""
+                        INSERT INTO p2_finished_allocation
+                            (order_id, material_id, output_id, reservation_id, source_type,
+                             original_quantity_ton, allocated_quantity_ton, operator_name)
+                        VALUES (?, ?, ?, ?, 'DIRECT_OUTPUT', ?, ?, ?)
+                        """, orderId, row.materialId(), row.outputId(), reservation,
+                        applied, applied, operatorName);
+                total = total.add(applied);
+            }
+        } catch (Exception error) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "待核对归属意图格式错误，无法完成订单归属。");
+        }
+    }
+
     /**
      * 重新核对后应回库的不合格量变小时，冲销多回的部分：从最近一条已核对产出往前扣，
      * 并对原回库流水写负数更正，保证「不合格量 = 投入 − 合格」在重新核对后仍然成立。
      */
     private void clawBackRejected(ProductionRepository.OutputRow row, LocalDate actualDate,
                                   BigDecimal amount, String operatorName) {
+        boolean shared = row.taskId() == null && row.groupId() == null;
         String owner = row.taskId() != null ? "task_id" : "production_group_id";
         Object ownerValue = row.taskId() != null ? row.taskId() : row.groupId();
         long inputMaterialId = row.materialId() != null
@@ -398,15 +455,20 @@ public class DayStatusService {
                 ? materialIdByCode("COPPER-PLATE") : materialIdByCode("COPPER-ROD-PHI8");
         record Posted(long outputId, BigDecimal rejected, Long movementId) {
         }
-        List<Posted> rows = jdbc.query("""
-                SELECT output_id, rejected_quantity_ton, rejected_movement_id FROM p2_output_record
-                WHERE""" + " " + owner + " = ? AND actual_date = ? AND voided_at IS NULL"
-                        + " AND record_type = 'QUALIFIED_OUTPUT' AND review_state = 'CONFIRMED'"
-                        + " ORDER BY output_id DESC",
+        List<Object> args = new ArrayList<>();
+        String scope = shared ? sharedOutputScope("o", sharedTaskIds(row), args) : "o." + owner + " = ?";
+        if (!shared) {
+            args.add(ownerValue);
+        }
+        args.add(Date.valueOf(actualDate));
+        List<Posted> rows = jdbc.query("SELECT o.output_id, o.rejected_quantity_ton, o.rejected_movement_id"
+                        + " FROM p2_output_record o WHERE " + scope
+                        + " AND o.actual_date = ? AND o.voided_at IS NULL"
+                        + " AND o.record_type = 'QUALIFIED_OUTPUT' AND o.review_state = 'CONFIRMED'"
+                        + " ORDER BY o.output_id DESC",
                 (rs, n) -> new Posted(rs.getLong(1), rs.getBigDecimal(2) == null
                         ? BigDecimal.ZERO.setScale(3) : rs.getBigDecimal(2),
-                        rs.getObject(3, Long.class)),
-                ownerValue, Date.valueOf(actualDate));
+                        rs.getObject(3, Long.class)), args.toArray());
         BigDecimal left = amount;
         for (Posted posted : rows) {
             if (left.compareTo(BigDecimal.ZERO) <= 0) {
@@ -424,7 +486,7 @@ public class DayStatusService {
                 stock.postMovement(inputMaterialId, "CORRECTION", null, row.taskId(),
                         "REJECT_CORRECTION", sourceId, nextCorrectionLine(sourceId),
                         sourceId, actualDate, take.negate(), operatorName,
-                        "重新核对后不合格量减少，冲销多回库部分", posted.movementId());
+                        "重新核对后不合格量减少，冲销多回库部分", posted.movementId(), row.workshopId());
             }
             left = left.subtract(take);
         }
@@ -442,8 +504,30 @@ public class DayStatusService {
         return 2 + (used == null ? 0 : used);
     }
 
-    private static String inputKey(ProductionRepository.OutputRow row) {
-        return row.taskId() != null ? "T" + row.taskId() : "G" + row.groupId();
+    private String inputKey(ProductionRepository.OutputRow row) {
+        if (row.taskId() != null) {
+            return "T" + row.taskId();
+        }
+        if (row.groupId() != null) {
+            return "G" + row.groupId();
+        }
+        return "S:" + String.join(",", sharedTaskIds(row).stream().map(String::valueOf).toList());
+    }
+
+    private List<Long> sharedTaskIds(ProductionRepository.OutputRow row) {
+        return repo.outputShares(row.outputId()).stream()
+                .map(ProductionRepository.ShareRow::taskId).sorted().toList();
+    }
+
+    private String sharedOutputScope(String alias, List<Long> taskIds, List<Object> args) {
+        if (taskIds.isEmpty()) {
+            return "1 = 0";
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(taskIds.size(), "?"));
+        args.addAll(taskIds);
+        args.add(taskIds.size());
+        return alias + ".output_id IN (SELECT s.output_id FROM p2_output_task_share s"
+                + " WHERE s.task_id IN (" + placeholders + ") GROUP BY s.output_id HAVING COUNT(*) = ?)";
     }
 
     /** 投入量：车间一取铜板投料、车间二取铜杆领用量（同一任务/补产组当天合计）。 */
@@ -454,6 +538,19 @@ public class DayStatusService {
         String quantity = rodOutput ? "input_quantity_ton"
                 : "COALESCE(received_quantity_ton, sent_quantity_ton)";
         String dateColumn = rodOutput ? "actual_date" : "DATE(sent_at)";
+        if (row.taskId() == null && row.groupId() == null) {
+            List<Long> taskIds = sharedTaskIds(row);
+            if (taskIds.isEmpty()) {
+                return BigDecimal.ZERO;
+            }
+            String placeholders = String.join(",", java.util.Collections.nCopies(taskIds.size(), "?"));
+            List<Object> args = new ArrayList<>(taskIds);
+            args.add(Date.valueOf(actualDate));
+            BigDecimal total = jdbc.queryForObject("SELECT COALESCE(SUM(" + quantity + "), 0) FROM "
+                            + table + " WHERE task_id IN (" + placeholders + ") AND " + dateColumn + " = ?",
+                    BigDecimal.class, args.toArray());
+            return total == null ? BigDecimal.ZERO : total;
+        }
         String owner = row.taskId() != null ? "task_id" : "production_group_id";
         Object ownerValue = row.taskId() != null ? row.taskId() : row.groupId();
         BigDecimal total = jdbc.queryForObject("SELECT COALESCE(SUM(" + quantity + "), 0) FROM "
@@ -464,6 +561,17 @@ public class DayStatusService {
 
     /** 同一任务/补产组当天已经核对入账的不合格回库量。 */
     private BigDecimal alreadyPostedRejected(ProductionRepository.OutputRow row, LocalDate actualDate) {
+        if (row.taskId() == null && row.groupId() == null) {
+            List<Object> args = new ArrayList<>();
+            String scope = sharedOutputScope("o", sharedTaskIds(row), args);
+            args.add(Date.valueOf(actualDate));
+            BigDecimal total = jdbc.queryForObject("SELECT COALESCE(SUM(o.rejected_quantity_ton), 0)"
+                    + " FROM p2_output_record o WHERE " + scope
+                    + " AND o.actual_date = ? AND o.voided_at IS NULL"
+                    + " AND o.record_type = 'QUALIFIED_OUTPUT' AND o.review_state = 'CONFIRMED'",
+                    BigDecimal.class, args.toArray());
+            return total == null ? BigDecimal.ZERO.setScale(3) : total;
+        }
         String owner = row.taskId() != null ? "task_id" : "production_group_id";
         Object ownerValue = row.taskId() != null ? row.taskId() : row.groupId();
         BigDecimal total = jdbc.queryForObject("""
@@ -476,6 +584,16 @@ public class DayStatusService {
 
     /** 同一任务/补产组当天的合格产量合计（含待核对与已核对）。 */
     private BigDecimal keyQualifiedTon(ProductionRepository.OutputRow row, LocalDate actualDate) {
+        if (row.taskId() == null && row.groupId() == null) {
+            List<Object> args = new ArrayList<>();
+            String scope = sharedOutputScope("o", sharedTaskIds(row), args);
+            args.add(Date.valueOf(actualDate));
+            BigDecimal total = jdbc.queryForObject("SELECT COALESCE(SUM(o.qualified_quantity_ton), 0)"
+                    + " FROM p2_output_record o WHERE " + scope
+                    + " AND o.actual_date = ? AND o.voided_at IS NULL"
+                    + " AND o.record_type = 'QUALIFIED_OUTPUT'", BigDecimal.class, args.toArray());
+            return total == null ? BigDecimal.ZERO : total;
+        }
         String owner = row.taskId() != null ? "task_id" : "production_group_id";
         Object ownerValue = row.taskId() != null ? row.taskId() : row.groupId();
         BigDecimal total = jdbc.queryForObject("""
@@ -484,6 +602,17 @@ public class DayStatusService {
                         + " AND record_type = 'QUALIFIED_OUTPUT'",
                 BigDecimal.class, ownerValue, Date.valueOf(actualDate));
         return total == null ? BigDecimal.ZERO : total;
+    }
+
+    /** 已核对产出更正后，按整个任务/合并任务集合的守恒式重算该条应承担的不合格量。 */
+    BigDecimal rejectedTonForConfirmedOutput(ProductionRepository.OutputRow row) {
+        BigDecimal target = inputTon(row, row.actualDate())
+                .subtract(keyQualifiedTon(row, row.actualDate())).max(BigDecimal.ZERO)
+                .setScale(3, RoundingMode.HALF_UP);
+        BigDecimal oldRejected = row.rejectedTon() == null ? BigDecimal.ZERO.setScale(3) : row.rejectedTon();
+        BigDecimal others = alreadyPostedRejected(row, row.actualDate()).subtract(oldRejected)
+                .max(BigDecimal.ZERO);
+        return target.subtract(others).max(BigDecimal.ZERO).setScale(3, RoundingMode.HALF_UP);
     }
 
     /** 预计不合格量：待核对记录按「投入 − 合格」算出的量，供核对人员确认前查看。 */

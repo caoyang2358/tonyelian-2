@@ -256,7 +256,7 @@ function RecordDetailInline({recordType, recordId, onReload}:
       {data.corrections.length > 0 && <>　最近：{data.corrections[0].operatorName} ·
         {data.corrections[0].reason ?? '（无原因记录）'}</>}
     </p>
-    <HandoverReceiveInline recordId={recordId}
+    <HandoverReceiveInline recordId={recordId} version={data.version}
       pending={recordType === 'ROD_HANDOVER' && (data as RecordDetailPayload).handoverState === 'PENDING_RECEIPT'}/>
     {recordType === 'PLATE_INPUT'
       && data.missingItems.some(text => text.includes('材料金额'))
@@ -317,8 +317,8 @@ function PlateAmountInline({recordId, version}: {recordId: string; version: numb
 }
 
 /** 待接收交接的补录接收入口（S2-R11）。 */
-function HandoverReceiveInline({recordId, pending}: {
-  recordId: string; pending: boolean;
+function HandoverReceiveInline({recordId, version, pending}: {
+  recordId: string; version: number; pending: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -331,7 +331,7 @@ function HandoverReceiveInline({recordId, pending}: {
     try {
       await postProduction(`/api/v1/production/rod-handovers/${recordId}/corrections`, {
         requestId: newRequestId(), operatorName: String(data.get('operatorName') || '系统管理员'),
-        expectedVersion: 0,
+        expectedVersion: version,
         receivedQuantityTon: String(data.get('receivedQuantityTon') ?? ''),
         receivedAt: `${data.get('receivedAt')}:00+08:00`,
         reason,

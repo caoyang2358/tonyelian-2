@@ -216,7 +216,14 @@ public class ProductionRepository {
                                    WHERE s.output_id = o.output_id AND s.task_id = t.task_id))
                            AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
                            AND o.review_state = 'CONFIRMED')
-                       AS confirmed_count
+                       AS confirmed_count,
+                       (SELECT COUNT(*)
+                          FROM p2_output_record o
+                         WHERE (o.task_id = t.task_id OR EXISTS (
+                                  SELECT 1 FROM p2_output_task_share s
+                                   WHERE s.output_id = o.output_id AND s.task_id = t.task_id))
+                           AND o.record_type = 'NO_OUTPUT' AND o.voided_at IS NULL)
+                       AS zero_count
                   FROM p2_plan_task t
             ) q ON q.task_id = x.task_id
             """;
@@ -234,14 +241,15 @@ public class ProductionRepository {
      */
     public ShortfallSummary shortfallSummary(TaskFilter filter) {
         StringBuilder sql = new StringBuilder("SELECT ")
-                .append("COALESCE(SUM(CASE WHEN q.confirmed_count > 0 ")
+                .append("COALESCE(SUM(CASE WHEN (q.confirmed_count > 0 OR q.zero_count > 0) ")
                 .append("AND q.confirmed_ton < x.planned_qualified_ton THEN 1 ELSE 0 END), 0) ")
                 .append("AS shortfall_tasks, ")
-                .append("COALESCE(SUM(CASE WHEN q.confirmed_count > 0 ")
+                .append("COALESCE(SUM(CASE WHEN (q.confirmed_count > 0 OR q.zero_count > 0) ")
                 .append("AND q.confirmed_ton < x.planned_qualified_ton ")
                 .append("THEN x.planned_qualified_ton - q.confirmed_ton ELSE 0 END), 0) ")
                 .append("AS shortfall_ton, ")
-                .append("COALESCE(SUM(CASE WHEN q.confirmed_count = 0 THEN 1 ELSE 0 END), 0) ")
+                .append("COALESCE(SUM(CASE WHEN q.confirmed_count = 0 AND q.zero_count = 0 ")
+                .append("THEN 1 ELSE 0 END), 0) ")
                 .append("AS pending_tasks FROM (").append(TASK_LIST_SELECT).append(") x ")
                 .append(TASK_CONFIRMED_JOIN).append(" WHERE 1 = 1");
         List<Object> args = new ArrayList<>();
@@ -541,7 +549,8 @@ public class ProductionRepository {
                             String reviewState, String reviewedBy, LocalDateTime reviewedAt,
                             String reason, String operatorName,
                             LocalDateTime recordedAt, long version, LocalDateTime voidedAt,
-                            String taskReferences, String inputReferences, String executionReferences) {
+                            String taskReferences, String inputReferences, String executionReferences,
+                            String allocationReferences) {
     }
 
     public OutputRow findOutput(long outputId) {
@@ -551,7 +560,7 @@ public class ProductionRepository {
                        started_at, stopped_at, qualified_quantity_ton, rejected_quantity_ton,
                        input_quantity_ton, review_state, reviewed_by, reviewed_at,
                        reason, operator_name, recorded_at, version, voided_at,
-                       task_references, input_references, execution_references
+                       task_references, input_references, execution_references, allocation_references
                 FROM p2_output_record WHERE output_id = ?
                 """, (rs, n) -> mapOutput(rs), outputId);
         return rows.isEmpty() ? null : rows.get(0);
@@ -564,7 +573,7 @@ public class ProductionRepository {
                        started_at, stopped_at, qualified_quantity_ton, rejected_quantity_ton,
                        input_quantity_ton, review_state, reviewed_by, reviewed_at,
                        reason, operator_name, recorded_at, version, voided_at,
-                       task_references, input_references, execution_references
+                       task_references, input_references, execution_references, allocation_references
                 FROM p2_output_record WHERE output_id = ? FOR UPDATE
                 """, (rs, n) -> mapOutput(rs), outputId);
         return rows.isEmpty() ? null : rows.get(0);
@@ -584,7 +593,7 @@ public class ProductionRepository {
                 rs.getString("reason"), rs.getString("operator_name"), ts(rs.getTimestamp("recorded_at")),
                 rs.getLong("version"), ts(rs.getTimestamp("voided_at")),
                 rs.getString("task_references"), rs.getString("input_references"),
-                rs.getString("execution_references"));
+                rs.getString("execution_references"), rs.getString("allocation_references"));
     }
 
     public record ShareRow(long shareId, long outputId, long taskId, BigDecimal quantityTon, long version) {
@@ -853,9 +862,19 @@ public class ProductionRepository {
      * 以实际日、录入时间、ID 稳定降序排列。
      */
     public static final String TIMELINE_SQL = """
-            SELECT * FROM (
+            SELECT timeline.*,
+                   COALESCE(
+                     (SELECT t.origin FROM p2_plan_task t WHERE t.task_id = timeline.task_id),
+                     (SELECT IF(SUM(t.origin = 'UNPLANNED') > 0, 'UNPLANNED', 'PLANNED')
+                        FROM p2_output_task_share s
+                        JOIN p2_plan_task t ON t.task_id = s.task_id
+                       WHERE s.output_id = timeline.record_id
+                         AND timeline.record_type = 'QUALIFIED_OUTPUT')
+                   ) AS task_origin
+            FROM (
                 SELECT o.output_id AS record_id, o.record_type, o.workshop_id, o.task_id,
-                       o.production_group_id AS group_id, o.material_id, o.actual_date,
+                       o.production_group_id AS group_id, o.production_group_key AS group_key,
+                       o.material_id, o.actual_date,
                        o.recorded_at, o.operator_name, o.qualified_quantity_ton AS quantity_ton,
                        o.rejected_quantity_ton AS rejected_ton,
                        o.reason, o.voided_at,
@@ -866,7 +885,7 @@ public class ProductionRepository {
                 FROM p2_output_record o
                 UNION ALL
                 SELECT i.input_id, 'PLATE_INPUT', COALESCE(t.workshop_id, g.workshop_id), i.task_id,
-                       i.production_group_id, i.material_id, i.actual_date, i.recorded_at,
+                       i.production_group_id, i.production_group_key, i.material_id, i.actual_date, i.recorded_at,
                        i.operator_name, i.input_quantity_ton, NULL, NULL, NULL,
                        NULL, NULL, NULL, NULL, NULL, NULL,
                        NULL, NULL
@@ -875,7 +894,7 @@ public class ProductionRepository {
                 LEFT JOIN p2_production_group g ON g.production_group_id = i.production_group_id
                 UNION ALL
                 SELECT h.handover_id, 'ROD_HANDOVER', COALESCE(t.workshop_id, g.workshop_id), h.task_id,
-                       h.production_group_id, NULL, DATE(h.sent_at), h.recorded_at, h.operator_name,
+                       h.production_group_id, NULL, NULL, DATE(h.sent_at), h.recorded_at, h.operator_name,
                        h.sent_quantity_ton, NULL, NULL, NULL,
                        NULL, NULL,
                        h.sent_quantity_ton, h.received_quantity_ton, h.order_id, h.task_id,
@@ -888,12 +907,23 @@ public class ProductionRepository {
             """;
 
     public record TimelineRow(long recordId, String recordType, Long workshopId, Long taskId,
-                              Long groupId, Long materialId, LocalDate actualDate,
+                              Long groupId, String groupKey, Long materialId, LocalDate actualDate,
                               LocalDateTime recordedAt, String operatorName, BigDecimal quantityTon,
                               BigDecimal rejectedTon, String reason, LocalDateTime voidedAt,
                               LocalDateTime startedAt, LocalDateTime stoppedAt,
                               BigDecimal sentTon, BigDecimal receivedTon, Long orderId,
-                              Long handoverTaskId, String reviewState, BigDecimal inputTon) {
+                              Long handoverTaskId, String reviewState, BigDecimal inputTon,
+                              String taskOrigin) {
+
+        /**
+         * 来源以任务来源为准：计划外任务（origin=UNPLANNED）上的登记同样是计划外。
+         * 只有「没有任务、挂在补录组上」的老式补录才按 task_id 为空来判断。
+         */
+        public boolean unplanned() {
+            return ProductionTypes.ORIGIN_UNPLANNED.equals(taskOrigin)
+                    || (taskId == null && taskOrigin == null)
+                    || groupId != null || groupKey != null;
+        }
     }
 
     public List<TimelineRow> timeline(RecordFilter filter, int limit, int offset) {
@@ -906,7 +936,8 @@ public class ProductionRepository {
         return jdbc.query(sql.toString(), (rs, n) -> new TimelineRow(rs.getLong("record_id"),
                 rs.getString("record_type"), rs.getObject("workshop_id", Long.class),
                 rs.getObject("task_id", Long.class), rs.getObject("group_id", Long.class),
-                rs.getObject("material_id", Long.class), rs.getDate("actual_date").toLocalDate(),
+                rs.getString("group_key"), rs.getObject("material_id", Long.class),
+                rs.getDate("actual_date").toLocalDate(),
                 ts(rs.getTimestamp("recorded_at")), rs.getString("operator_name"),
                 rs.getBigDecimal("quantity_ton"), rs.getBigDecimal("rejected_ton"),
                 rs.getString("reason"), ts(rs.getTimestamp("voided_at")),
@@ -914,7 +945,8 @@ public class ProductionRepository {
                 rs.getBigDecimal("sent_ton"), rs.getBigDecimal("received_ton"),
                 rs.getObject("handover_order_id", Long.class),
                 rs.getObject("handover_task_id", Long.class),
-                rs.getString("review_state"), rs.getBigDecimal("input_quantity_ton")), args.toArray());
+                rs.getString("review_state"), rs.getBigDecimal("input_quantity_ton"),
+                rs.getString("task_origin")), args.toArray());
     }
 
     public long countTimeline(RecordFilter filter) {
@@ -928,7 +960,9 @@ public class ProductionRepository {
 
     private static void appendTimelineFilters(StringBuilder sql, RecordFilter filter, List<Object> args) {
         if (filter.recordType() != null) {
-            sql.append(" AND record_type = ?");
+            sql.append(" AND (CASE WHEN record_type = 'QUALIFIED_OUTPUT' THEN CASE WHEN material_id = ")
+                    .append("(SELECT material_id FROM p2_material WHERE material_code = 'COPPER-ROD-PHI8') ")
+                    .append("THEN 'ROD_OUTPUT' ELSE 'WIRE_OUTPUT' END ELSE record_type END) = ?");
             args.add(filter.recordType());
         }
         if (filter.taskId() != null) {
@@ -953,15 +987,36 @@ public class ProductionRepository {
             args.add(Date.valueOf(filter.actualTo()));
         }
         if (filter.source() != null) {
-            if (ProductionTypes.SOURCE_PLANNED.equals(filter.source())) {
-                sql.append(" AND task_id IS NOT NULL");
-            } else {
-                sql.append(" AND task_id IS NULL AND group_id IS NOT NULL");
-            }
+            // 计划外 = 挂在计划外任务上的登记，或未挂任务的老式补录组；
+            // 只看 task_id 是否为空会把计划外任务的记录误判成计划内。
+            // 这里用关联子查询而不是 SELECT 里的 task_origin 别名：MySQL 的 WHERE 不认识别名。
+            String unplanned = " (group_id IS NOT NULL OR group_key IS NOT NULL"
+                    + " OR (task_id IS NULL AND NOT EXISTS (SELECT 1 FROM p2_output_task_share s"
+                    + "     WHERE s.output_id = timeline.record_id"
+                    + "       AND timeline.record_type = 'QUALIFIED_OUTPUT'))"
+                    + " OR EXISTS (SELECT 1 FROM p2_plan_task pt WHERE pt.task_id = timeline.task_id"
+                    + "     AND pt.origin = 'UNPLANNED')"
+                    + " OR EXISTS (SELECT 1 FROM p2_output_task_share s"
+                    + "     JOIN p2_plan_task pt ON pt.task_id = s.task_id"
+                    + "     WHERE s.output_id = timeline.record_id"
+                    + "       AND timeline.record_type = 'QUALIFIED_OUTPUT' AND pt.origin = 'UNPLANNED'))";
+            sql.append(ProductionTypes.SOURCE_PLANNED.equals(filter.source())
+                    ? " AND NOT" + unplanned : " AND" + unplanned);
         }
         if (filter.orderId() != null) {
-            sql.append(" AND EXISTS (SELECT 1 FROM p2_finished_allocation fa "
-                    + "WHERE fa.output_id = timeline.record_id AND fa.order_id = ?)");
+            sql.append("""
+                    AND (
+                      (record_type IN ('QUALIFIED_OUTPUT', 'NO_OUTPUT', 'EXECUTION')
+                       AND EXISTS (SELECT 1 FROM p2_finished_allocation fa
+                                   WHERE fa.output_id = timeline.record_id AND fa.order_id = ?))
+                      OR (record_type = 'ROD_HANDOVER' AND handover_order_id = ?)
+                      OR (record_type = 'PLATE_INPUT' AND EXISTS (
+                            SELECT 1 FROM p2_task_order tor
+                            WHERE tor.task_id = timeline.task_id AND tor.order_id = ?))
+                    )
+                    """);
+            args.add(filter.orderId());
+            args.add(filter.orderId());
             args.add(filter.orderId());
         }
     }
@@ -1005,7 +1060,7 @@ public class ProductionRepository {
                        started_at, stopped_at, qualified_quantity_ton, rejected_quantity_ton,
                        input_quantity_ton, review_state, reviewed_by, reviewed_at,
                        reason, operator_name, recorded_at, version, voided_at,
-                       task_references, input_references, execution_references
+                       task_references, input_references, execution_references, allocation_references
                 FROM p2_output_record
                 WHERE workshop_id = ? AND actual_date = ? AND voided_at IS NULL
                   AND record_type = 'QUALIFIED_OUTPUT' AND review_state = 'PENDING'
@@ -1051,7 +1106,10 @@ public class ProductionRepository {
                 WHERE o.workshop_id = ? AND o.actual_date = ? AND o.task_id IS NOT NULL
                   AND o.voided_at IS NULL
                   AND NOT EXISTS (SELECT 1 FROM p2_output_record w
-                        WHERE w.task_id = o.task_id AND w.actual_date = o.actual_date
+                        WHERE (w.task_id = o.task_id OR EXISTS (
+                                SELECT 1 FROM p2_output_task_share s
+                                WHERE s.output_id = w.output_id AND s.task_id = o.task_id))
+                          AND w.actual_date = o.actual_date
                           AND w.record_type = 'QUALIFIED_OUTPUT' AND w.voided_at IS NULL)
                   AND NOT EXISTS (SELECT 1 FROM p2_output_record z
                         WHERE z.task_id = o.task_id AND z.actual_date = o.actual_date

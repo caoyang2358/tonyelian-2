@@ -37,16 +37,18 @@ public class ProductionCommandService {
     private final IdempotencyService idempotency;
     private final ChangeLogRepository changeLogs;
     private final ProductionQueryService queries;
+    private final DayStatusService dayStatus;
 
     public ProductionCommandService(JdbcTemplate jdbc, ProductionRepository repo, StockService stock,
                                     IdempotencyService idempotency, ChangeLogRepository changeLogs,
-                                    ProductionQueryService queries) {
+                                    ProductionQueryService queries, DayStatusService dayStatus) {
         this.jdbc = jdbc;
         this.repo = repo;
         this.stock = stock;
         this.idempotency = idempotency;
         this.changeLogs = changeLogs;
         this.queries = queries;
+        this.dayStatus = dayStatus;
     }
 
     // ---------------------------------------------------------------- 公共校验
@@ -202,8 +204,8 @@ public class ProductionCommandService {
     public Map<String, Object> correctExecution(long recordId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_EXECUTION_CORRECTION", body,
-                Map.class, () -> correctExecutionTx(recordId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_EXECUTION_CORRECTION",
+                targetedBody(body, "recordId", recordId), Map.class, () -> correctExecutionTx(recordId, body));
     }
 
     private Map<String, Object> correctExecutionTx(long recordId, Map<String, Object> body) {
@@ -257,8 +259,8 @@ public class ProductionCommandService {
     public Map<String, Object> recordPlateInput(long taskId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_PLATE_INPUT", body,
-                Map.class, () -> recordPlateInputTx(taskId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_PLATE_INPUT",
+                targetedBody(body, "taskId", taskId), Map.class, () -> recordPlateInputTx(taskId, body));
     }
 
     private Map<String, Object> recordPlateInputTx(long taskId, Map<String, Object> body) {
@@ -317,7 +319,7 @@ public class ProductionCommandService {
         if (body.get("execution") instanceof Map<?, ?> execution) {
             @SuppressWarnings("unchecked")
             Map<String, Object> exec = (Map<String, Object>) execution;
-            executionRecordId = insertExecutionFragment(task, exec);
+            executionRecordId = insertExecutionFragment(task, actualDate, exec);
         }
 
         repo.bumpTaskVersion(taskId);
@@ -325,7 +327,8 @@ public class ProductionCommandService {
         return plateInputResult(inputId, movement.movementId(), consumed, executionRecordId);
     }
 
-    private long insertExecutionFragment(ProductionRepository.TaskRow task, Map<String, Object> exec) {
+    private long insertExecutionFragment(ProductionRepository.TaskRow task, LocalDate actualDate,
+                                         Map<String, Object> exec) {
         LocalDateTime startedAt = ProductionTypes.toDbTime(
                 ProductionTypes.parseTime("startedAt", str(exec, "startedAt"), false));
         LocalDateTime stoppedAt = ProductionTypes.toDbTime(
@@ -339,9 +342,16 @@ public class ProductionCommandService {
                      reason, operator_name)
                 VALUES ('EXECUTION', ?, ?, ?, ?, ?, ?, ?)
                 """, task.workshopId(), task.taskId(),
-                Date.valueOf(task.productionDate()), startedAt, stoppedAt, str(exec, "notes"),
-                str(exec, "operatorName") == null ? str(exec, "operatorName") : str(exec, "operatorName"));
+                Date.valueOf(actualDate), startedAt, stoppedAt, str(exec, "notes"),
+                str(exec, "operatorName"));
         return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    }
+
+    /** 路径参数也进入幂等摘要，避免同一 requestId 在不同任务/记录间错误回放。 */
+    private static Map<String, Object> targetedBody(Map<String, Object> body, String key, Object value) {
+        Map<String, Object> targeted = new LinkedHashMap<>(body);
+        targeted.put("_target:" + key, String.valueOf(value));
+        return targeted;
     }
 
     /**
@@ -385,8 +395,8 @@ public class ProductionCommandService {
     public Map<String, Object> correctPlateInput(long inputId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_PLATE_INPUT_CORRECTION", body,
-                Map.class, () -> correctPlateInputTx(inputId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_PLATE_INPUT_CORRECTION",
+                targetedBody(body, "inputId", inputId), Map.class, () -> correctPlateInputTx(inputId, body));
     }
 
     private Map<String, Object> correctPlateInputTx(long inputId, Map<String, Object> body) {
@@ -440,7 +450,7 @@ public class ProductionCommandService {
             stock.postMovement(row.materialId(), "CORRECTION", null, row.taskId(),
                     "PLATE_INPUT_CORRECTION", String.valueOf(str(body, "requestId")), 1,
                     str(body, "requestId"), newDate, delta.negate(), str(body, "operatorName"),
-                    str(body, "reason"), correctsMovementId);
+                    str(body, "reason"), correctsMovementId, resolvePlateWorkshop(row));
         }
         if (body.containsKey("materialAmountYuan")) {
             jdbc.update("UPDATE p2_plate_input SET material_amount_yuan = ? WHERE input_id = ?",
@@ -498,8 +508,8 @@ public class ProductionCommandService {
     public Map<String, Object> recordRodOutput(long taskId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ROD_OUTPUT", body,
-                Map.class, () -> recordRodOutputTx(taskId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ROD_OUTPUT",
+                targetedBody(body, "taskId", taskId), Map.class, () -> recordRodOutputTx(taskId, body));
     }
 
     private Map<String, Object> recordRodOutputTx(long taskId, Map<String, Object> body) {
@@ -564,7 +574,7 @@ public class ProductionCommandService {
         if (body.get("execution") instanceof Map<?, ?> execution) {
             @SuppressWarnings("unchecked")
             Map<String, Object> exec = (Map<String, Object>) execution;
-            executionRecordId = insertExecutionFragment(task, exec);
+            executionRecordId = insertExecutionFragment(task, actualDate, exec);
         }
 
         repo.bumpTaskVersion(taskId);
@@ -792,8 +802,8 @@ public class ProductionCommandService {
     public Map<String, Object> recordHandover(long taskId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ROD_HANDOVER", body,
-                Map.class, () -> recordHandoverTx(taskId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ROD_HANDOVER",
+                targetedBody(body, "taskId", taskId), Map.class, () -> recordHandoverTx(taskId, body));
     }
 
     private Map<String, Object> recordHandoverTx(long taskId, Map<String, Object> body) {
@@ -817,6 +827,9 @@ public class ProductionCommandService {
         }
         LocalDateTime sentAt = ProductionTypes.toDbTime(
                 ProductionTypes.parseTime("sentAt", str(body, "sentAt"), true));
+        if (!actualDate.equals(sentAt.toLocalDate())) {
+            throw BusinessException.invalid("actualDate", "实际日期必须与交出时刻的日期一致。");
+        }
         BigDecimal receivedTon = ProductionTypes.parseTon("receivedQuantityTon",
                 str(body, "receivedQuantityTon"), false);
         LocalDateTime receivedAt = ProductionTypes.toDbTime(
@@ -942,8 +955,9 @@ public class ProductionCommandService {
     public Map<String, Object> correctHandover(long handoverId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ROD_HANDOVER_CORRECTION", body,
-                Map.class, () -> correctHandoverTx(handoverId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ROD_HANDOVER_CORRECTION",
+                targetedBody(body, "handoverId", handoverId), Map.class,
+                () -> correctHandoverTx(handoverId, body));
     }
 
     private Map<String, Object> correctHandoverTx(long handoverId, Map<String, Object> body) {
@@ -1250,9 +1264,9 @@ public class ProductionCommandService {
                     """, outputId, share.getKey(), share.getValue());
         }
 
-        // 订单归属：受订单可归属余量限制，超出部分转公共份额并返回调整说明。
-        List<Map<String, Object>> adjustments = new ArrayList<>();
+        // 待核对只保存归属意图，绝不写预留/成品归属；核对确认时才真正占用订单余量。
         List<Map<String, Object>> allocationResults = new ArrayList<>();
+        List<Map<String, Object>> normalizedAllocations = new ArrayList<>();
         BigDecimal allocatedTotal = BigDecimal.ZERO;
         for (Map<String, Object> command : allocationCommands) {
             long orderId = requireId(command, "orderId");
@@ -1268,48 +1282,26 @@ public class ProductionCommandService {
             if (requested.compareTo(BigDecimal.ZERO) <= 0) {
                 throw BusinessException.invalid("allocations", "归属数量必须大于零。");
             }
-            BigDecimal remaining = repo.orderRemainingTon(order);
-            BigDecimal applied = requested.min(remaining);
-            if (applied.compareTo(BigDecimal.ZERO) > 0) {
-                long taskIdForAllocation = optionalId(command, "taskId") == null
-                        ? tasks.get(0).taskId() : optionalId(command, "taskId");
-                jdbc.update("""
-                        INSERT INTO p2_stock_reservation
-                            (material_id, order_id, task_id, source_type, source_id, source_line_no,
-                             reserved_quantity_ton)
-                        VALUES (?, ?, ?, 'DIRECT_OUTPUT', ?, 1, ?)
-                        """, materialId, orderId, taskIdForAllocation,
-                        "WIRE_OUTPUT:" + outputId, applied);
-                long reservationId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-                jdbc.update("""
-                        INSERT INTO p2_finished_allocation
-                            (order_id, material_id, output_id, reservation_id, source_type,
-                             original_quantity_ton, allocated_quantity_ton, operator_name)
-                        VALUES (?, ?, ?, ?, 'DIRECT_OUTPUT', ?, ?, ?)
-                        """, orderId, materialId, outputId, reservationId, applied, applied,
-                        str(body, "operatorName"));
-                allocatedTotal = allocatedTotal.add(applied);
-                Map<String, Object> result = new LinkedHashMap<>();
-                result.put("orderId", ProductionTypes.id(orderId));
-                result.put("taskId", ProductionTypes.id(taskIdForAllocation));
-                result.put("allocationId", String.valueOf(jdbc.queryForObject(
-                        "SELECT LAST_INSERT_ID()", Long.class)));
-                result.put("reservationId", ProductionTypes.id(reservationId));
-                result.put("quantityTon", ProductionTypes.ton(applied));
-                allocationResults.add(result);
+            long taskIdForAllocation = optionalId(command, "taskId") == null
+                    ? tasks.get(0).taskId() : optionalId(command, "taskId");
+            if (!taskIds.contains(taskIdForAllocation)) {
+                throw BusinessException.invalid("allocations", "归属任务必须属于本次称重任务。");
             }
-            if (applied.compareTo(requested) < 0) {
-                Map<String, Object> adjustment = new LinkedHashMap<>();
-                adjustment.put("orderId", ProductionTypes.id(orderId));
-                adjustment.put("code", "ORDER_REMAINING_LIMIT");
-                adjustment.put("requestedQuantityTon", ProductionTypes.ton(requested));
-                adjustment.put("allocatedQuantityTon", ProductionTypes.ton(applied));
-                adjustments.add(adjustment);
-            }
+            allocatedTotal = allocatedTotal.add(requested);
+            Map<String, Object> normalized = new LinkedHashMap<>();
+            normalized.put("orderId", ProductionTypes.id(orderId));
+            normalized.put("taskId", ProductionTypes.id(taskIdForAllocation));
+            normalized.put("quantityTon", ProductionTypes.ton(requested));
+            normalizedAllocations.add(normalized);
+            Map<String, Object> result = new LinkedHashMap<>(normalized);
+            result.put("state", "PENDING_REVIEW");
+            allocationResults.add(result);
         }
         if (allocatedTotal.compareTo(qualified) > 0) {
             throw BusinessException.invalid("allocations", "归属总量超过实测总量。");
         }
+        jdbc.update("UPDATE p2_output_record SET allocation_references = CAST(? AS JSON) "
+                + "WHERE output_id = ?", toJson(normalizedAllocations), outputId);
         BigDecimal publicQuantity = qualified.subtract(allocatedTotal);
 
         if (!rodUseRefs.isEmpty() || singleHandoverId != null) {
@@ -1327,7 +1319,7 @@ public class ProductionCommandService {
         }
         repo.bumpDayRevision(wireWorkshop, actualDate);
         Map<String, Object> result = wireOutputResult(outputId, materialId, qualified, rejected,
-                publicQuantity, null, rodUseRefs, allocationResults, adjustments);
+                publicQuantity, null, rodUseRefs, allocationResults, List.of());
         result.put("inputQuantityTon", ProductionTypes.ton(inputSnapshot));
         // 超计划只提醒不拦截：差额口径与任务页一致（实际累计 − 计划合格量）。
         for (ProductionRepository.TaskRow task : tasks) {
@@ -1485,7 +1477,15 @@ public class ProductionCommandService {
                                                  List<Map<String, Object>> allocations,
                                                  List<Map<String, Object>> adjustments) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("source", sourceOfTask(repo.findOutput(outputId).taskId()));
+        ProductionRepository.OutputRow output = repo.findOutput(outputId);
+        String source = sourceOfTask(output.taskId());
+        if (output.taskId() == null && !repo.outputShares(outputId).isEmpty()) {
+            source = repo.outputShares(outputId).stream()
+                    .map(share -> sourceOfTask(share.taskId()))
+                    .filter(ProductionTypes.SOURCE_UNPLANNED::equals).findFirst()
+                    .orElse(ProductionTypes.SOURCE_PLANNED);
+        }
+        data.put("source", source);
         data.put("recordType", ProductionTypes.RT_WIRE_OUTPUT);
         data.put("outputId", ProductionTypes.id(outputId));
         data.put("recordId", ProductionTypes.id(outputId));
@@ -1512,8 +1512,8 @@ public class ProductionCommandService {
     public Map<String, Object> correctOutput(long outputId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_OUTPUT_CORRECTION", body,
-                Map.class, () -> correctOutputTx(outputId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_OUTPUT_CORRECTION",
+                targetedBody(body, "outputId", outputId), Map.class, () -> correctOutputTx(outputId, body));
     }
 
     @SuppressWarnings("unchecked")
@@ -1537,8 +1537,8 @@ public class ProductionCommandService {
                 throw new BusinessException(ErrorCode.STATE_CONFLICT, "该零产出确认已作废。");
             }
             LocalDateTime voidedAt = StockService.now();
-            jdbc.update("UPDATE p2_output_record SET voided_at = ?, version = version + 1 "
-                    + "WHERE output_id = ?", voidedAt, outputId);
+            jdbc.update("UPDATE p2_output_record SET voided_at = ?, review_state = 'VOID', "
+                    + "version = version + 1 WHERE output_id = ?", voidedAt, outputId);
             changeLogs.insert(new ChangeLogWrite("P2_OUTPUT_RECORD", String.valueOf(outputId), "VOID",
                     snapshotOf(row), snapshotOf(repo.findOutput(outputId)), str(body, "reason"),
                     str(body, "operatorName"), (int) row.version(), (int) (row.version() + 1),
@@ -1579,20 +1579,15 @@ public class ProductionCommandService {
                                 "allocatedTon", ProductionTypes.ton(allocated)))));
             }
         }
-        // 不合格量同样可更正：核对时现场复称发现不合格数与登记不符，以核对后的数为准。
-        BigDecimal newRejected = row.rejectedTon() == null ? BigDecimal.ZERO.setScale(3)
-                : row.rejectedTon();
+        // 不合格量由「同任务/合并任务当天投入 − 全部合格」统一重算，不能用单条快照减单条产量。
+        // 待核对记录始终为 0，避免页面误显示“已回原料”。
+        BigDecimal newRejected = BigDecimal.ZERO.setScale(3);
         if (changes.containsKey("rejectedQuantityTon")) {
             BigDecimal parsed = ProductionTypes.parseTon("changes.rejectedQuantityTon",
                     String.valueOf(changes.get("rejectedQuantityTon")), false);
-            newRejected = parsed == null ? BigDecimal.ZERO.setScale(3) : parsed;
-            if (newRejected.compareTo(BigDecimal.ZERO) < 0) {
+            if (parsed != null && parsed.compareTo(BigDecimal.ZERO) < 0) {
                 throw BusinessException.invalid("changes.rejectedQuantityTon", "更正后的不合格数量不能为负数。");
             }
-        } else if (row.inputTon() != null && changes.containsKey("qualifiedQuantityTon")) {
-            // 没单独给不合格量时按「投入 − 核对后合格」自动重算，保证不合格品口径始终自洽。
-            newRejected = row.inputTon().subtract(newTon).max(BigDecimal.ZERO)
-                    .setScale(3, RoundingMode.HALF_UP);
         }
         LocalDate newDate = row.actualDate();
         if (changes.containsKey("actualDate")) {
@@ -1616,10 +1611,36 @@ public class ProductionCommandService {
                 outputId, row.qualifiedTon());
 
         boolean confirmed = "CONFIRMED".equals(row.reviewState());
+        if (confirmed && !newDate.equals(row.actualDate())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "已核对产出不能直接改实际日期，请先按数据修正流程处理。");
+        }
         jdbc.update("""
-                UPDATE p2_output_record SET qualified_quantity_ton = ?, rejected_quantity_ton = ?,
-                    actual_date = ?, version = version + 1 WHERE output_id = ?
-                """, newTon, newRejected, Date.valueOf(newDate), outputId);
+                UPDATE p2_output_record SET qualified_quantity_ton = ?, actual_date = ?,
+                    version = version + 1 WHERE output_id = ?
+                """, newTon, Date.valueOf(newDate), outputId);
+        if (confirmed) {
+            newRejected = dayStatus.rejectedTonForConfirmedOutput(row);
+        }
+        BigDecimal oldRejected = row.rejectedTon() == null ? BigDecimal.ZERO.setScale(3)
+                : row.rejectedTon();
+        boolean rejectedChanged = confirmed && newRejected.compareTo(oldRejected) != 0;
+        if (rejectedChanged && row.rejectedMovementId() == null) {
+            // CHECK 约束要求已核对记录的不合格量必须挂回库流水：原来没回过库时
+            // 先补回库流水，再把量与流水号一并落库，顺序不能反。
+            long returnMaterial = row.workshopId() == queries.workshopIdByCode("WS-ROD")
+                    ? queries.plateMaterialId() : queries.rodMaterialId();
+            StockService.MovementResult movement = stock.postMovement(returnMaterial, "REJECT_RETURN",
+                    null, row.taskId(), "REJECT_RETURN", String.valueOf(str(body, "requestId")), 2,
+                    str(body, "requestId"), newDate, newRejected, str(body, "operatorName"),
+                    str(body, "reason"), null, row.workshopId());
+            jdbc.update("UPDATE p2_output_record SET rejected_quantity_ton = ?, rejected_movement_id = ?"
+                            + " WHERE output_id = ?",
+                    newRejected, movement.movementId(), outputId);
+        } else {
+            jdbc.update("UPDATE p2_output_record SET rejected_quantity_ton = ? WHERE output_id = ?",
+                    newRejected, outputId);
+        }
         // 待核对的记录还没入库，改数只改登记值，绝不产生库存流水；
         // 已核对的记录改数才按差额冲销库存。
         if (confirmed && newTon.compareTo(row.qualifiedTon()) != 0 && row.movementId() != null) {
@@ -1627,28 +1648,17 @@ public class ProductionCommandService {
             stock.postMovement(row.materialId(), "CORRECTION", null, row.taskId(),
                     "OUTPUT_CORRECTION", String.valueOf(str(body, "requestId")), 1,
                     str(body, "requestId"), newDate, delta, str(body, "operatorName"),
-                    str(body, "reason"), row.movementId());
+                    str(body, "reason"), row.movementId(), row.workshopId());
         }
-        // 不合格量差额：已有回库流水就冲销原流水，原来没有回库（0）就补一笔回库。
-        BigDecimal oldRejected = row.rejectedTon() == null ? BigDecimal.ZERO.setScale(3)
-                : row.rejectedTon();
-        if (confirmed && newRejected.compareTo(oldRejected) != 0) {
+        // 已有回库流水的，按差额冲销原流水（新增回库在上一分支已随流水一并落库）。
+        if (rejectedChanged && row.rejectedMovementId() != null) {
             BigDecimal delta = newRejected.subtract(oldRejected);
             long returnMaterial = row.workshopId() == queries.workshopIdByCode("WS-ROD")
                     ? queries.plateMaterialId() : queries.rodMaterialId();
-            if (row.rejectedMovementId() != null) {
-                stock.postMovement(returnMaterial, "CORRECTION", null, row.taskId(),
-                        "REJECT_CORRECTION", String.valueOf(str(body, "requestId")), 1,
-                        str(body, "requestId"), newDate, delta, str(body, "operatorName"),
-                        str(body, "reason"), row.rejectedMovementId());
-            } else {
-                StockService.MovementResult movement = stock.postMovement(returnMaterial, "REJECT_RETURN",
-                        null, row.taskId(), "REJECT_RETURN", String.valueOf(str(body, "requestId")), 2,
-                        str(body, "requestId"), newDate, delta, str(body, "operatorName"),
-                        str(body, "reason"), null);
-                jdbc.update("UPDATE p2_output_record SET rejected_movement_id = ? WHERE output_id = ?",
-                        movement.movementId(), outputId);
-            }
+            stock.postMovement(returnMaterial, "CORRECTION", null, row.taskId(),
+                    "REJECT_CORRECTION", String.valueOf(str(body, "requestId")), 1,
+                    str(body, "requestId"), newDate, delta, str(body, "operatorName"),
+                    str(body, "reason"), row.rejectedMovementId(), row.workshopId());
         }
         changeLogs.insert(new ChangeLogWrite("P2_OUTPUT_RECORD", String.valueOf(outputId), "UPDATE",
                 snapshotOf(row), snapshotOf(repo.findOutput(outputId)), str(body, "reason"),
@@ -1773,8 +1783,8 @@ public class ProductionCommandService {
     public Map<String, Object> completeTask(long taskId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_TASK_COMPLETION", body,
-                Map.class, () -> completeTaskTx(taskId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_TASK_COMPLETION",
+                targetedBody(body, "taskId", taskId), Map.class, () -> completeTaskTx(taskId, body));
     }
 
     private Map<String, Object> completeTaskTx(long taskId, Map<String, Object> body) {
@@ -1864,8 +1874,8 @@ public class ProductionCommandService {
     public Map<String, Object> completeOrder(long orderId, Map<String, Object> body) {
         requireRequestId(str(body, "requestId"));
         requireOperator(str(body, "operatorName"));
-        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ORDER_COMPLETION", body,
-                Map.class, () -> completeOrderTx(orderId, body));
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_ORDER_COMPLETION",
+                targetedBody(body, "orderId", orderId), Map.class, () -> completeOrderTx(orderId, body));
     }
 
     private Map<String, Object> completeOrderTx(long orderId, Map<String, Object> body) {
@@ -2126,7 +2136,7 @@ public class ProductionCommandService {
         StockService.MovementResult movement = stock.postMovement(plateMaterial, "PRODUCTION_ISSUE",
                 null, null, "PLATE_INPUT", String.valueOf(str(body, "requestId")), 1,
                 str(body, "requestId"), factDate, inputTon.negate(), str(body, "operatorName"),
-                null, null);
+                null, null, workshopId);
         jdbc.update("""
                 INSERT INTO p2_plate_input
                     (material_id, movement_id, production_group_id, actual_date, input_quantity_ton,
@@ -2175,7 +2185,7 @@ public class ProductionCommandService {
         StockService.MovementResult movement = stock.postMovement(queries.rodMaterialId(),
                 "PRODUCTION_ISSUE", orderId, null, "ROD_HANDOVER",
                 String.valueOf(str(body, "requestId")), 1, str(body, "requestId"), factDate,
-                sentTon.negate(), str(body, "operatorName"), null, null);
+                sentTon.negate(), str(body, "operatorName"), null, null, workshopId);
         jdbc.update("""
                 INSERT INTO p2_rod_handover
                     (production_group_id, order_id, movement_id, sent_quantity_ton,

@@ -30,6 +30,7 @@ class ProductionFlowIT {
 
     @Autowired private ProductionCommandService commands;
     @Autowired private DayStatusService dayStatus;
+    @Autowired private ProductionQueryService queries;
     @Autowired private ProductionRepository repo;
     @Autowired private JdbcTemplate jdbc;
 
@@ -265,7 +266,149 @@ class ProductionFlowIT {
                 "分摊量不应超过本次合格产量，实际 " + allocated.toPlainString());
     }
 
+    @Test
+    void recordsOfUnplannedTaskAreLabelledUnplannedNotPlanned() {
+        long workshop = workshop("WS-ROD");
+        long taskId = unplannedTask(workshop, material("COPPER-ROD-PHI8"), ROD_DAY, "3.000");
+        plateInput(taskId, ROD_DAY, "3.000");
+        Map<String, Object> output = rodOutput(taskId, ROD_DAY, "2.800");
+        String outputId = String.valueOf(output.get("outputId"));
+
+        Map<String, Object> unplanned = queries.listRecords(null, taskId, null, null, null,
+                ROD_DAY.toString(), ROD_DAY.toString(), ProductionTypes.SOURCE_UNPLANNED, 1, 50);
+        Map<String, Object> planned = queries.listRecords(null, taskId, null, null, null,
+                ROD_DAY.toString(), ROD_DAY.toString(), ProductionTypes.SOURCE_PLANNED, 1, 50);
+
+        assertTrue(recordIds(unplanned).contains(outputId),
+                "挂在计划外任务上的称重应归入计划外来源");
+        assertEquals(ProductionTypes.SOURCE_UNPLANNED,
+                ((Map<?, ?>) itemsOf(unplanned).stream()
+                        .filter(item -> outputId.equals(String.valueOf(((Map<?, ?>) item).get("recordId"))))
+                        .findFirst().orElseThrow()).get("source"),
+                "记录条目上的来源标记必须与筛选口径一致");
+        assertTrue(recordIds(planned).isEmpty(),
+                "计划外任务的记录不应出现在计划内来源筛选里");
+    }
+
+    @Test
+    void combinedWireWeighingPostsOnceAndConservesInputAcrossTasks() {
+        long workshop = workshop("WS-WIRE");
+        long rod = material("COPPER-ROD-PHI8");
+        long wire = material("WIRE-2.6");
+        long first = unplannedTask(workshop, wire, WIRE_DAY, "2.000");
+        long second = unplannedTask(workshop, wire, WIRE_DAY, "2.000");
+        handover(first, WIRE_DAY, "2.000", "2.000");
+        handover(second, WIRE_DAY, "2.000", "2.000");
+        BigDecimal rod0 = balance(rod);
+        BigDecimal wire0 = balance(wire);
+
+        Map<String, Object> body = baseBody();
+        body.put("taskIds", java.util.List.of(String.valueOf(first), String.valueOf(second)));
+        body.put("taskShares", java.util.List.of(
+                Map.of("taskId", String.valueOf(first), "quantityTon", "1.500"),
+                Map.of("taskId", String.valueOf(second), "quantityTon", "1.500")));
+        body.put("materialId", String.valueOf(wire));
+        body.put("actualDate", WIRE_DAY.toString());
+        body.put("qualifiedQuantityTon", "3.000");
+        Map<String, Object> output = commands.recordWireOutput(body);
+        long outputId = Long.parseLong(String.valueOf(output.get("outputId")));
+
+        confirm(workshop, WIRE_DAY);
+        assertDecimal(wire0.add(new BigDecimal("3.000")), balance(wire));
+        // rod0 在两次交接之后取：交接时杆已按交出量扣库，此后只剩不合格回库
+        // （投入 4.000 − 合格 3.000 = 1.000 回杆库），杆净增 1.000
+        assertDecimal(rod0.add(new BigDecimal("1.000")), balance(rod));
+        assertEquals(2, repo.outputShares(outputId).size());
+        assertEquals("CONFIRMED", repo.findOutput(outputId).reviewState());
+    }
+
+    @Test
+    void wireOrderAllocationWaitsForReviewAndThenRespectsOrderRemaining() {
+        long workshop = workshop("WS-WIRE");
+        long wire = material("WIRE-2.6");
+        long orderId = insertPendingOrder(wire, "2.000");
+        long taskId = unplannedTask(workshop, wire, WIRE_DAY, "3.000");
+        handover(taskId, WIRE_DAY, "3.000", "3.000");
+
+        Map<String, Object> body = baseBody();
+        body.put("taskIds", java.util.List.of(String.valueOf(taskId)));
+        body.put("materialId", String.valueOf(wire));
+        body.put("actualDate", WIRE_DAY.toString());
+        body.put("qualifiedQuantityTon", "2.800");
+        body.put("allocations", java.util.List.of(Map.of(
+                "orderId", String.valueOf(orderId), "quantityTon", "2.800")));
+        commands.recordWireOutput(body);
+        assertEquals(0, allocationCount(orderId), "待核对不得占用订单余量");
+
+        confirm(workshop, WIRE_DAY);
+        assertEquals(1, allocationCount(orderId));
+        assertDecimal(new BigDecimal("2.000"), allocatedTon(orderId));
+    }
+
+    @Test
+    void correctingSecondWeighingUsesWholeTaskInputNotPerRowSnapshot() {
+        long workshop = workshop("WS-ROD");
+        long plate = material("COPPER-PLATE");
+        long rod = material("COPPER-ROD-PHI8");
+        long taskId = unplannedTask(workshop, rod, ROD_DAY, "4.000");
+        BigDecimal plate0 = balance(plate);
+        BigDecimal rod0 = balance(rod);
+        plateInput(taskId, ROD_DAY, "2.000");
+        rodOutput(taskId, ROD_DAY, "1.500");
+        confirm(workshop, ROD_DAY);
+        Map<String, Object> second = rodOutput(taskId, ROD_DAY, "0.300");
+        confirm(workshop, ROD_DAY);
+
+        correctOutput(Long.parseLong(String.valueOf(second.get("outputId"))), "0.200");
+        assertDecimal(plate0.subtract(new BigDecimal("1.700")), balance(plate));
+        assertDecimal(rod0.add(new BigDecimal("1.700")), balance(rod));
+        BigDecimal rejected = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(rejected_quantity_ton), 0) FROM p2_output_record
+                WHERE task_id = ? AND actual_date = ? AND voided_at IS NULL
+                """, BigDecimal.class, taskId, java.sql.Date.valueOf(ROD_DAY));
+        assertDecimal(new BigDecimal("0.300"), rejected);
+    }
+
+    @Test
+    void recordTypeFilterDistinguishesRodAndWireOutputs() {
+        long workshop = workshop("WS-ROD");
+        long taskId = unplannedTask(workshop, material("COPPER-ROD-PHI8"), ROD_DAY, "3.000");
+        plateInput(taskId, ROD_DAY, "3.000");
+        String outputId = String.valueOf(rodOutput(taskId, ROD_DAY, "2.800").get("outputId"));
+        Map<String, Object> rods = queries.listRecords(ProductionTypes.RT_ROD_OUTPUT, null, null,
+                workshop, null, ROD_DAY.toString(), ROD_DAY.toString(), null, 1, 50);
+        Map<String, Object> wires = queries.listRecords(ProductionTypes.RT_WIRE_OUTPUT, null, null,
+                workshop, null, ROD_DAY.toString(), ROD_DAY.toString(), null, 1, 50);
+        assertTrue(recordIds(rods).contains(outputId));
+        assertTrue(recordIds(wires).isEmpty());
+    }
+
+    @Test
+    void sameRequestIdForDifferentTaskIsRejectedInsteadOfReplaying() {
+        long workshop = workshop("WS-ROD");
+        long first = unplannedTask(workshop, material("COPPER-ROD-PHI8"), ROD_DAY, "1.000");
+        long second = unplannedTask(workshop, material("COPPER-ROD-PHI8"), ROD_DAY, "1.000");
+        Map<String, Object> body = baseBody();
+        body.put("requestId", UUID.randomUUID().toString());
+        body.put("actualDate", ROD_DAY.toString());
+        body.put("inputQuantityTon", "0.500");
+        body.put("expectedVersion", "0");
+        commands.recordPlateInput(first, body);
+        BusinessException conflict = assertThrows(BusinessException.class,
+                () -> commands.recordPlateInput(second, body));
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.errorCode());
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    @SuppressWarnings("unchecked")
+    private static java.util.List<Map<String, Object>> itemsOf(Map<String, Object> page) {
+        return (java.util.List<Map<String, Object>>) page.get("items");
+    }
+
+    private static java.util.List<String> recordIds(Map<String, Object> page) {
+        return itemsOf(page).stream().map(item -> String.valueOf(item.get("recordId"))).toList();
+    }
 
     private long workshop(String code) {
         return repo.workshopIdByCode(code);
