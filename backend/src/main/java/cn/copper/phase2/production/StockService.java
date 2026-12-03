@@ -73,6 +73,18 @@ public class StockService {
                                        String operatorName, String reason, Long correctsMovementId) {
         BalanceSnapshot before = lockBalance(materialId);
         BigDecimal after = before.physicalTon().add(deltaTon);
+        if (deltaTon.signum() < 0 && !"DELIVERY".equals(movementType)) {
+            boolean taskIssue = "PRODUCTION_ISSUE".equals(movementType);
+            BigDecimal protectedTon = jdbc.query("""
+                    SELECT reserved_quantity_ton-consumed_quantity_ton-released_quantity_ton
+                    FROM p2_stock_reservation
+                    WHERE material_id=? AND (task_id IS NULL OR NOT (task_id <=> ?))
+                    ORDER BY reservation_id FOR UPDATE
+                    """, (rs,n) -> rs.getBigDecimal(1), materialId, taskIssue ? taskId : null)
+                    .stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (after.compareTo(protectedTon) < 0)
+                throw BusinessException.invalid("quantityTon","扣减后无法保留其他订单或任务的预留库存。");
+        }
         if (after.compareTo(BigDecimal.ZERO) < 0) {
             Map<String, Object> conflicts = new LinkedHashMap<>();
             conflicts.put("materialId", materialId);

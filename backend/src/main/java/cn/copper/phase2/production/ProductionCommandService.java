@@ -508,6 +508,9 @@ public class ProductionCommandService {
             }
         }
 
+        var directRod = repo.taskOrders(taskId).stream().filter(link -> "ROD_OUTPUT".equals(link.quantityKind()))
+                .findFirst().orElse(null);
+        var rodOrder = directRod == null ? null : repo.lockOrder(directRod.orderId());
         StockService.MovementResult movement = stock.postMovement(rodMaterial, "PRODUCTION_RECEIPT",
                 null, taskId, "ROD_OUTPUT", String.valueOf(str(body, "requestId")), 1,
                 str(body, "requestId"), actualDate, qualified, str(body, "operatorName"), null, null);
@@ -521,6 +524,23 @@ public class ProductionCommandService {
         long outputId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         jdbc.update("UPDATE p2_output_record SET input_references = CAST(? AS JSON) "
                 + "WHERE output_id = ?", toJson(inputRefs), outputId);
+
+        if (rodOrder != null && "PENDING".equals(rodOrder.deliveryResult())) {
+            BigDecimal allocated = qualified.min(repo.orderRemainingTon(rodOrder));
+            if (allocated.signum() > 0) {
+                String operator = str(body, "operatorName");
+                jdbc.update("""
+                        INSERT INTO p2_stock_reservation(material_id,order_id,task_id,source_type,source_id,reserved_quantity_ton)
+                        VALUES(?,?,?,'DIRECT_OUTPUT',?,?)
+                        """, rodMaterial, rodOrder.orderId(), taskId, "ROD_OUTPUT:" + outputId, allocated);
+                long reservation = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+                jdbc.update("""
+                        INSERT INTO p2_finished_allocation(order_id,material_id,output_id,reservation_id,source_type,
+                            original_quantity_ton,allocated_quantity_ton,operator_name)
+                        VALUES(?,?,?,?,'DIRECT_OUTPUT',?,?,?)
+                        """,rodOrder.orderId(),rodMaterial,outputId,reservation,allocated,allocated,operator);
+            }
+        }
 
         // 供料承诺兑现：本任务产出兑现指向本任务的承诺。
         BigDecimal fulfilled = BigDecimal.ZERO;
