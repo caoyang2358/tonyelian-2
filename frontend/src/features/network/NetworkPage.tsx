@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 import type { PointerEvent } from 'react';
 import type { PendingPageProps } from '../../components/PendingPage';
 import { ApiError, api, fetchApi } from '../../lib/api';
@@ -289,9 +290,9 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
       {layout.processSteps.length ? <ol>{layout.processSteps.map(step => <li key={step}>{step}</li>)}</ol> : <span>暂无工艺信息</span>}
     </div>
     <div className="network-toolbar network-map-toolbar">
-      <div><strong>车间布局</strong><p>{layout.version ? '版本 ' + layout.version : '尚未保存布局'}</p></div>
+      <div><strong>车间布局</strong></div>
       <div className="network-map-actions">
-        <span className="network-count">{layout.nodes.length} 个节点 · {layout.edges.length} 条连线</span>
+        <span className="network-count">{equipmentNodeById.size} 台设备 · {layout.nodes.length - equipmentNodes.length} 个测点 · {layout.edges.length} 条连线</span>
         {draft && <span className="network-edit-badge">{showSaved ? '已保存的布局' : '正在编辑'}</span>}
         {!draft && <button type="button" className="button button-primary" onClick={() => {setDraft(layout); setStatus('');}}>编辑布局</button>}
       </div>
@@ -335,7 +336,11 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
         onClick={event => {
           if (event.detail === 0 || !drag.current?.moved) setSelected(node);
           drag.current = null;
-        }}>{title(node)}</button>
+        }} aria-label={title(node)}>
+          <EquipmentGlyph typeCode={equipmentById.get(node.objectId)?.typeCode} size={38} />
+          <span>{equipmentById.get(node.objectId)?.name ?? title(node)}</span>
+          {equipmentById.has(node.objectId) && <small>{equipmentById.get(node.objectId)?.code}</small>}
+        </button>
         {sensorsByNode.has(node.nodeId) && <div className="network-device-sensors" aria-label={title(node) + '的测点'}>
           {sensorsByNode.get(node.nodeId)?.map(sensor => <button key={sensor.nodeId} type="button" className="network-node"
             data-kind="SENSOR" aria-pressed={selected?.nodeId === sensor.nodeId} onClick={() => setSelected(sensor)}>
@@ -353,7 +358,11 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
       {!selected ? <p>在画布中选择设备，查看资料和所属测点。</p> : <>
       <span className="network-node-type">{selected.kind === 'SENSOR' ? '测点' : '设备'}</span>
       <h4>{title(selected)}</h4>
-      {selectedEquipment && <p>负责人 {selectedEquipment.responsiblePerson ?? '待补充'}</p>}
+      {selectedEquipment && <dl className="network-profile">
+        <div><dt>设备类型</dt><dd>{selectedEquipment.typeName ?? '待补充'}</dd></div>
+        <div><dt>所属车间</dt><dd>{selectedEquipment.workshopName}</dd></div>
+        <div><dt>负责人</dt><dd>{selectedEquipment.responsiblePerson ?? '待补充'}</dd></div>
+      </dl>}
       {selected.kind === 'EQUIPMENT' && <>
         <button className="button button-small" type="button" onClick={openEquipment}>进入设备管理</button>
         <h4>所属测点</h4>
