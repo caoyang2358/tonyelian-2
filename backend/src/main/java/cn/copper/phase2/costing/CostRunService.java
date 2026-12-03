@@ -76,6 +76,61 @@ public class CostRunService {
         long runId = repo.insertRun(previous == null ? null : previous.costRunId(), CostModels.RUN_RUNNING,
                 CostModels.TRIGGER_MANUAL, affected, snapshot, null, reason, operator);
 
+        // 从这里到 finishRun 之间是多表写入（分摊行 → 成本流水 → 订单计费项 → 订单状态）。
+        // 原先没有事务也没有兜底：中途任何一步抛异常，前几步已经落库，运行会永远停在 RUNNING，
+        // 留下半批数据；而页面上「当前成本」只认 COMPLETED/INCOMPLETE，于是这条脏记录
+        // 既不出现在结果里、也没人知道该清掉。
+        //
+        // 这里不套 @Transactional 是刻意的：整批可能几千行，长事务会长时间占锁，
+        // 而重算并不要求原子性——只要失败时能自证失败即可。所以改成「失败时标记 + 清尾」：
+        // 已经把状态写成 RUNNING，就一定能改写成 FAILED 并删掉本次写入的行。
+        try {
+            return persistBody(runId, previous, scope, prepared, affected, snapshot, body);
+        } catch (RuntimeException failure) {
+            abortRun(runId, failure);
+            throw failure;
+        }
+    }
+
+    /**
+     * 失败收尾：删掉本次运行写入的行，把运行标为 FAILED 并写明原因。
+     *
+     * <p>先删子表再改状态：删是「这次没算成」，状态是「留个痕迹说明为什么」。
+     * 删不到（例如连接已断）也继续改状态，至少让人能在列表里看到失败的那一条。</p>
+     */
+    private void abortRun(long runId, RuntimeException failure) {
+        LOG.error("核算失败，回滚本次写入：costRunId={}", runId, failure);
+        // 抽成静态方法只为可直接测：这里的顺序与「清理失败不盖住原始错误」两条
+        // 都是靠出错时才暴露的，不测就等于没写。
+        rollbackRun(repo, runId, failure);
+    }
+
+    /**
+     * 一次失败收尾的完整动作：撤销本次结果 → 标记失败。包内可见，供测试直接调用。
+     *
+     * <p>两件事各用各的 try：删数据失败不能连带跳过「标记失败」。否则一条没有结果的运行
+     * 会永远停在 {@code RUNNING}，页面既不显示它、也没人知道要清。删不掉时至少让它在
+     * 列表里显示为失败，人工好找。</p>
+     */
+    static void rollbackRun(CostRepository repo, long runId, RuntimeException failure) {
+        try {
+            repo.deleteRunResults(runId);
+        } catch (RuntimeException cleanupFailure) {
+            LOG.error("核算失败后撤销写入未完成，本次残留数据需人工清理：costRunId={}", runId, cleanupFailure);
+        }
+        try {
+            repo.finishRun(runId, CostModels.RUN_FAILED,
+                    List.of(CostModels.missing(CostModels.CODE_INTERNAL_ERROR)));
+        } catch (RuntimeException markFailure) {
+            LOG.error("核算失败后标记状态也失败：costRunId={}", runId, markFailure);
+        }
+    }
+
+    private Map<String, Object> persistBody(long runId, CostRepository.RunRow previous,
+                                            ScopeRequest scope, Prepared prepared,
+                                            Map<String, Object> affected,
+                                            Map<String, Object> snapshot,
+                                            Map<String, Object> body) {
         // 分摊必须先落库：成本引擎的铜杆、铜丝入库成本都要用它的金额。
         // 分摊行挂在本次运行下，所以顺序只能是「先开运行 → 写分摊 → 再回放成本」。
         LocalDate energyFrom = prepared.scope.from() == null

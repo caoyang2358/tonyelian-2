@@ -359,7 +359,23 @@ public class CostRepository {
                 json(inputSnapshot), costRunId);
     }
 
+    /**
+     * 撤销一次未完成核算写入的全部结果行。
+     *
+     * <p>顺序必须先是订单计费项、再是成本流水：计费项外键指向流水，反过来删会被拒绝。
+     * 能源分摊行挂在运行下，一并清掉——重算会重新写一遍，留着会重复计费。</p>
+     *
+     * <p>只删本次运行的行，不碰其他批次；也不删 p2_cost_run 本身，
+     * 那条记录留着说明「这一次失败过」。</p>
+     */
+    public void deleteRunResults(long costRunId) {
+        jdbc.update("DELETE FROM p2_order_cost_item WHERE cost_run_id = ?", costRunId);
+        jdbc.update("DELETE FROM p2_stock_cost_ledger WHERE cost_run_id = ?", costRunId);
+        jdbc.update("DELETE FROM p2_energy_allocation WHERE cost_run_id = ?", costRunId);
+    }
+
     public void finishRun(long costRunId, String status, Object missingItems) {
+
         jdbc.update("""
                 UPDATE p2_cost_run
                    SET status = ?, missing_items = CAST(? AS JSON), completed_at = CURRENT_TIMESTAMP(3),

@@ -66,6 +66,8 @@ public final class CostModels {
     public static final int RESTORE_RULE_VERSION = 1;
 
     /** 缺项码。 */
+    /** 核算中途失败时写入的缺项：它表达「这次没算成」，不是「数据缺失」。 */
+    public static final String CODE_INTERNAL_ERROR = "INTERNAL_ERROR";
     public static final String CODE_OPENING_COST_MISSING = "OPENING_COST_MISSING";
     public static final String CODE_RECEIPT_AMOUNT_MISSING = "RECEIPT_AMOUNT_MISSING";
     public static final String CODE_MATERIAL_AMOUNT_MISSING = "MATERIAL_AMOUNT_MISSING";
@@ -119,6 +121,8 @@ public final class CostModels {
 
     public static String message(String code) {
         return switch (code) {
+            case CODE_INTERNAL_ERROR -> "本次核算中途出错，已撤销本次写入，未产生新的成本结果。请重试；"
+                    + "若再次失败，请联系管理员查看服务日志。";
             case CODE_OPENING_COST_MISSING -> "期初库存仅有数量、未登记金额：请补登期初成本，否则无法计算单价。";
             case CODE_RECEIPT_AMOUNT_MISSING -> "本批入库仅有数量、未登记金额：请补登入库金额，否则无法计算单价。";
             case CODE_MATERIAL_AMOUNT_MISSING -> "本次投料未录入材料金额，入库成本仅包含已确认部分。";
