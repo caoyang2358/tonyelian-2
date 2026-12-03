@@ -69,6 +69,10 @@
    同一套宽度会把标签折成两行、把网格撑高。只放宽订单这张单，不动结算单的节律。 */
 .en-order-sheet .en-summary-facts dt { flex: 0 0 92px; }
 
+/* 库存价值抽屉的三行信息（数量 / 已占用 / 可用）：每行整宽。
+   两列排布时第二、第三个数的金额与小字会挤在同一条线上，读不出哪个数属于哪一行。 */
+.en-order-sheet .en-summary-facts.en-facts-stack { grid-template-columns: minmax(0, 1fr); }
+
 .en-summary-pnl-profit { color: #c0392b; }
 .en-summary-pnl-loss { color: #1e7e34; }
 .en-summary-pnl-flat { color: #16302a; }

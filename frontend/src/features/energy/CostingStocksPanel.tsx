@@ -7,7 +7,7 @@ import './costing.css';
 import './energy.css';
 
 /**
- * 「库存价值」视图：S2-K01 物料价值 + S2-K02 成本流水。
+ * 「库存价值」视图：S2-K01 物料价值 + S2-K02 价值明细。
  *
  * <p>表格只留六格：物料、库存数量、订单占用、可用数量、库存总价值、按铜价估值，外加成本流水入口。
  * 平均单价、已归集价值、未归属订单价值、缺失项四列已撤：均价是总价值除数量得来的派生数，
@@ -35,8 +35,7 @@ export function CostingStocksPanel() {
   const [data, setData] = useState<CostStockPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [ledger, setLedger] = useState<{materialId: string; materialName: string;
-    bookValueYuan: string | null} | null>(null);
+  const [ledger, setLedger] = useState<CostStockItem | null>(null);
   const [priceOpen, setPriceOpen] = useState(false);
 
   const controller = useRef<AbortController | null>(null);
@@ -107,9 +106,8 @@ export function CostingStocksPanel() {
       )}
 
       <p className="en-hint en-stock-relation">
-        实物数量 = 订单占用 + 可用数量；库存总价值 = 数量 × 该物料单价（含加工），
-        按铜价估值 = 数量 × 铜原材料单价（纯铜）。两者之差是加工增值，都不能相减当盈亏；
-        实际投入的账面成本在「成本流水」里。
+        库存数量 = 已占用 + 可用；库存总价值 = 数量 × 该物料单价（含加工），
+        按铜价估值 = 数量 × 铜原材料单价（纯铜）。两者之差是加工增值，不能相减当盈亏。
       </p>
 
       <div className="en-table-wrap">
@@ -132,8 +130,7 @@ export function CostingStocksPanel() {
             )}
             {items.map(item => (
               <StockRow key={item.materialId} item={item} rawPriceYuanPerTon={rawPrice}
-                        onLedger={() => setLedger({materialId: item.materialId, materialName: item.materialName,
-                          bookValueYuan: item.totalValueYuan})} />
+                        onLedger={() => setLedger(item)} />
             ))}
           </tbody>
         </table>
@@ -153,9 +150,7 @@ export function CostingStocksPanel() {
       )}
 
       {ledger && (
-        <CostLedgerDrawer materialId={ledger.materialId} materialName={ledger.materialName}
-                          bookValueYuan={ledger.bookValueYuan}
-                          onClose={() => setLedger(null)} />
+        <StockValueDrawer item={ledger} onClose={() => setLedger(null)} />
       )}
 
       {priceOpen && (
@@ -216,7 +211,9 @@ function StockRow({item, rawPriceYuanPerTon, onLedger}: {
           : <span className="en-muted" title="尚未维护铜原材料价，无法按铜价折算">未维护铜价</span>}
       </td>
       <td>
-        <button type="button" className="en-link" onClick={onLedger}>成本流水</button>
+        {/* 按钮说的必须是点开之后看到的东西：抽屉里现在是「值多少、怎么算的」，
+            再叫「成本流水」，等于承诺一个里面没有的内容。 */}
+        <button type="button" className="en-link" onClick={onLedger}>价值明细</button>
       </td>
     </tr>
   );
@@ -235,9 +232,21 @@ function MissingList({items}: {items: CostMissingItem[]}) {
 }
 
 /** K02：一件物料的成本怎么流进来的。数量事实仍以库存流水为准，这里只解释价值。 */
-function CostLedgerDrawer({materialId, materialName, bookValueYuan, onClose}: {
-  materialId: string; materialName: string; bookValueYuan: string | null; onClose: () => void;
-}) {
+/**
+ * 库存价值抽屉：回答「仓库里这批货值多少钱」，不是「做它花了多少钱」。
+ *
+ * <p>原先这个抽屉叫「成本流水」，抬头写「账面金额（铜料 + 车间能源）」，第一句是
+ * 「这是实际发生的投入」——那是成本视角。但这一页的问题是价值，所以改成三层：</p>
+ * <ol>
+ *   <li><strong>值多少</strong>：库存总价值 = 数量 × 该物料维护价，下面拆成「已占用」与「可用」；</li>
+ *   <li><strong>单价哪来的</strong>：维护价、生效日、是否借用铜原材料价，一句话说清；</li>
+ *   <li><strong>凭什么这么算</strong>：逐笔流水——每一笔进了多少吨、按什么单价计、给谁。</li>
+ * </ol>
+ *
+ * <p>单价那一层必须留着：价值 = 数量 × 单价，只说结果不说乘的是哪个价，
+ * 读者没法判断这个数可不可信。但它降为一行说明，不再充当主角。</p>
+ */
+function StockValueDrawer({item, onClose}: {item: CostStockItem; onClose: () => void}) {
   const [page, setPage] = useState(1);
   const [data, setData] = useState<CostLedgerPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -255,36 +264,44 @@ function CostLedgerDrawer({materialId, materialName, bookValueYuan, onClose}: {
     const current = new AbortController();
     controller.current = current;
     setLoading(true);
-    api.costingStockLedger({materialId, page, pageSize: 20}, current.signal)
+    api.costingStockLedger({materialId: item.materialId, page, pageSize: 20}, current.signal)
       .then(result => { if (!current.signal.aborted) { setData(result.data); setError(null); } })
       .catch((cause: unknown) => {
         if (cause instanceof Error && cause.name === 'AbortError') return;
-        setError(cause instanceof ApiError ? cause.message : '读取成本流水失败。');
+        setError(cause instanceof ApiError ? cause.message : '读取价值明细失败。');
       })
       .finally(() => { if (!current.signal.aborted) setLoading(false); });
     return () => current.abort();
-  }, [materialId, page]);
-
-  const totalPages = data ? Math.max(1, Math.ceil(Number(data.total ?? 0) / 20)) : 1;
+  }, [item.materialId, page]);
 
   const rows = data?.items ?? [];
+  const totalPages = data ? Math.max(1, Math.ceil(Number(data.total ?? 0) / 20)) : 1;
   const firstLoad = loading && data == null;
+
+  // 数量与金额都取该库存行自己的值：表格里算过一遍，抽屉不再重算，
+  // 免得两处四舍五入不同出现「抽屉 822,000.00、表格 822,000.00」这类对不上的数。
+  const physical = item.physicalQuantityTon;
+  const reserved = item.reservedQuantityTon;
+  const available = item.availableQuantityTon;
+  const reservedYuan = item.estimatedReservedValueYuan;
+  const availableYuan = item.estimatedAvailableValueYuan;
 
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
       <aside className="en-drawer en-sheet en-order-sheet" onClick={event => event.stopPropagation()}
-             role="dialog" aria-label={`${materialName} 成本流水`}>
+             role="dialog" aria-label={`${item.materialName} 库存价值`}>
         <header className="en-sheet-head">
           <div>
-            <h3>{materialName}</h3>
+            <h3>{item.materialName}</h3>
             <p className="en-sheet-meta">
-              成本流水{data?.costRunId ? ` · 第 ${data.costRunId} 批核算` : ' · 尚未核算'}
+              {item.materialCode} · 库存 {ton(physical)} 吨
             </p>
           </div>
           <div className="en-sheet-head-right">
-            {/* 抬头只回答一个问题：这个物料在账上值多少钱。批次号放在副标题里，
-                它解释的是「这笔账是哪次算的」，不是业务员要的主数。 */}
-            {data && <span className="en-state en-state-ok">已核算</span>}
+            {/* 状态只说这一行价值可不可信，不说「已核算」——那是过程，不是结论。 */}
+            {item.estimatedTotalValueYuan != null
+              ? <span className="en-state en-state-ok">已按单价估值</span>
+              : <span className="en-state en-state-warn">尚未维护单价</span>}
             <button type="button" className="en-drawer-close" onClick={onClose} aria-label="关闭">×</button>
           </div>
         </header>
@@ -293,30 +310,65 @@ function CostLedgerDrawer({materialId, materialName, bookValueYuan, onClose}: {
           {firstLoad && <p className="en-hint">读取中…</p>}
 
           <section className="en-summary">
-            <p className="en-summary-label">账面金额（铜料 + 车间能源）</p>
-            <p className={`en-summary-amount${bookValueYuan != null ? '' : ' en-summary-amount-na'}`}>
-              {bookValueYuan != null
-                ? <><span className="en-cur">¥</span>{money(bookValueYuan).slice(1)}</>
-                : '待补充'}
+            <p className="en-summary-label">库存总价值</p>
+            <p className={`en-summary-amount${item.estimatedTotalValueYuan != null ? '' : ' en-summary-amount-na'}`}>
+              {item.estimatedTotalValueYuan != null
+                ? <><span className="en-cur">¥</span>{money(item.estimatedTotalValueYuan).slice(1)}</>
+                : '尚未维护单价'}
             </p>
+
+            {/* 一句话说清它是怎么来的：数量 × 单价。只给结果不给乘法，读者没法判断这个数可不可信。 */}
             <p className="en-summary-line">
-              {bookValueYuan != null
-                ? '这是实际发生的投入，不是按单价估出来的价值。下面每一笔都能加回到这个数。'
-                : '尚缺成本依据，补齐并重新核算后才有账面金额。'}
+                  {item.valuationPriceYuanPerTon != null
+                    ? <>
+                        {ton(physical)} 吨 × {unitCost(item.valuationPriceYuanPerTon)} 元/吨（
+                        {item.valuationInherited ? '借用铜原材料价' : '该物料维护价'}
+                        {item.valuationEffectiveDate ? `，${item.valuationEffectiveDate} 起` : ''}）。
+                        {item.valuationInherited && '该物料尚未单独定价，按纯铜基准价估算。'}
+                      </>
+                    : '该物料与铜原材料都未维护单价，因此暂不给出金额。'}
             </p>
+
+            {/* 三行各占整行：两列排布时「已占用 / 可用」会挤在一条线上，金额和说明
+                糊成一团。价值这块本来就只有三个数，一行一个反而读得快。 */}
+            <dl className="en-summary-facts en-facts-stack">
+              <div>
+                <dt>库存数量</dt>
+                <dd>{ton(physical)} 吨<span className="en-fact-rule">含已被订单占用的部分</span></dd>
+              </div>
+              <div>
+                <dt>其中已占用</dt>
+                <dd>
+                  {ton(reserved)} 吨
+                  {reservedYuan != null && <span className="en-fact-rule">{money(reservedYuan)}</span>}
+                </dd>
+              </div>
+              <div>
+                <dt>可用</dt>
+                <dd>
+                  {ton(available)} 吨
+                  {availableYuan != null && <span className="en-fact-rule">{money(availableYuan)}</span>}
+                </dd>
+              </div>
+            </dl>
           </section>
 
           <section className="en-sheet-section">
             {rows.length === 0 ? (
               <p className="en-sheet-row">
-                <span className="en-sheet-row-title">流水明细</span>
-                <span className="en-sheet-row-text">这次核算没有为这个物料产生流水。</span>
+                <span className="en-sheet-row-title">价值明细</span>
+                <span className="en-sheet-row-text">这次核算没有为这个物料记录数量与金额。</span>
               </p>
             ) : (
               <details className="en-sheet-details" open>
                 <summary>
-                  <span className="en-sheet-summary-title">流水明细</span>
-                  <span className="en-sheet-summary-aside">{data?.total ?? rows.length} 笔</span>
+                  <span className="en-sheet-summary-title">价值明细</span>
+                  <span className="en-sheet-summary-aside">
+                    {/* 合计用流水自己加出来的数，不引用页头那个估值：两者口径不同
+                        （一张是逐笔入库与领用的余额，一张是数量 × 现价）。混用会出现
+                        「明细加起来 632,266.67、摘要写 600,000」这种看不懂的差。 */}
+                    {data?.total ?? rows.length} 笔
+                  </span>
                 </summary>
                 <div className="en-table-wrap">
                   <table className="en-table en-table-statement">
@@ -336,6 +388,9 @@ function CostLedgerDrawer({materialId, materialName, bookValueYuan, onClose}: {
                     </tbody>
                   </table>
                 </div>
+                <p className="en-sheet-foot">
+                  金额＝数量 × 单价，逐笔相加即这批货的入库价值；领用记负数，所以合计是余额而不是累计投入。
+                </p>
                 {totalPages > 1 && (
                   <div className="en-pager">
                     <div>
