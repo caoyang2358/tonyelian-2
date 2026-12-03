@@ -120,6 +120,29 @@ public final class CostEngine {
     }
 
     /**
+     * 车间一能源池的去向。投入的一笔能源只能落在四个地方之一，加起来必须等于投入。
+     *
+     * <p>为什么要专门算这个：车间一的能源不进订单成本项，只在成本项里以「其中」的形式出现，
+     * 于是「这些钱到底去哪了」只能靠一条链自己走一遍。四个去向各有独立的算法来源——
+     * 进订单读订单草稿的还原额，铜杆在库读影子流水的入减出，铜丝在库读铜丝入库能源减已归属，
+     * 在制是领用能源减（形成铜丝的 + 直接进订单的）。任何一项算不出来就把 {@code complete}
+     * 置否，<b>不用差额去凑</b>：凑出来的 0 比一个诚实的缺项危险得多。</p>
+     *
+     * @param investedYuan  铜杆产出入库带进来的车间一能源合计（池子的进水口）
+     * @param toOrdersYuan  已随领用或成品归属进入订单的能源
+     * @param inRodStockYuan 仍在铜杆库存里的能源
+     * @param inWireStockYuan 仍在铜丝库存里的能源（含未归属订单的公共份额）
+     * @param inProgressYuan 已领用但既没形成铜丝入库、也没直接进订单的部分（在制）
+     * @param differenceYuan 投入减四去向。正常情况下应为 0.00；不为 0 说明链条有缺口，
+     *                       此时给数而不隐藏，让人能顺着查
+     */
+    public record EnergyPool(BigDecimal investedYuan, BigDecimal toOrdersYuan,
+                             BigDecimal inRodStockYuan, BigDecimal inWireStockYuan,
+                             BigDecimal inProgressYuan, BigDecimal differenceYuan,
+                             boolean complete, List<String> missingItems) {
+    }
+
+    /**
      * 待写入的一行成本流水。
      *
      * @param costDeltaYuan 本行计入库存价值的金额，有符号：入库为正、出库为负。
@@ -152,7 +175,9 @@ public final class CostEngine {
     }
 
     public record Outcome(List<MaterialResult> materials, List<OrderDraft> orders,
-                          List<String> missingItems, boolean complete) {
+                          List<String> missingItems, boolean complete,
+                          /** 车间一能源去向；本批次没有铜杆与铜丝时为空。 */
+                          EnergyPool energyPool) {
     }
 
     private CostEngine() {
@@ -215,6 +240,12 @@ public final class CostEngine {
         boolean rodEnergyComplete = true;
         List<String> rodEnergyMissing = List.of();
 
+        // 能源池的进水与出水，逐笔累加。口径与影子流水完全一致，不另算一遍。
+        BigDecimal poolIn = BigDecimal.ZERO;
+        BigDecimal poolOut = BigDecimal.ZERO;
+        BigDecimal wireIn = BigDecimal.ZERO;
+        boolean poolFlowComplete = true;
+
         List<MaterialResult> results = new ArrayList<>();
         List<OrderDraft> orderDrafts = new ArrayList<>();
         Map<Long, WireReceipt> wireReceiptByOutput = new HashMap<>();
@@ -257,10 +288,20 @@ public final class CostEngine {
                     rodEnergyMissing = energy.missingItems();
                 }
                 for (int index = 0; index < movements.size(); index++) {
-                    if (movements.get(index).quantityDelta().signum() >= 0) {
+                    StockValuation.Valued valued = energy.events().get(index);
+                    boolean inflow = movements.get(index).quantityDelta().signum() >= 0;
+                    // 影子流水的每一笔都记进池子的进/出。金额取不到就整池标不完整，
+                    // 否则「投入减去向」会拿一个漏掉几笔的投入去对账，差多少都说得通。
+                    if (valued.knownCostYuan() == null) {
+                        poolFlowComplete = false;
+                    } else if (inflow) {
+                        poolIn = poolIn.add(valued.knownCostYuan());
+                    } else {
+                        poolOut = poolOut.add(valued.knownCostYuan());
+                    }
+                    if (inflow) {
                         continue;
                     }
-                    StockValuation.Valued valued = energy.events().get(index);
                     rodEnergyUnitByMovement.put(movements.get(index).movementId(),
                             valued.unitCostAppliedYuanPerTon());
                     rodEnergyAmountByMovement.put(movements.get(index).movementId(),
@@ -286,11 +327,18 @@ public final class CostEngine {
                         && material != null && material.kind() == Kind.WIRE) {
                     OutputFact output = outputByMovement.get(movement.movementId());
                     if (output != null) {
+                        BigDecimal receiptEnergy = wireEnergyYuan(output, handoverById,
+                                rodEnergyUnitByMovement);
+                        if (receiptEnergy == null) {
+                            poolFlowComplete = false;
+                        } else {
+                            wireIn = wireIn.add(receiptEnergy);
+                        }
                         wireReceiptByOutput.put(output.outputId(),
                                 new WireReceipt(movement.movementId(), output.actualDate(),
                                         valued.quantityTon(), valued.knownCostYuan(),
                                         valued.complete(), valued.missingItems(),
-                                        wireEnergyYuan(output, handoverById, rodEnergyUnitByMovement),
+                                        receiptEnergy,
                                         rodEnergyComplete, rodEnergyMissing));
                     }
                 }
@@ -369,7 +417,52 @@ public final class CostEngine {
         }
 
         return new Outcome(List.copyOf(results), List.copyOf(orderDrafts),
-                List.copyOf(runMissing), runComplete);
+                List.copyOf(runMissing), runComplete,
+                energyPool(poolIn, poolOut, wireIn, orderDrafts, poolFlowComplete, rodEnergyMissing));
+    }
+
+    /**
+     * 把车间一能源的投入按四个去向分开，并给出对不上的差额。
+     *
+     * <p>四个去向都从各自的流水里数出来，「在制」也不是拿差额倒挤的：它是「领出去的能源」
+     * 减去「形成铜丝入库的」再减去「直接归属订单的」。只有这样，最后那个 {@code differenceYuan}
+     * 才有意义——它等于 0 才算走通，不等于 0 就是链条上有环节没记账。</p>
+     */
+    private static EnergyPool energyPool(BigDecimal poolIn, BigDecimal poolOut, BigDecimal wireIn,
+                                         List<OrderDraft> orderDrafts, boolean flowComplete,
+                                         List<String> missing) {
+        if (poolIn.signum() == 0 && wireIn.signum() == 0 && poolOut.signum() == 0) {
+            return null;
+        }
+        BigDecimal toOrders = BigDecimal.ZERO;
+        BigDecimal fromWire = BigDecimal.ZERO;
+        BigDecimal fromIssue = BigDecimal.ZERO;
+        boolean restoredComplete = true;
+        for (OrderDraft draft : orderDrafts) {
+            RestoredCost restored = draft.restored();
+            if (restored == null || restored.amountYuan() == null) {
+                continue;
+            }
+            toOrders = toOrders.add(restored.amountYuan());
+            if (!restored.complete()) {
+                restoredComplete = false;
+            }
+            if (CostModels.ITEM_PUBLIC_FINISHED.equals(draft.itemType())) {
+                fromWire = fromWire.add(restored.amountYuan());
+            } else if (CostModels.ITEM_ROD_ISSUE.equals(draft.itemType())) {
+                fromIssue = fromIssue.add(restored.amountYuan());
+            }
+        }
+        BigDecimal inRodStock = poolIn.subtract(poolOut);
+        BigDecimal inWireStock = wireIn.subtract(fromWire);
+        BigDecimal inProgress = poolOut.subtract(wireIn.add(fromIssue));
+        BigDecimal difference = poolIn.subtract(toOrders).subtract(inRodStock)
+                .subtract(inWireStock).subtract(inProgress);
+        List<String> poolMissing = flowComplete && restoredComplete ? List.of() : missing;
+        return new EnergyPool(CostModels.amount(poolIn), CostModels.amount(toOrders),
+                CostModels.amount(inRodStock), CostModels.amount(inWireStock),
+                CostModels.amount(inProgress), CostModels.amount(difference),
+                flowComplete && restoredComplete, poolMissing);
     }
 
     private static int materialRank(Material material) {

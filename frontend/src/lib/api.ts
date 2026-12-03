@@ -1964,6 +1964,32 @@ export interface CostOrderDetail {
   version: number;
 }
 
+/**
+ * 车间一能源的去向（S2-K08）：投入的一笔能源只应落在四个去向之一。
+ *
+ * <p>{@code complete=false} 说明某一段链条没有依据（例如期初铜杆没有能源成本），
+ * 四个数照样给，但不能被读成「已经全部分完」。</p>
+ */
+export interface CostEnergyPool {
+  costRunId: string | null;
+  status: string;
+  completedAt: string | null;
+  /** 本批次没有去向记录时为 false：页面显示「该批次未记录去向」，不显示四个 0。 */
+  available: boolean;
+  reason: string | null;
+  rule: EnergyAllocationRule | null;
+  investedYuan: string | null;
+  toOrdersYuan: string | null;
+  inRodStockYuan: string | null;
+  inWireStockYuan: string | null;
+  inProgressYuan: string | null;
+  differenceYuan: string | null;
+  /** 四个去向相加是否等于投入。为 false 时页面要把它摆出来，而不是想办法抹平。 */
+  balanced: boolean;
+  complete: boolean;
+  missingItems: CostMissingItem[];
+}
+
 /** 一次补算的受影响范围。空数组与空日期都表示「不限定」，不是「没有」。 */
 export interface CostAffectedScope {
   materialIds: string[];
@@ -2300,6 +2326,27 @@ export function mapCostLedgerPage(value: unknown): CostLedgerPage {
     pageSize: count(data.pageSize, '每页条数'),
     total: count(data.total, '总数'),
     costRunId: data.costRunId == null ? null : id(data.costRunId, '核算运行ID'),
+    missingItems: mapCostMissing(data.missingItems),
+  };
+}
+
+export function mapCostEnergyPool(value: unknown): CostEnergyPool {
+  const data = record(value, '车间一能源去向');
+  return {
+    costRunId: data.costRunId == null ? null : id(data.costRunId, '核算批次'),
+    status: str(data.status, '批次状态'),
+    completedAt: nullableStr(data.completedAt, '完成时间'),
+    available: data.available === true,
+    reason: nullableStr(data.reason, '不可用原因'),
+    rule: data.rule == null ? null : mapAllocationRule(data.rule),
+    investedYuan: nullableDecimalStr(data.investedYuan, '投入金额'),
+    toOrdersYuan: nullableDecimalStr(data.toOrdersYuan, '进入订单金额'),
+    inRodStockYuan: nullableDecimalStr(data.inRodStockYuan, '铜杆在库金额'),
+    inWireStockYuan: nullableDecimalStr(data.inWireStockYuan, '铜丝在库金额'),
+    inProgressYuan: nullableDecimalStr(data.inProgressYuan, '在制金额'),
+    differenceYuan: nullableDecimalStr(data.differenceYuan, '差额'),
+    balanced: data.balanced === true,
+    complete: data.complete === true,
     missingItems: mapCostMissing(data.missingItems),
   };
 }
@@ -2703,6 +2750,10 @@ export const api = {
   /** S2-K06 运行详情。没有运行列表接口，只能按运行号查。 */
   costingRun: (costRunId: string, signal?: AbortSignal) =>
     requestApi(`/api/v1/costing/runs/${encodeURIComponent(costRunId)}`, mapCostRunDetail, {signal}),
+  /** S2-K08 车间一能源去向。不传批次时看最近一次已提交的核算，与库存、订单同口径。 */
+  costingEnergyPool: (costRunId?: string | null, signal?: AbortSignal) =>
+    requestApi(`/api/v1/costing/energy-pool${costRunId ? `?costRunId=${encodeURIComponent(costRunId)}` : ''}`,
+      mapCostEnergyPool, {signal}),
   overview: (signal?: AbortSignal) => fetchApi('/api/v1/bootstrap/overview', mapOverview, signal),
   live: (signal?: AbortSignal) => fetchApi('/api/v1/health/live', mapHealth, signal),
   ready: (signal?: AbortSignal) => fetchApi('/api/v1/health/ready', mapHealth, signal),

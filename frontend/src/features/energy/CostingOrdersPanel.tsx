@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
-import type { CostOrderCostItem, CostOrderDetail, CostOrderItem, CostOrderPage, CostMissingItem } from '../../lib/api';
+import type {
+  CostEnergyPool, CostOrderCostItem, CostOrderDetail, CostOrderItem, CostOrderPage, CostMissingItem,
+} from '../../lib/api';
 import {
   ACCOUNTING_STATE_LABELS, COST_ITEM_LABELS, DELIVERY_RESULT_LABELS,
   PRODUCTION_RESULT_LABELS, PROFIT_BLOCKED_LABELS, RUN_STATUS_LABELS,
@@ -65,6 +67,18 @@ export function CostingOrdersPanel() {
   const run = data?.costRun;
   const noRun = !run || run.costRunId == null;
 
+  // 车间一能源去向与订单列表分开取：它按批次算，不随筛选条件变化，
+  // 若塞进列表响应，翻页时会被重复计算一遍，且某一页为空时会连带看不到去向。
+  const [pool, setPool] = useState<CostEnergyPool | null>(null);
+  useEffect(() => {
+    const current = new AbortController();
+    api.costingEnergyPool(null, current.signal)
+      .then(result => { if (!current.signal.aborted) setPool(result.data); })
+      // 去向是补充信息：取不到就整块不显示，不拿它把整页变成错误页。
+      .catch(() => { if (!current.signal.aborted) setPool(null); });
+    return () => current.abort();
+  }, [load]);
+
   return (
     <div className="en-cost">
       <div className="en-toolbar">
@@ -109,6 +123,8 @@ export function CostingOrdersPanel() {
           </p>
         )}
 
+      {pool && <EnergyPoolStrip pool={pool} />}
+
       <div className="en-table-wrap">
         <table className="en-table">
           <thead>
@@ -151,6 +167,79 @@ export function CostingOrdersPanel() {
 
       {detailOrderId && (
         <OrderCostDrawer orderId={detailOrderId} onClose={() => setDetailOrderId(null)} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * 车间一能源去向：一条等式，右端四项相加应等于左端投入。
+ *
+ * <p>为什么不做成四张指标卡：四个数并不是四个独立指标，它们是一次分配的结果。
+ * 排成等式，读的人自然会去看「加起来对不对」；排成卡片，只会去比较哪个数大。</p>
+ *
+ * <p>两处必须说出来：差额不为 0（链条有环节未记账）与依据不完整（只能还原可追溯的部分）。
+ * 反过来，这两件都成立时也不能装作没看见——所以它们各自占一行，而不是塞进悬停提示。</p>
+ */
+function EnergyPoolStrip({pool}: {pool: CostEnergyPool}) {
+  // 没核算过时页面上已经有「尚无核算记录」，这里不再重复一遍。
+  if (!pool.available) {
+    if (pool.status === 'NOT_RUN') return null;
+    return (
+      <p className="en-pool-note">
+        本批次未记录车间一能源去向，重新核算后生成。
+      </p>
+    );
+  }
+  return (
+    <div className={`en-pool${pool.balanced ? '' : ' en-pool-off'}`}>
+      <div className="en-pool-head">
+        <span className="en-pool-title">车间一能源去向</span>
+        <span className="en-pool-sub">
+          累计至核算记录 #{pool.costRunId}
+          {pool.rule ? ` · 规则 v${pool.rule.version}` : ''}
+        </span>
+      </div>
+      <div className="en-pool-line">
+        <span className="en-pool-item en-pool-in">
+          <span>投入</span>
+          <b>{money(pool.investedYuan)}</b>
+        </span>
+        <span className="en-pool-eq">=</span>
+        <span className="en-pool-item">
+          <span>进入订单</span>
+          <b>{money(pool.toOrdersYuan)}</b>
+        </span>
+        <span className="en-pool-plus">+</span>
+        <span className="en-pool-item">
+          <span>铜丝在库</span>
+          <b>{money(pool.inWireStockYuan)}</b>
+        </span>
+        <span className="en-pool-plus">+</span>
+        <span className="en-pool-item">
+          <span>铜杆在库</span>
+          <b>{money(pool.inRodStockYuan)}</b>
+        </span>
+        <span className="en-pool-plus">+</span>
+        <span className="en-pool-item">
+          <span>已领未入库</span>
+          <b>{money(pool.inProgressYuan)}</b>
+        </span>
+      </div>
+      {!pool.balanced && (
+        <p className="en-pool-warn">
+          四个去向相加与投入相差 {money(pool.differenceYuan)}，说明链条上有环节没有记账。
+        </p>
+      )}
+      {!pool.complete && (
+        <p className="en-pool-note">
+          还原额只包含可追溯的部分，去向合计可能小于实际投入。
+          {pool.missingItems.length > 0 && (
+            <span className="en-pool-missing" title={pool.missingItems.map(item => item.message).join('；')}>
+              {' '}缺项 {pool.missingItems.length} 项
+            </span>
+          )}
+        </p>
       )}
     </div>
   );

@@ -114,4 +114,61 @@ class CostQueryServiceTest {
         assertThat(missing).extracting(entry -> entry.get("code"))
                 .contains(CostModels.CODE_DIRECT_OUTPUT_COST_NOT_COVERED);
     }
+
+    // ---------------------------------------------------------------- K08 能源去向
+
+    private static CostQueryService poolService(String inputSnapshot) {
+        CostRepository repo = mock(CostRepository.class);
+        CostRepository.RunRow run = new CostRepository.RunRow(RUN_ID, null, "COMPLETED",
+                "MANUAL_RECALCULATION", CostModels.RULE_VERSION, "{}", inputSnapshot, "[]",
+                "联调补算", "E03联调", OffsetDateTime.now(), OffsetDateTime.now(),
+                OffsetDateTime.now(), 1L);
+        when(repo.latestPublishedRun()).thenReturn(Optional.of(run));
+        when(repo.run(RUN_ID)).thenReturn(Optional.of(run));
+        DataClock clock = mock(DataClock.class);
+        when(clock.today()).thenReturn(LocalDate.of(2026, 12, 6));
+        return new CostQueryService(repo, mock(MaterialPriceService.class), clock);
+    }
+
+    @Test
+    @DisplayName("能源去向：投入与四个去向原样下发，差额为零时 balanced 为 true")
+    void energyPoolReadsRunSnapshot() {
+        Map<String, Object> pool = poolService("""
+                {"workshop1EnergyPool":{"rule":{"code":"WORKSHOP1_ENERGY","version":1},
+                 "investedYuan":"760.00","toOrdersYuan":"532.00","inRodStockYuan":"0.00",
+                 "inWireStockYuan":"228.00","inProgressYuan":"0.00","differenceYuan":"0.00",
+                 "complete":true,"missingItems":[]}}
+                """).energyPool(null);
+
+        assertThat(pool.get("available")).isEqualTo(true);
+        assertThat(pool.get("costRunId")).isEqualTo(String.valueOf(RUN_ID));
+        assertThat(pool.get("investedYuan")).isEqualTo("760.00");
+        assertThat(pool.get("toOrdersYuan")).isEqualTo("532.00");
+        assertThat(pool.get("inWireStockYuan")).isEqualTo("228.00");
+        assertThat(pool.get("balanced")).isEqualTo(true);
+        assertThat(pool.get("complete")).isEqualTo(true);
+    }
+
+    @Test
+    @DisplayName("能源去向：差额不为零时 balanced 为 false，不把它抹平")
+    void energyPoolReportsUnbalancedDifference() {
+        Map<String, Object> pool = poolService("""
+                {"workshop1EnergyPool":{"investedYuan":"760.00","toOrdersYuan":"500.00",
+                 "inRodStockYuan":"0.00","inWireStockYuan":"228.00","inProgressYuan":"0.00",
+                 "differenceYuan":"32.00","complete":true,"missingItems":[]}}
+                """).energyPool(null);
+
+        assertThat(pool.get("balanced")).isEqualTo(false);
+        assertThat(pool.get("differenceYuan")).isEqualTo("32.00");
+    }
+
+    @Test
+    @DisplayName("能源去向：批次里没有去向快照时返回不可用，不给四个 0 冒充「没有能源」")
+    void energyPoolAbsentWithoutSnapshot() {
+        Map<String, Object> pool = poolService("{}").energyPool(null);
+
+        assertThat(pool.get("available")).isEqualTo(false);
+        assertThat(pool.get("reason")).isEqualTo("COST_RUN_WITHOUT_ENERGY_POOL");
+        assertThat(pool.get("investedYuan")).isNull();
+    }
 }

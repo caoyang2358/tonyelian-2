@@ -420,6 +420,81 @@ class CostEngineTest {
         assertThat(issue.restored()).isNull();
     }
 
+    // ---------------------------------------------------------------- 能源池去向
+
+    @Test
+    @DisplayName("能源池去向：投入 2000 分成进订单 1400 与铜丝在库 600，四去向相加等于投入")
+    void energyPoolSplitsInvestmentIntoDestinations() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(ROD, WIRE),
+                List.of(
+                        movement(72, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movement(73, 2, null, 2L, "PRODUCTION_ISSUE", "2026-11-17", "-10.000"),
+                        movement(74, 3, null, 2L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000")),
+                List.of(
+                        output(801, 2, 1L, "T:1:2026-11-17", "10.000", 72),
+                        new CostEngine.OutputFact(802, 3, 2L, "T:2:2026-11-17", DAY,
+                                new BigDecimal("10.000"), "QUALIFIED_OUTPUT", 74,
+                                List.of(new CostEngine.RodUseRef(910, new BigDecimal("10.000"))))),
+                List.of(new CostEngine.PlateInputFact(1L, "T:1:2026-11-17", DAY,
+                        new BigDecimal("600000.00"))),
+                List.of(new CostEngine.HandoverFact(910, 73, new BigDecimal("10.000"))),
+                List.of(new CostEngine.EnergyFact(701, 1, DAY, "ELECTRICITY", "ROD_STOCK",
+                        null, 801L, new BigDecimal("10.000"), new BigDecimal("2000.00"))));
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs, List.of(
+                new CostEngine.FinishedAllocationFact(1, 9302, 3, 802, new BigDecimal("3.000")),
+                new CostEngine.FinishedAllocationFact(2, 9303, 3, 802, new BigDecimal("4.000"))));
+
+        CostEngine.EnergyPool pool = outcome.energyPool();
+        assertThat(pool).isNotNull();
+        assertThat(pool.investedYuan()).isEqualByComparingTo("2000.00");
+        assertThat(pool.toOrdersYuan()).isEqualByComparingTo("1400.00");
+        assertThat(pool.inRodStockYuan()).isEqualByComparingTo("0.00");
+        // 10 吨铜丝里只归属掉 7 吨，剩下 3 吨的能源还留在铜丝库存里。
+        assertThat(pool.inWireStockYuan()).isEqualByComparingTo("600.00");
+        assertThat(pool.inProgressYuan()).isEqualByComparingTo("0.00");
+        assertThat(pool.differenceYuan()).isEqualByComparingTo("0.00");
+        assertThat(pool.complete()).isTrue();
+        assertThat(pool.missingItems()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("能源池去向：铜杆已领出但铜丝还没入库，这部分算在制而不是算给订单")
+    void energyPoolCountsIssuedEnergyAsInProgress() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(ROD),
+                List.of(
+                        movement(72, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movement(73, 2, null, 2L, "PRODUCTION_ISSUE", "2026-11-17", "-10.000")),
+                List.of(output(801, 2, 1L, "T:1:2026-11-17", "10.000", 72)),
+                List.of(new CostEngine.PlateInputFact(1L, "T:1:2026-11-17", DAY,
+                        new BigDecimal("600000.00"))),
+                List.of(),
+                List.of(new CostEngine.EnergyFact(701, 1, DAY, "ELECTRICITY", "ROD_STOCK",
+                        null, 801L, new BigDecimal("10.000"), new BigDecimal("2000.00"))));
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs);
+
+        CostEngine.EnergyPool pool = outcome.energyPool();
+        assertThat(pool.investedYuan()).isEqualByComparingTo("2000.00");
+        assertThat(pool.toOrdersYuan()).isEqualByComparingTo("0.00");
+        assertThat(pool.inWireStockYuan()).isEqualByComparingTo("0.00");
+        assertThat(pool.inProgressYuan()).isEqualByComparingTo("2000.00");
+        assertThat(pool.differenceYuan()).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    @DisplayName("整批没有车间一能源时不编一个池子出来：返回空，不返回四个 0")
+    void energyPoolIsAbsentWithoutEnergy() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(PLATE),
+                List.of(movementWithCost(50, 1, null, null, "OPENING", "2026-11-01", "20.000", "1200000.00")),
+                List.of(), List.of(), List.of(), List.of());
+
+        assertThat(CostEngine.replay(inputs).energyPool()).isNull();
+    }
+
     // ---------------------------------------------------------------- 构造器
 
     private static CostEngine.Movement movement(long movementId, long materialId, Long orderId, Long taskId,

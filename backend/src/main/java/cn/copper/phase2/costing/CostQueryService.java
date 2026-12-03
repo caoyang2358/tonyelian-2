@@ -522,6 +522,53 @@ public class CostQueryService {
         return data;
     }
 
+    // ---------------------------------------------------------------- K08
+
+    /**
+     * 车间一能源的去向：投入的一笔钱，最后进了订单、留在铜杆、留在铜丝，还是在制。
+     *
+     * <p>不带批次参数时看最近一次已提交的核算，与 K01/K03 的「当前运行」同一个口径，
+     * 不会出现「库存看的是 30 次、去向看的是 28 次」这种对不上的情况。</p>
+     *
+     * <p>没有去向快照时明确返回 {@code available=false} 与原因，不返回一组 0——
+     * 那会被读成「一分钱能源都没投入」。</p>
+     */
+    public Map<String, Object> energyPool(Long costRunId) {
+        CostRepository.RunRow run = costRunId == null
+                ? repo.latestPublishedRun().orElse(null)
+                : repo.run(costRunId).orElseThrow(
+                        () -> new BusinessException(ErrorCode.NOT_FOUND, "核算批次不存在。"));
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("costRunId", run == null ? null : String.valueOf(run.costRunId()));
+        data.put("status", run == null ? "NOT_RUN" : run.status());
+        data.put("completedAt", run == null ? null : run.completedAt());
+
+        Object parsed = run == null ? null : parseJson(run.inputSnapshot());
+        Map<String, Object> pool = parsed instanceof Map<?, ?> snapshot
+                && snapshot.get("workshop1EnergyPool") instanceof Map<?, ?> raw
+                ? asMap(raw) : null;
+        if (pool == null) {
+            data.put("available", false);
+            data.put("reason", run == null ? "COST_RUN_MISSING" : "COST_RUN_WITHOUT_ENERGY_POOL");
+            return data;
+        }
+
+        data.put("available", true);
+        data.put("rule", pool.get("rule") instanceof Map<?, ?> rule ? asMap(rule) : null);
+        for (String field : List.of("investedYuan", "toOrdersYuan", "inRodStockYuan",
+                "inWireStockYuan", "inProgressYuan", "differenceYuan")) {
+            data.put(field, pool.get(field) == null ? null : String.valueOf(pool.get(field)));
+        }
+        data.put("complete", Boolean.TRUE.equals(pool.get("complete")));
+        data.put("missingItems", strings(pool.get("missingItems")).stream()
+                .map(CostModels::missing).toList());
+        Object difference = pool.get("differenceYuan");
+        data.put("balanced", difference != null
+                && new BigDecimal(String.valueOf(difference)).signum() == 0);
+        return data;
+    }
+
     // ---------------------------------------------------------------- 工具
 
     private Map<String, Object> runSummary(CostRepository.RunRow run) {

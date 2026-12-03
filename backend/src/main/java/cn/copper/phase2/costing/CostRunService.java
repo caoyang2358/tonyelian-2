@@ -275,7 +275,36 @@ public class CostRunService {
         }
         snapshot.put("materials", materialSnapshot);
         snapshot.put("restoredCost", restoredCost(outcome));
+        snapshot.put("workshop1EnergyPool", energyPool(outcome));
         return snapshot;
+    }
+
+    /**
+     * 车间一能源池的去向快照：投入的一笔钱落在哪个去向，随批次一起固化。
+     *
+     * <p>写进快照而不是去查分摊表反推：分摊表记的是「这笔能源摊给了哪次入库」，
+     * 回答不了「后来这笔能源进了订单还是还在库存」。答案只有走完成本链的人知道，
+     * 而走链的正是这个引擎——由它当场写下来，比事后任何人再算一遍都可靠。</p>
+     */
+    private static Map<String, Object> energyPool(CostEngine.Outcome outcome) {
+        CostEngine.EnergyPool pool = outcome.energyPool();
+        if (pool == null) {
+            return null;
+        }
+        Map<String, Object> block = new LinkedHashMap<>();
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("code", CostModels.RESTORED_WORKSHOP1_ENERGY);
+        rule.put("version", CostModels.RESTORE_RULE_VERSION);
+        block.put("rule", rule);
+        block.put("investedYuan", CostModels.money(pool.investedYuan()));
+        block.put("toOrdersYuan", CostModels.money(pool.toOrdersYuan()));
+        block.put("inRodStockYuan", CostModels.money(pool.inRodStockYuan()));
+        block.put("inWireStockYuan", CostModels.money(pool.inWireStockYuan()));
+        block.put("inProgressYuan", CostModels.money(pool.inProgressYuan()));
+        block.put("differenceYuan", CostModels.money(pool.differenceYuan()));
+        block.put("complete", pool.complete());
+        block.put("missingItems", pool.missingItems());
+        return block;
     }
 
     /**

@@ -81,4 +81,11 @@ public class CostController {
     public ApiResponse<Map<String, Object>> run(@PathVariable long costRunId) {
         return ApiResponse.success(runs.run(costRunId));
     }
+
+    // S2-K08 车间一能源去向
+    @GetMapping("/energy-pool")
+    public ApiResponse<Map<String, Object>> energyPool(
+            @RequestParam(name = "costRunId", required = false) Long costRunId) {
+        return ApiResponse.success(queries.energyPool(costRunId));
+    }
 }
