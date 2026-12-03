@@ -80,18 +80,21 @@ export function CostingStocksPanel() {
             {COST_MATERIAL_TYPES.map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
           </select>
         </label>
-        <button type="button" className="button button-small en-add" onClick={load} disabled={loading}>
+        <button type="button" className="button button-small" onClick={load} disabled={loading}>
           {loading ? '读取中…' : '刷新'}
+        </button>
+        {/* 与「能源价格」页的「维护价格」同一位置、同样式：工具栏右端的主按钮。
+            原来它挂在铜原材料价条右侧，位置随价格条长度浮动，且价格条本身信息太杂。 */}
+        <button type="button" className="button button-primary en-add" onClick={() => setPriceOpen(true)}>
+          维护单价
         </button>
       </div>
 
       {error && <p className="en-error">{error}</p>}
 
-      {/* 「核算记录 #31 · 已完成 · 完成于…」已按 2026-12-03 评审撤下：批次号是审计信息，
-          看库存值多少钱的人不需要。批次仍在成本流水抽屉里按批次查得到。
-          「计价方法」没有跟着删——它解释的是账面单价为什么是这个数，与批次无关；
-          但只剩一句话，独占一条灰底横条太单薄，改挂在铜原材料价条的右侧，
-          与「哪些物料借用此价」并排，两件事都属「这两列怎么算出来的」。 */}
+      {/* 「核算记录 #31」与铜原材料价条（单价、生效日、计价方法、借用提示）都已撤：
+          价格本身在「维护单价」抽屉里看得全，页面上留一条横条只是把抽屉里的字抄一遍。
+          抽屉入口现在是工具栏右端的「维护单价」主按钮，与「能源价格」页同一位置。 */}
       {noRun && (
         <p className="en-notice">
           尚无核算记录：库存数量照常显示；账面金额须经核算方可确定，
@@ -102,9 +105,6 @@ export function CostingStocksPanel() {
       {data && data.missingItems.length > 0 && !noRun && (
         <MissingList items={data.missingItems} />
       )}
-
-      <CopperPriceBar page={data} onMaintain={() => setPriceOpen(true)}
-                      unitCostBasis={data?.unitCostBasis ?? null} />
 
       <p className="en-hint en-stock-relation">
         实物数量 = 订单占用 + 可用数量；库存总价值 = 数量 × 该物料单价（含加工），
@@ -173,47 +173,6 @@ export function CostingStocksPanel() {
  * <p>没维护铜价时不给「¥0.00」，而是明说没有——零元库存和「不知道值多少」是两件事。
  * 铜杆铜丝借用铜原材料价时也在这里说清，避免有人拿它当结算价。</p>
  */
-function CopperPriceBar({page, onMaintain, unitCostBasis}: {
-  page: CostStockPage | null; onMaintain: () => void; unitCostBasis: string | null;
-}) {
-  const raw = page?.copperPrices?.find(price => price.materialType === 'COPPER_RAW');
-  const inherited = (page?.copperPrices ?? []).filter(price => price.inherited && price.unitPriceYuanPerTon != null);
-  const maintained = raw?.unitPriceYuanPerTon != null;
-
-  return (
-    <div className={`en-copper-bar ${maintained ? '' : 'en-copper-bar-missing'}`}>
-      <div className="en-copper-main">
-        <span className="en-copper-label">铜原材料单价</span>
-        {maintained && raw
-          ? (
-            <>
-              <strong className="en-copper-price">
-                {money(raw.unitPriceYuanPerTon)}<span className="en-unit">元/吨</span>
-              </strong>
-              <span className="en-muted">{raw.effectiveDate} 起生效</span>
-            </>
-          )
-          : <span className="en-copper-empty">尚未维护：按铜价估值暂不给出</span>}
-      </div>
-      <div className="en-copper-side">
-        {maintained && inherited.length > 0 && (
-          <span className="en-hint">
-            {inherited.map(price => price.materialTypeLabel).join('、')}未单独定价，库存总价值按铜原材料价估算
-          </span>
-        )}
-        {unitCostBasis && (
-          <span className="en-hint" title="每入库一批，按当时金额与数量重新计算单价">
-            计价方法 {unitCostBasis === 'MOVING_WEIGHTED_AVERAGE' ? '移动加权平均' : unitCostBasis}
-          </span>
-        )}
-        <button type="button" className="button button-small" onClick={onMaintain}>
-          {maintained ? '维护单价' : '去维护单价'}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function StockRow({item, rawPriceYuanPerTon, onLedger}: {
   item: CostStockItem; rawPriceYuanPerTon: string | null; onLedger: () => void;
 }) {

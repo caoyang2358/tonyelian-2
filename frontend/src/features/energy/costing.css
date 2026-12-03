@@ -250,61 +250,6 @@
   cursor: help;
 }
 
-/* ---------------------------------------------------------------- 铜价与库存估值
-   铜价是人工维护的输入，账面成本是算出来的结果。两者在页面上并列，用中性的冷灰蓝
-   把「输入」和「结果」区分开，不用暖色——暖色在这页已经代表「口径有限定」。 */
-
-.en-copper-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  margin: 14px 0 0;
-  padding: 10px 14px;
-  background: #f4f7f9;
-  border: 1px solid #dfe7ec;
-  border-radius: 9px;
-}
-
-/* 没维护铜价时用虚线边：这是「待补的一件事」，不是错误，也不该用红色报警。 */
-.en-copper-bar-missing {
-  background: #fafbfc;
-  border-style: dashed;
-}
-
-.en-copper-main {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 10px;
-}
-
-.en-copper-label {
-  color: #4a5a63;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.en-copper-price {
-  color: #1f3a2e;
-  font-size: 19px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.en-copper-empty {
-  color: #8a949a;
-  font-size: 13px;
-}
-
-.en-copper-side {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
 /* 数量与价值的关系是常驻说明，不折叠：这一页最容易误读的就是「哪几个数是同一件东西」。 */
 .en-stock-relation {
   display: block;
