@@ -5,7 +5,7 @@ import type {
 } from '../../lib/api';
 import {
   ACCOUNTING_STATE_LABELS, COST_ITEM_LABELS, DELIVERY_RESULT_LABELS,
-  PRODUCTION_RESULT_LABELS, PROFIT_BLOCKED_LABELS, RUN_STATUS_LABELS,
+  PRODUCTION_RESULT_LABELS, PROFIT_BLOCKED_LABELS,
   labelOf, missingText, money, profitText, profitTone, sourceKeyText, ton,
 } from './costingFormat';
 import './costing.css';
@@ -95,19 +95,15 @@ export function CostingOrdersPanel() {
         </span>
       </p>
 
-      {noRun
-        ? (
-          <p className="en-notice">
-            尚无核算记录：成本与估算毛利暂不显示。订单数量与交付日期正常显示；未核算不代表成本为零。
-          </p>
-        )
-        : (
-          <p className="en-cost-run">
-            <span className="en-badge en-badge-current">核算记录 #{run.costRunId}</span>
-            <span>{labelOf(RUN_STATUS_LABELS, run.status)}</span>
-            {run.completedAt && <span className="en-muted">完成于 {run.completedAt.replace('T', ' ').slice(0, 19)}</span>}
-          </p>
-        )}
+      {/* 原先这里有一条「核算记录 #31 · 已完成 · 完成于…」的横幅，已按 2026-12-03 评审撤下：
+          批次与完成时间回答的是「这些数是谁算的」，属审计信息，看价的人不需要每屏读一次。
+          批次号仍在每行「核算状态」与「测算依据」抽屉里可追，重算页也能按批次查。
+          仍要保留的是「没有核算」这个前提——没有它，表格里的空值会被当成 0。 */}
+      {noRun && (
+        <p className="en-notice">
+          尚无核算记录：成本与估算毛利暂不显示。订单数量与交付日期正常显示；未核算不代表成本为零。
+        </p>
+      )}
 
       <div className="en-table-wrap">
         <table className="en-table">

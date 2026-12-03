@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, COST_MATERIAL_TYPES, api } from '../../lib/api';
 import type { CostLedgerItem, CostLedgerPage, CostStockItem, CostStockPage, CostMissingItem } from '../../lib/api';
-import { LEDGER_ENTRY_LABELS, RUN_STATUS_LABELS, SOURCE_TYPE_LABELS, labelOf, missingText, money, ton, unitCost } from './costingFormat';
+import { LEDGER_ENTRY_LABELS, SOURCE_TYPE_LABELS, labelOf, missingText, money, ton, unitCost } from './costingFormat';
 import { MaterialPriceDrawer } from './MaterialPriceDrawer';
 import './costing.css';
 import './energy.css';
@@ -87,31 +87,24 @@ export function CostingStocksPanel() {
 
       {error && <p className="en-error">{error}</p>}
 
-      {noRun
-        ? (
-          <p className="en-notice">
-            尚无核算记录：库存数量照常显示；账面金额须经核算方可确定，
-            按维护单价估的两列不受影响。
-          </p>
-        )
-        : (
-          <p className="en-cost-run">
-            <span className="en-badge en-badge-current">核算记录 #{run.costRunId}</span>
-            <span>{labelOf(RUN_STATUS_LABELS, run.status)}</span>
-            {run.completedAt && <span className="en-muted">完成于 {run.completedAt.replace('T', ' ').slice(0, 19)}</span>}
-            {data && (
-              <span className="en-muted" title="每入库一批，按当时金额与数量重新计算单价">
-                计价方法 {data.unitCostBasis === 'MOVING_WEIGHTED_AVERAGE' ? '移动加权平均' : data.unitCostBasis}
-              </span>
-            )}
-          </p>
-        )}
+      {/* 「核算记录 #31 · 已完成 · 完成于…」已按 2026-12-03 评审撤下：批次号是审计信息，
+          看库存值多少钱的人不需要。批次仍在成本流水抽屉里按批次查得到。
+          「计价方法」没有跟着删——它解释的是账面单价为什么是这个数，与批次无关；
+          但只剩一句话，独占一条灰底横条太单薄，改挂在铜原材料价条的右侧，
+          与「哪些物料借用此价」并排，两件事都属「这两列怎么算出来的」。 */}
+      {noRun && (
+        <p className="en-notice">
+          尚无核算记录：库存数量照常显示；账面金额须经核算方可确定，
+          按维护单价估的两列不受影响。
+        </p>
+      )}
 
       {data && data.missingItems.length > 0 && !noRun && (
         <MissingList items={data.missingItems} />
       )}
 
-      <CopperPriceBar page={data} onMaintain={() => setPriceOpen(true)} />
+      <CopperPriceBar page={data} onMaintain={() => setPriceOpen(true)}
+                      unitCostBasis={data?.unitCostBasis ?? null} />
 
       <p className="en-hint en-stock-relation">
         实物数量 = 订单占用 + 可用数量；库存总价值 = 数量 × 该物料单价（含加工），
@@ -180,7 +173,9 @@ export function CostingStocksPanel() {
  * <p>没维护铜价时不给「¥0.00」，而是明说没有——零元库存和「不知道值多少」是两件事。
  * 铜杆铜丝借用铜原材料价时也在这里说清，避免有人拿它当结算价。</p>
  */
-function CopperPriceBar({page, onMaintain}: {page: CostStockPage | null; onMaintain: () => void}) {
+function CopperPriceBar({page, onMaintain, unitCostBasis}: {
+  page: CostStockPage | null; onMaintain: () => void; unitCostBasis: string | null;
+}) {
   const raw = page?.copperPrices?.find(price => price.materialType === 'COPPER_RAW');
   const inherited = (page?.copperPrices ?? []).filter(price => price.inherited && price.unitPriceYuanPerTon != null);
   const maintained = raw?.unitPriceYuanPerTon != null;
@@ -204,6 +199,11 @@ function CopperPriceBar({page, onMaintain}: {page: CostStockPage | null; onMaint
         {maintained && inherited.length > 0 && (
           <span className="en-hint">
             {inherited.map(price => price.materialTypeLabel).join('、')}未单独定价，库存总价值按铜原材料价估算
+          </span>
+        )}
+        {unitCostBasis && (
+          <span className="en-hint" title="每入库一批，按当时金额与数量重新计算单价">
+            计价方法 {unitCostBasis === 'MOVING_WEIGHTED_AVERAGE' ? '移动加权平均' : unitCostBasis}
           </span>
         )}
         <button type="button" className="button button-small" onClick={onMaintain}>

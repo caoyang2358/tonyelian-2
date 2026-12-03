@@ -21,6 +21,8 @@
 /* 缺项清单在单元格里时不能再带外边距，否则行高会被撑开。 */
 /* 成本口径横幅：常驻在表格之前，说明「这个盈亏算的是什么」。
    用暖色与核算运行横幅（冷绿）区分——前者限定结论边界，后者说明数据来源，两件事不能混成一行。 */
+/* 横幅与表格之间原本隔着那条「核算记录」横条；撤掉后两者贴在一起，
+   给横幅补一点下边距，恢复原来的呼吸。 */
 .en-scope-banner {
   display: flex;
   flex-wrap: wrap;
@@ -35,6 +37,8 @@
   font-size: 12.5px;
   line-height: 1.6;
 }
+
+.en-scope-banner + .en-table-wrap { margin-top: 12px; }
 
 .en-scope-banner-tag {
   flex: none;
