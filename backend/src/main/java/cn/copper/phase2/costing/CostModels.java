@@ -125,7 +125,7 @@ public final class CostModels {
             case CODE_WORKSHOP1_ENERGY_MISSING -> "车间一当日能源成本尚未归集，本次入库成本不完整。";
             case CODE_WORKSHOP2_ENERGY_MISSING -> "车间二当日能源成本尚未分摊至本次产出，本次入库成本不完整。";
             case CODE_ROD_COST_MISSING -> "本次称重未找到对应铜杆领用成本，该项成本未计入。";
-            case CODE_CORRECTION_COST_MISSING -> "更正后未提供成本依据，差额无法计算。";
+            case CODE_CORRECTION_COST_MISSING -> "更正后未提供成本依据，估算毛利无法计算。";
             case CODE_ORDER_ATTRIBUTION_MISSING -> "本批领用未归属至具体订单，成本计入未分配部分。";
             case CODE_PUBLIC_POOL_NOT_TRACKED -> "未归属订单的成品未单独记账，其数量与单价均无法计算。";
             case CODE_SOURCE_REVISION_NOT_TRACKED -> "上游数据无修订标识，无法判断核算期间数据是否发生变更。";

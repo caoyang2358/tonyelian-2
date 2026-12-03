@@ -1876,7 +1876,7 @@ export interface CostLedgerQuery {
   from?: string; to?: string; page?: number; pageSize?: number;
 }
 
-/** 一张订单的测算行。profitDisplayable 为 false 时差额必须留空并说明原因。 */
+/** 一张订单的测算行。profitDisplayable 为 false 时估算毛利必须留空并说明原因。 */
 export interface CostOrderItem {
   orderId: string;
   orderNo: string;
@@ -2391,9 +2391,9 @@ export function mapCostOrderPage(value: unknown): CostOrderPage {
         applicableAmountYuan: nullableStr(row.applicableAmountYuan, '适用金额'),
         knownCostAmountYuan: nullableStr(row.knownCostAmountYuan, '已知成本'),
         totalCostAmountYuan: nullableStr(row.totalCostAmountYuan, '完整成本'),
-        estimatedProfitYuan: nullableStr(row.estimatedProfitYuan, '材料与能源差额'),
-        profitDisplayable: boolean(row.profitDisplayable, '是否可展示差额'),
-        profitBlockedReason: nullableStr(row.profitBlockedReason, '差额不可展示原因'),
+        estimatedProfitYuan: nullableStr(row.estimatedProfitYuan, '估算毛利'),
+        profitDisplayable: boolean(row.profitDisplayable, '是否可展示估算毛利'),
+        profitBlockedReason: nullableStr(row.profitBlockedReason, '估算毛利不可展示原因'),
         costItemCount: integer(row.costItemCount, '计费项数量'),
         costRunId: row.costRunId == null ? null : id(row.costRunId, '核算运行ID'),
         version: integer(row.version, '版本'),
@@ -2741,7 +2741,7 @@ export const api = {
                          meta: {requestId: string; operatorName: string; expectedVersion: number; reason: string}) =>
     requestApi(`/api/v1/costing/material-prices/${encodeURIComponent(priceId)}/corrections`,
       mapMaterialPriceWriteResult, {method: 'POST', body: {...meta, changes}}),
-  /** S2-K03 订单盈亏列表。差额是否可展示由后端判定，前端不改写这个结论。 */
+  /** S2-K03 订单盈亏列表。估算毛利是否可展示由后端判定，前端不改写这个结论。 */
   costingOrders: (query: CostOrderQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.orderId) params.set('orderId', query.orderId);

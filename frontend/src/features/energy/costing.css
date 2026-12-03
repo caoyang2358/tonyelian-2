@@ -52,14 +52,14 @@
    别把末行剩成一两个字。不支持 pretty 的环境退回普通换行，不影响可读性。 */
 .en-scope-banner > span:last-child { min-width: 0; text-wrap: pretty; }
 
-/* 差额方向：文案已带箭头与正负号，颜色是第三层冗余提示，不是唯一区分手段。
+/* 估算毛利的正负：文案已带箭头与正负号，颜色是第三层冗余提示，不是唯一区分手段。
    中国口径——结余红、缺口绿，与股市涨跌一致，不采用欧美的红跌绿涨。 */
 .en-pnl { font-weight: 600; white-space: nowrap; }
 .en-pnl-profit { color: #c0392b; }
 .en-pnl-loss { color: #1e7e34; }
 .en-pnl-flat { color: #5a6a61; }
 
-/* 差额算不出来时，原因写在破折号下面。给宽度上限，否则长句会把整列撑宽。 */
+/* 估算毛利算不出来时，原因写在破折号下面。给宽度上限，否则长句会把整列撑宽。 */
 .en-diff-note { max-width: 220px; line-height: 1.5; }
 
 /* 抽屉标题下的一行：运行号徽标与说明并排，靠 gap 分开而不是靠全角空格。 */

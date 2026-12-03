@@ -54,9 +54,9 @@ export const ACCOUNTING_STATE_LABELS: Record<string, string> = {
   INCOMPLETE: '存在缺失项',
 };
 
-/** 差额为何不可展示。后端给的是码，这里只负责翻译，不改判定。 */
+/** 估算毛利为何不可展示。后端给的是码，这里只负责翻译，不改判定。 */
 export const PROFIT_BLOCKED_LABELS: Record<string, string> = {
-  CANCELLED: '订单已取消，保留历史实际，不计列差额',
+  CANCELLED: '订单已取消，保留历史实际，不计列估算毛利',
   COST_RUN_MISSING: '尚未核算：无可用核算运行',
   AMOUNT_UNCONFIRMED: '约定金额未确认',
   COST_INCOMPLETE: '必要成本仍缺项',
@@ -155,7 +155,7 @@ export function unitCost(value: string | null): string {
 export type ProfitTone = 'profit' | 'loss' | 'flat';
 
 /**
- * 差额方向，用于选颜色。
+ * 估算毛利的正负方向，用于选颜色。
  *
  * <p>算不出方向时给 {@code flat} 而不是 {@code profit}：调用方只在
  * {@code profitDisplayable} 为真时才会取色，这里兜底成中性色，避免把一个
@@ -169,14 +169,14 @@ export function profitTone(value: string | null): ProfitTone {
 }
 
 /**
- * 差额要连箭头、文字、正负号一起说，不能只靠颜色——色弱用户和黑白打印都要读得懂。
+ * 估算毛利的正负要连箭头、文字、正负号一起说，不能只靠颜色——色弱用户和黑白打印都要读得懂。
  *
  * <p>颜色取中国口径：结余红、缺口绿，与股市涨跌一致，不采用欧美的红跌绿涨。</p>
  *
  * <p><strong>这里刻意不写「盈利 / 利润」。</strong>本页只计入材料与能源，人工、折旧、
- * 租金都没进成本，所以正数只是这两项之后的结余，不是订单赚了多少。写成「盈利」会让人
- * 拿它当利润签合同；写成「差额」再配上方横幅，读者才知道这个数能用到什么程度。
- * 负数同理用「缺口」，比「亏损」少一层结论意味。</p>
+ * 租金都没进成本，所以正数只是结算金额减掉这两项之后的结余，不是订单赚了多少。列名叫
+ * 「估算毛利」已经限定了它是毛利，格子里的字就不必再强调一次，用「结余」比「盈利」少一层
+ * 结论意味；负数同理用「缺口」而不写「亏损」。</p>
  */
 export function profitText(value: string | null): string {
   if (value == null) return '—';
