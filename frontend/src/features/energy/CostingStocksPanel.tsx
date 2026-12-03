@@ -67,6 +67,9 @@ export function CostingStocksPanel() {
   const run = data?.costRun;
   const noRun = !run || run.costRunId == null;
 
+
+  // 按铜价估值那一列乘的是全库同一个铜原材料价，与行数据分开发，这里取一份传给行。
+  const rawPrice = data?.copperPrices?.find(price => price.materialType === 'COPPER_RAW')?.unitPriceYuanPerTon ?? null;
   return (
     <div className="en-cost">
       <div className="en-toolbar">
@@ -135,7 +138,7 @@ export function CostingStocksPanel() {
               <tr><td className="en-empty" colSpan={7}>无匹配物料。</td></tr>
             )}
             {items.map(item => (
-              <StockRow key={item.materialId} item={item}
+              <StockRow key={item.materialId} item={item} rawPriceYuanPerTon={rawPrice}
                         onLedger={() => setLedger({materialId: item.materialId, materialName: item.materialName,
                           bookValueYuan: item.totalValueYuan})} />
             ))}
@@ -211,7 +214,18 @@ function CopperPriceBar({page, onMaintain}: {page: CostStockPage | null; onMaint
   );
 }
 
-function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void}) {
+function StockRow({item, rawPriceYuanPerTon, onLedger}: {
+  item: CostStockItem; rawPriceYuanPerTon: string | null; onLedger: () => void;
+}) {
+  // 两列金额都是「数量 × 单价」，只差乘哪个价。悬停给出算式，读者不必去抽屉里
+  // 反查这一格用了哪个价——尤其当维护价恰好等于账面单价时，页面上看不出差别。
+  const ownFormula = item.valuationPriceYuanPerTon != null
+    ? `${ton(item.physicalQuantityTon)} 吨 × ${unitCost(item.valuationPriceYuanPerTon)} 元/吨`
+      + `（${item.valuationInherited ? '借用铜原材料价' : '该物料维护价'}）= ${money(item.estimatedTotalValueYuan)}`
+    : '';
+  const rawFormula = rawPriceYuanPerTon != null
+    ? `${ton(item.physicalQuantityTon)} 吨 × ${unitCost(rawPriceYuanPerTon)} 元/吨（铜原材料价）= ${money(item.rawEstimatedTotalValueYuan)}`
+    : '';
   return (
     <tr className={item.knownOnly ? 'en-row-gap' : undefined}>
       <td>
@@ -225,7 +239,7 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
         {item.estimatedTotalValueYuan != null
           ? (
             <>
-              <span title={`${item.estimatedTotalValueYuan} 元`}>{money(item.estimatedTotalValueYuan)}</span>
+              <span title={ownFormula}>{money(item.estimatedTotalValueYuan)}</span>
               {item.valuationInherited && <span className="en-scope-detail">借用铜原材料价</span>}
             </>
           )
@@ -234,7 +248,7 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
       <td className="en-mono">
         {item.rawEstimatedTotalValueYuan != null
           ? (
-            <span title={`按铜原材料价折算，不含加工：${item.rawEstimatedTotalValueYuan} 元`}>
+            <span title={rawFormula}>
               {money(item.rawEstimatedTotalValueYuan)}
             </span>
           )
