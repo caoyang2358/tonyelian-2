@@ -230,7 +230,9 @@ function StockRow({item, rawPriceYuanPerTon, onLedger}: {
     <tr className={item.knownOnly ? 'en-row-gap' : undefined}>
       <td>
         <strong>{item.materialName}</strong>
-        <span className="en-scope-detail">{item.materialCode}{item.specification ? ` · ${item.specification}` : ''}</span>
+        {/* 编码只作追溯键，规格不再拼一遍：物料名称本身已经含规格（Φ8铜杆、Φ2.6 铜丝），
+            再写「· Φ8」是同一个信息在同一格里出现两次。编码保留，因为成本流水要按它对照。 */}
+        <span className="en-scope-detail">{item.materialCode}</span>
       </td>
       <td className="en-mono">{ton(item.physicalQuantityTon)}<span className="en-unit">吨</span></td>
       <td className="en-mono">{ton(item.reservedQuantityTon)}</td>

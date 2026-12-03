@@ -387,8 +387,8 @@ function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved: (mess
     PLATE_INPUT: '1', ROD_OUTPUT: '1', ROD_HANDOVER: '2', WIRE_OUTPUT: '2',
   };
   const productOptions: [string, string][] = workshopId === '1'
-    ? [['2', '直径 8mm 铜杆']]
-    : [['3', '直径 2.6mm 铜丝']];
+    ? [['2', 'Φ8 铜杆']]
+    : [['3', 'Φ2.6 铜丝']];
   // 每个登记事项都填计划与实际，名称跟随事项；差额实时显示，和任务页口径一致。
   const [plannedTon, setPlannedTon] = useState('');
   const [actualTon, setActualTon] = useState('');
