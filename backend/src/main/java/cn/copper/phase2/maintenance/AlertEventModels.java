@@ -122,7 +122,23 @@ public final class AlertEventModels {
             String operatorName,
             OffsetDateTime recordedAt) {}
 
-    public record HandlingRecordPage(List<HandlingRecordItem> items, int page, int pageSize, long total) {}
+    /**
+     * 报修工单在「处理历史」里的节点。
+     *
+     * <p>为什么处理历史要带工单：事件被工单验收闭环后，人工处理表里可能一条记录都没有，
+     * 只查人工记录会显示「暂无处理记录」，看着像处理历史坏了。工单本身就是处理过程的证据，
+     * 这里只取报修人、报修时间与完成时间三个事实，不暴露内部流程状态机。
+     */
+    public record RepairTraceItem(
+            String repairOrderId,
+            String orderNo,
+            String status,
+            String reporterName,
+            OffsetDateTime reportedAt,
+            OffsetDateTime completedAt) {}
+
+    public record HandlingRecordPage(List<HandlingRecordItem> items, List<RepairTraceItem> orders,
+                                     int page, int pageSize, long total) {}
 
     /** S1-A03 请求体：只记录人工动作，不改异常事实。 */
     public record HandlingCommand(

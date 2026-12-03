@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import type { SensorParameterSummary, SensorSummary } from '../../lib/api';
 import { MaintenanceApiError, maintenanceApi, newRequestId, toOffsetIso } from '../../lib/maintenanceApi';
 import type {
-  AlertEventDetail, AlertEventItem, AlertEventSort, HandlingRecordItem, RuleSnapshot,
+  AlertEventDetail, AlertEventItem, AlertEventSort, HandlingRecordItem, RepairTraceItem, RuleSnapshot,
 } from '../../lib/maintenanceApi';
 import {
   endReasonLabels, eventSourceLabels, eventStateLabels, formatReading, formatTime, formatUnit,
@@ -124,6 +124,7 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
   const [submitting, setSubmitting] = useState(false);
 
   const [history, setHistory] = useState<HandlingRecordItem[] | null>(null);
+  const [historyOrders, setHistoryOrders] = useState<RepairTraceItem[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyFor, setHistoryFor] = useState<string | null>(null);
 
@@ -212,6 +213,19 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
 
   useEffect(() => { void loadList(); }, [loadList]);
 
+  /** 处理历史包含人工记录与报修工单两条线：只查人工记录的话，靠工单闭环的事件会显示 0 条。 */
+  const loadHistory = useCallback(async (eventId: string) => {
+    try {
+      const data = await maintenanceApi.handlingRecords(eventId, 1, 50);
+      setHistory(data.items);
+      setHistoryOrders(data.orders ?? []);
+      setHistoryTotal(data.total);
+      setHistoryFor(eventId);
+    } catch (error) {
+      setFeedback({kind: 'error', text: error instanceof MaintenanceApiError ? error.message : '读取失败，请重试。'});
+    }
+  }, []);
+
   const openDetail = useCallback(async (eventId: string) => {
     const request = ++detailRequest.current;
     if (selectedEvent.current !== eventId) {
@@ -229,7 +243,10 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
       if (request !== detailRequest.current) return;
       setDetail(result);
       setHistory(null);
+      setHistoryOrders([]);
       setHistoryFor(null);
+      // 打开即带出处理历史：已结束的事件已经不能再操作，历史是唯一能看到闭环过程的入口。
+      await loadHistory(eventId);
     } catch (error) {
       if (request !== detailRequest.current) return;
       setDetail(null);
@@ -237,23 +254,12 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
     } finally {
       if (request === detailRequest.current) setDetailLoading(false);
     }
-  }, []);
+  }, [loadHistory]);
 
   useEffect(() => {
     const first = items?.[0];
     if (first && !listLoading && !listError && !selectedEvent.current) void openDetail(first.eventId);
   }, [items, listLoading, listError, openDetail]);
-
-  const loadHistory = useCallback(async (eventId: string) => {
-    try {
-      const data = await maintenanceApi.handlingRecords(eventId, 1, 50);
-      setHistory(data.items);
-      setHistoryTotal(data.total);
-      setHistoryFor(eventId);
-    } catch (error) {
-      setFeedback({kind: 'error', text: error instanceof MaintenanceApiError ? error.message : '读取失败，请重试。'});
-    }
-  }, []);
 
   const submitHandling = useCallback(async () => {
     if (!detail) return;
@@ -455,14 +461,15 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
                 : <span className="missing-value">尚未报修</span>}</dd></div>
             </dl>
             <div className="ops-form-actions">
-              {onRepairRequest && <button className="button button-primary" type="button"
+              {/* 报修按钮只在「没报修过」时出现：已经在维修流程里、或已经有结案工单的事件再报一次就是重复建单。 */}
+              {onRepairRequest && detail.repairState === 'NONE' && <button className="button button-primary" type="button"
                 onClick={() => onRepairRequest({
                   sourceType: 'ALERT_EVENT', sourceId: detail.eventId, equipmentId: detail.equipmentId,
                   summary: `事件 #${detail.eventId}｜${detail.equipmentName}｜${formatReading(detail.triggerValue)}${formatUnit(detail.unitCode)}｜${formatTime(detail.triggeredAt)}`,
                 })}>
                 就此事件报修
               </button>}
-              <button className="button" type="button" onClick={() => void loadHistory(detail.eventId)}>查看处理历史</button>
+              <button className="button" type="button" onClick={() => void loadHistory(detail.eventId)}>刷新处理历史</button>
             </div>
           </div>
           : <div className="empty-state"><div className="empty-icon"><Icon name="operations" size={30} /></div><h3>尚未选择事件</h3><p>选择异常事件卡片，查看触发数值与当时的报警阈值。</p></div>}
@@ -470,32 +477,53 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
 
       {detail && <section className="panel" aria-label="人工处理">
         <div className="panel-heading"><div><h2>人工处理</h2><p>对告警表态，不改设备与工单</p></div></div>
-        <div className="ops-form">
-          <p className="ops-form-context">事件 <strong>#{detail.eventId}</strong> · {detail.equipmentName}</p>
-          {detail.repairOrders.some(order => order.status !== 'COMPLETED' && order.status !== 'CLOSED') &&
-            <p className="ops-feedback-hint">该事件已报修，工单正在流程中。已经有人接手，这里不登记也可以；
-              只有"判断不需要修"或"确认已阅"时才用这里留痕。</p>}
-          <div className="ops-form-row">
-            <label className="select-field"><span>处理动作</span>
-              <select value={action} onChange={event => setAction(event.target.value)}>
-                <option value="ACKNOWLEDGED">已知悉</option>
-                <option value="DEFER_REPAIR">暂不报修</option>
-              </select></label>
-            <label className="select-field"><span>经办人</span>
-              <input value={operator} onChange={event => setOperator(event.target.value)} size={8} placeholder="请填写姓名" /></label>
-          </div>
-          <label className="ops-text-field"><span>处理原因（必填）</span>
-            <textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder="例如：已通知当班班组现场确认" /></label>
-          <div className="ops-form-actions">
-            <button className="button button-primary" type="button" onClick={() => void submitHandling()} disabled={submitting}>{submitting ? '提交中…' : '提交处理记录'}</button>
-          </div>
-          {feedback && <p className={feedback.kind === 'ok' ? 'ops-feedback-ok' : 'ops-feedback-error'} role={feedback.kind === 'ok' ? 'status' : 'alert'}>{feedback.text}</p>}
-          {historyFor === detail.eventId && history && <div className="ops-history">
-            <h3>处理历史（{history.length} 条{historyTotal > history.length ? `，仅显示前 ${history.length} 条` : ''}）</h3>
-            {history.length === 0 ? <p className="missing-value">该事件还没有人工处理记录。</p> : <table><thead><tr><th>动作</th><th>原因</th><th>经办人</th><th>时间</th></tr></thead>
-              <tbody>{history.map(record => <tr key={record.handlingRecordId}><td><Tag value={record.action} map={handlingStateLabels} /></td><td>{record.reason}</td><td>{record.operatorName}</td><td>{formatTime(record.recordedAt)}</td></tr>)}</tbody></table>}
+        {detail.eventState !== 'ONGOING'
+          ? <div className="ops-detail"><p className="ops-feedback-hint">
+              该事件已结束（{label(endReasonLabels, detail.endReason)}，{formatTime(detail.endedAt)}），
+              处理流程已关闭，不能再登记人工处理；处置过程见下方「处理历史」。
+            </p></div>
+          : <div className="ops-form">
+            <p className="ops-form-context">事件 <strong>#{detail.eventId}</strong> · {detail.equipmentName}</p>
+            {detail.repairOrders.some(order => order.status !== 'COMPLETED' && order.status !== 'CLOSED') &&
+              <p className="ops-feedback-hint">该事件已报修，工单正在流程中。已经有人接手，这里不登记也可以；
+                只有"判断不需要修"或"确认已阅"时才用这里留痕。</p>}
+            <div className="ops-form-row">
+              <label className="select-field"><span>处理动作</span>
+                <select value={action} onChange={event => setAction(event.target.value)}>
+                  <option value="ACKNOWLEDGED">已知悉</option>
+                  <option value="DEFER_REPAIR">暂不报修</option>
+                </select></label>
+              <label className="select-field"><span>经办人</span>
+                <input value={operator} onChange={event => setOperator(event.target.value)} size={8} placeholder="请填写姓名" /></label>
+            </div>
+            <label className="ops-text-field"><span>处理原因（必填）</span>
+              <textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder="例如：已通知当班班组现场确认" /></label>
+            <div className="ops-form-actions">
+              <button className="button button-primary" type="button" onClick={() => void submitHandling()} disabled={submitting}>{submitting ? '提交中…' : '提交处理记录'}</button>
+            </div>
+            {feedback && <p className={feedback.kind === 'ok' ? 'ops-feedback-ok' : 'ops-feedback-error'} role={feedback.kind === 'ok' ? 'status' : 'alert'}>{feedback.text}</p>}
           </div>}
-        </div>
+        {historyFor === detail.eventId && history && <div className="ops-history">
+          <h3>处理历史（工单 {historyOrders.length} 张 · 人工记录 {history.length} 条{historyTotal > history.length ? `，仅显示前 ${history.length} 条` : ''}）</h3>
+          {historyOrders.length > 0 && <div className="ops-history-orders">
+            {historyOrders.map(order => <div className="ops-history-order" key={order.repairOrderId}>
+              <div><strong>{order.orderNo}</strong> <Tag value={order.status} map={orderStatusLabels} /></div>
+              <p>
+                报修 {order.reporterName || '—'} · {order.reportedAt ? formatTime(order.reportedAt) : '—'}
+                {order.completedAt ? ` → 完成 ${formatTime(order.completedAt)}` : ' → 尚未结束'}
+              </p>
+            </div>)}
+          </div>}
+          {history.length > 0 && <div className="ops-history-orders" style={{marginTop: historyOrders.length ? 8 : 0}}>
+            {history.map(record => <div className="ops-history-order" key={record.handlingRecordId}>
+              <div><Tag value={record.action} map={handlingStateLabels} /></div>
+              <p>{record.reason}</p>
+              <p className="missing-value">{record.operatorName} · {formatTime(record.recordedAt)}</p>
+            </div>)}
+          </div>}
+          {history.length === 0 && historyOrders.length === 0 &&
+            <p className="missing-value">该事件既没有人工处理记录，也没有报修工单。</p>}
+        </div>}
       </section>}
     </div>
     </div>

@@ -86,7 +86,15 @@ export interface AlertEventDetail extends AlertEventItem {
   ruleSnapshot: RuleSnapshot | null; repairOrders: RepairOrderRef[];
 }
 export interface HandlingRecordItem { handlingRecordId: string; action: string; reason: string; operatorName: string; recordedAt: string }
-export interface HandlingRecordPage { items: HandlingRecordItem[]; page: number; pageSize: number; total: number }
+/** 处理历史里的报修节点：事件靠工单闭环时，人工处理表可能一条都没有，工单才是证据。 */
+export interface RepairTraceItem {
+  repairOrderId: string; orderNo: string; status: string;
+  reporterName: string | null; reportedAt: string | null; completedAt: string | null;
+}
+export interface HandlingRecordPage {
+  items: HandlingRecordItem[]; orders: RepairTraceItem[];
+  page: number; pageSize: number; total: number;
+}
 export interface HandlingResult { handlingRecordId: string; handlingState: string; version: number; updatedAt: string }
 
 /** 人工补录请求体：设备与单位由后端按测点/参数补齐，这里只提交人工填写的部分。 */

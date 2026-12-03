@@ -43,6 +43,26 @@ public class ProductionQueryService {
         return new PageSpec(p, size);
     }
 
+    // ---------------------------------------------------------------- 计划外任务产能预览
+
+    /**
+     * 车间当日产能占用（只读）：建计划外任务前先告诉用户还能排多少，
+     * 而不是提交后才从报错里知道。真正提交时后端仍会加锁重新校验。
+     */
+    public Map<String, Object> dayCapacity(long workshopId, String date) {
+        LocalDate productionDate = ProductionTypes.parseDate("date", date, true);
+        BigDecimal planned = repo.workshopDayPlannedTon(workshopId, productionDate);
+        BigDecimal capacity = repo.findWorkshopCapacity(workshopId, productionDate);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("workshopId", ProductionTypes.id(workshopId));
+        data.put("productionDate", productionDate.toString());
+        data.put("plannedTon", ProductionTypes.ton(planned));
+        data.put("capacityTon", capacity == null ? null : ProductionTypes.ton(capacity));
+        data.put("remainingTon", capacity == null ? null
+                : ProductionTypes.ton(capacity.subtract(planned).max(BigDecimal.ZERO)));
+        return data;
+    }
+
     // ---------------------------------------------------------------- R01
 
     public Map<String, Object> listTasks(Long workshopId, Long orderId, String plannedFrom,
@@ -56,26 +76,33 @@ public class ProductionQueryService {
         ProductionRepository.TaskFilter filter = new ProductionRepository.TaskFilter(
                 workshopId, orderId, plannedStart, plannedEnd, actualStart, actualEnd,
                 executionState, pageSpec.page(), pageSpec.pageSize());
-        List<ProductionRepository.TaskRow> rows = repo.listTasks(filter);
+        List<ProductionRepository.TaskListRow> rows = repo.listTasks(filter);
         long total = repo.countTasks(filter);
         List<Map<String, Object>> items = new ArrayList<>();
-        for (ProductionRepository.TaskRow row : rows) {
-            Map<String, Object> item = taskSummary(row);
-            if (executionState != null && !executionState.isBlank()
-                    && !executionState.equals(item.get("executionState"))) {
-                continue;
-            }
-            items.add(item);
+        for (ProductionRepository.TaskListRow row : rows) {
+            items.add(taskSummary(row));
         }
-        return PageResultEnvelope.of(items, pageSpec.page(), pageSpec.pageSize(),
-                executionState != null && !executionState.isBlank() ? items.size() : total);
+        Map<String, Object> envelope = PageResultEnvelope.of(items, pageSpec.page(),
+                pageSpec.pageSize(), total);
+        // 欠产汇总整段算：前端只显示「有几个任务欠产、合计多少吨」，不跟着翻页变。
+        ProductionRepository.ShortfallSummary shortfall = repo.shortfallSummary(filter);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("shortfallTaskCount", shortfall.shortfallTaskCount());
+        summary.put("shortfallTon", ProductionTypes.ton(shortfall.shortfallTon()));
+        summary.put("pendingTaskCount", shortfall.pendingTaskCount());
+        envelope.put("shortfall", summary);
+        return envelope;
     }
 
-    private Map<String, Object> taskSummary(ProductionRepository.TaskRow row) {
+    private Map<String, Object> taskSummary(ProductionRepository.TaskListRow listRow) {
+        ProductionRepository.TaskRow row = listRow.task();
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("taskId", ProductionTypes.id(row.taskId()));
         item.put("workshopId", ProductionTypes.id(row.workshopId()));
         item.put("materialId", ProductionTypes.id(row.materialId()));
+        item.put("materialName", listRow.materialName());
+        item.put("materialSpec", listRow.materialSpec());
+        item.put("origin", row.origin());
         item.put("plannedDate", row.productionDate().toString());
         item.put("sequenceNo", row.sequenceNo());
         List<ProductionRepository.TaskOrderRow> taskOrders = repo.taskOrders(row.taskId());
@@ -87,35 +114,41 @@ public class ProductionQueryService {
         item.put("plannedQualifiedTon", ProductionTypes.ton(row.plannedQualifiedTon()));
         BigDecimal actual = qualifiedOrNull(row);
         item.put("actualQualifiedTon", ProductionTypes.ton(actual));
+        // 待核对产量：已登记但未确认，不计入完成进度（会议口径：以核对后数值为准）。
+        BigDecimal pendingTon = repo.taskPendingTon(row.taskId());
+        item.put("pendingQualifiedTon", ProductionTypes.ton(pendingTon));
+        item.put("hasPendingReview", pendingTon.compareTo(BigDecimal.ZERO) > 0);
+        // 待核对记录可能落在别的日期（同一任务跨天继续称重），把日期一并给出，
+        // 否则任务页只看到「待核对 7 吨」会误以为当天那条没核对。
+        item.put("pendingDates", pendingTon.compareTo(BigDecimal.ZERO) > 0
+                ? repo.taskPendingDates(row.taskId()).stream().map(LocalDate::toString).toList()
+                : List.of());
         item.put("varianceTon", actual == null ? null : ProductionTypes.ton(
                 actual.subtract(row.plannedQualifiedTon())));
-        String executionState = executionState(row);
-        item.put("executionState", executionState);
+        // 完成进度：实际合格量占计划合格量的比例，保留一位小数；未称重时为 null 表示待统计。
+        BigDecimal planned = row.plannedQualifiedTon();
+        if (actual == null || planned == null || planned.compareTo(BigDecimal.ZERO) <= 0) {
+            item.put("completedPercent", null);
+        } else {
+            item.put("completedPercent", actual.multiply(BigDecimal.valueOf(100))
+                    .divide(planned, 1, RoundingMode.HALF_UP).toPlainString());
+        }
+        item.put("executionState", listRow.execState());
         item.put("weighingState", weighingState(row));
         return item;
     }
 
-    /** 未称重且未确认零产出时实际量与差额为 null（待统计）。 */
+    /** 未称重且未确认零产出时实际量为 null（待统计）。 */
     private BigDecimal qualifiedOrNull(ProductionRepository.TaskRow row) {
-        if (repo.taskHasWeighing(row.taskId())) {
+        // 只有待核对的称重时仍按「待统计」：未核对的数不得改变完成量与完成比例，
+        // 否则登记一条待核对称重就会把「待统计」变成 0.0%。
+        if (repo.taskHasConfirmedOutput(row.taskId())) {
             return repo.taskQualifiedTon(row.taskId());
         }
         if (repo.taskHasNoOutput(row.taskId())) {
             return BigDecimal.ZERO.setScale(3, RoundingMode.HALF_UP);
         }
         return null;
-    }
-
-    private String executionState(ProductionRepository.TaskRow row) {
-        if ("COMPLETED".equals(row.status())) {
-            return ProductionTypes.EXEC_COMPLETED;
-        }
-        List<ProductionRepository.ExecutionRow> fragments = repo.taskExecutions(row.taskId());
-        if (fragments.isEmpty()) {
-            return ProductionTypes.EXEC_NOT_STARTED;
-        }
-        boolean open = fragments.stream().anyMatch(f -> f.startedAt() != null && f.stoppedAt() == null);
-        return open ? ProductionTypes.EXEC_IN_PROGRESS : ProductionTypes.EXEC_STOPPED;
     }
 
     private String weighingState(ProductionRepository.TaskRow row) {
@@ -135,14 +168,14 @@ public class ProductionQueryService {
         if (task == null) {
             throw BusinessException.notFound("任务不存在或已失效。");
         }
-        Map<String, Object> data = taskSummary(task);
-        data.put("planId", ProductionTypes.id(task.planId()));
+        ProductionRepository.MaterialRow material = repo.findMaterial(task.materialId());
+        Map<String, Object> data = taskSummary(new ProductionRepository.TaskListRow(task,
+                repo.taskExecState(taskId),
+                material == null ? null : material.name(),
+                material == null ? null : material.specification()));
+        data.put("planId", task.planId() == 0 ? null : ProductionTypes.id(task.planId()));
         data.put("plannedPlateTon", ProductionTypes.ton(task.plannedPlateTon()));
         data.put("plannedRodUseTon", ProductionTypes.ton(task.plannedRodUseTon()));
-
-        ProductionRepository.MaterialRow material = repo.findMaterial(task.materialId());
-        data.put("materialName", material == null ? null : material.name());
-        data.put("materialSpec", material == null ? null : material.specification());
 
         List<Map<String, Object>> orders = new ArrayList<>();
         for (ProductionRepository.TaskOrderRow link : repo.taskOrders(taskId)) {
@@ -283,6 +316,7 @@ public class ProductionQueryService {
                                            String actualTo, String source, Integer page,
                                            Integer pageSize) {
         validateRecordType(recordType);
+        recordType = recordType == null || recordType.isBlank() ? null : recordType;
         if (source != null && !source.isBlank()
                 && !ProductionTypes.SOURCE_PLANNED.equals(source)
                 && !ProductionTypes.SOURCE_UNPLANNED.equals(source)) {
@@ -293,13 +327,20 @@ public class ProductionQueryService {
                 recordType, taskId, productionGroupId, workshopId, orderId,
                 ProductionTypes.parseDate("actualFrom", actualFrom, false),
                 ProductionTypes.parseDate("actualTo", actualTo, false),
-                source, pageSpec.page(), pageSpec.pageSize());
+                source == null || source.isBlank() ? null : source, pageSpec.page(), pageSpec.pageSize());
         List<ProductionRepository.TimelineRow> rows = repo.timeline(filter,
                 pageSpec.pageSize(), (int) ((pageSpec.page() - 1) * pageSpec.pageSize()));
         long total = repo.countTimeline(filter);
         List<Map<String, Object>> items = new ArrayList<>();
+        // 已结束任务的记录不能再改：前端据此隐藏「更正数量」，不用点进去才撞拦截。
+        java.util.List<Long> taskIds = rows.stream().map(ProductionRepository.TimelineRow::taskId)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        java.util.Map<Long, String> taskStatuses = repo.taskStatuses(taskIds);
         for (ProductionRepository.TimelineRow row : rows) {
-            items.add(timelineItem(row));
+            Map<String, Object> item = timelineItem(row);
+            item.put("taskCompleted", row.taskId() != null
+                    && "COMPLETED".equals(taskStatuses.get(row.taskId())));
+            items.add(item);
         }
         return PageResultEnvelope.of(items, pageSpec.page(), pageSpec.pageSize(), total);
     }
@@ -335,7 +376,7 @@ public class ProductionQueryService {
         item.put("operatorName", row.operatorName());
         item.put("startedAt", ProductionTypes.time(row.startedAt()));
         item.put("stoppedAt", ProductionTypes.time(row.stoppedAt()));
-        item.put("source", row.taskId() == null ? ProductionTypes.SOURCE_UNPLANNED
+        item.put("source", row.unplanned() ? ProductionTypes.SOURCE_UNPLANNED
                 : ProductionTypes.SOURCE_PLANNED);
         if (row.groupId() != null) {
             ProductionRepository.GroupRow group = repo.findGroup(row.groupId());
@@ -351,7 +392,22 @@ public class ProductionQueryService {
             }
             case ProductionTypes.RT_NO_OUTPUT -> item.put("qualifiedQuantityTon", "0.000");
             case ProductionTypes.RT_EXECUTION -> { /* 执行片段无数量 */ }
-            default -> item.put("quantityTon", ProductionTypes.ton(row.quantityTon()));
+            default -> {
+                item.put("quantityTon", ProductionTypes.ton(row.quantityTon()));
+                // 不合格量与合格量同一条称重记录，列表据此显示「其中不合格 X 吨」。
+                item.put("rejectedQuantityTon", ProductionTypes.ton(row.rejectedTon()));
+                item.put("inputQuantityTon", ProductionTypes.ton(row.inputTon()));
+                // 待核对：还没入库，页面要提示「待核对」而不是当作已入库数据。
+                String reviewState = row.reviewState();
+                item.put("reviewState", reviewState);
+                item.put("pendingReview", "PENDING".equals(reviewState));
+                if ("PENDING".equals(reviewState) && row.inputTon() != null
+                        && row.quantityTon() != null) {
+                    BigDecimal expected = row.inputTon().subtract(row.quantityTon())
+                            .max(BigDecimal.ZERO);
+                    item.put("expectedRejectedQuantityTon", ProductionTypes.ton(expected));
+                }
+            }
         }
         if (row.voidedAt() != null) {
             item.put("voidedAt", ProductionTypes.time(row.voidedAt()));
@@ -393,13 +449,20 @@ public class ProductionQueryService {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("recordType", actualType);
         data.put("recordId", ProductionTypes.id(outputId));
-        data.put("original", factSnapshot(row));
+        data.put("original", originalSnapshot("P2_OUTPUT_RECORD", outputId, factSnapshot(row)));
         data.put("current", factSnapshot(row));
         data.put("version", row.version());
         data.put("voidedAt", ProductionTypes.time(row.voidedAt()));
+        data.put("reviewState", row.reviewState());
+        data.put("reviewedBy", row.reviewedBy());
+        data.put("reviewedAt", ProductionTypes.time(row.reviewedAt()));
         data.put("corrections", changeLogs("P2_OUTPUT_RECORD", outputId));
         if (row.movementId() != null) {
             data.put("movement", movementSnapshot(row.movementId()));
+        }
+        // 不合格品回库流水：单独给出，说明不合格品进了哪个原料、进了多少。
+        if (row.rejectedMovementId() != null) {
+            data.put("rejectedMovement", movementSnapshot(row.rejectedMovementId()));
         }
         data.put("taskShares", repo.outputShares(outputId).stream().map(s -> {
             Map<String, Object> entry = new LinkedHashMap<>();
@@ -430,7 +493,7 @@ public class ProductionQueryService {
         snapshot.put("inputQuantityTon", ProductionTypes.ton(row.inputTon()));
         snapshot.put("materialAmountYuan", ProductionTypes.yuan(row.materialAmountYuan()));
         snapshot.put("operatorName", row.operatorName());
-        data.put("original", snapshot);
+        data.put("original", originalSnapshot("P2_PLATE_INPUT", inputId, snapshot));
         data.put("current", snapshot);
         data.put("version", row.version());
         data.put("corrections", changeLogs("P2_PLATE_INPUT", inputId));
@@ -460,7 +523,7 @@ public class ProductionQueryService {
         snapshot.put("receivedAt", ProductionTypes.time(row.receivedAt()));
         snapshot.put("releaseReason", row.releaseReason());
         snapshot.put("operatorName", row.operatorName());
-        data.put("original", snapshot);
+        data.put("original", originalSnapshot("P2_ROD_HANDOVER", handoverId, snapshot));
         data.put("current", snapshot);
         data.put("version", row.version());
         data.put("handoverState", handoverState(row));
@@ -510,9 +573,25 @@ public class ProductionQueryService {
         snapshot.put("startedAt", ProductionTypes.time(row.startedAt()));
         snapshot.put("stoppedAt", ProductionTypes.time(row.stoppedAt()));
         snapshot.put("qualifiedQuantityTon", ProductionTypes.ton(row.qualifiedTon()));
+        snapshot.put("rejectedQuantityTon", ProductionTypes.ton(row.rejectedTon()));
+        snapshot.put("inputQuantityTon", ProductionTypes.ton(row.inputTon()));
+        snapshot.put("reviewState", row.reviewState());
         snapshot.put("reason", row.reason());
         snapshot.put("operatorName", row.operatorName());
         return snapshot;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> originalSnapshot(String objectType, long objectId,
+                                                  Map<String, Object> current) {
+        List<Map<String, Object>> logs = changeLogs(objectType, objectId);
+        for (int index = logs.size() - 1; index >= 0; index--) {
+            Object before = logs.get(index).get("before");
+            if (before instanceof Map<?, ?>) {
+                return new LinkedHashMap<>((Map<String, Object>) before);
+            }
+        }
+        return current;
     }
 
     private List<Map<String, Object>> changeLogs(String objectType, long objectId) {
