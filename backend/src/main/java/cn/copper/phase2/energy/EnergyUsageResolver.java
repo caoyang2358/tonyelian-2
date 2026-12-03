@@ -236,17 +236,17 @@ class EnergyUsageResolver {
                 BigDecimal known = "PARTIAL".equals(quality) ? day.consumption() : null;
                 return new Single(null, known,
                         known == null ? EnergyStatModels.MISSING : EnergyStatModels.PARTIAL,
-                        quality, null, day.refreshTime(), List.of(new MissingItem(CODE_QUALITY_NOT_GOOD,
+                        quality, day.calculationMethod(), day.refreshTime(), List.of(new MissingItem(CODE_QUALITY_NOT_GOOD,
                         SOURCE_READING, sensorText, workshopText, date, energyType,
                         "该日读数为" + qualityText(quality) + "，表计当日用量不能作为完整值。请核实采集是否中断后重新统计")));
             }
             BigDecimal consumption = day.consumption() == null ? BigDecimal.ZERO : day.consumption();
             if (coverageVerified) {
                 return new Single(consumption, consumption, EnergyStatModels.COMPLETE,
-                        quality, null, day.refreshTime(), List.of());
+                        quality, day.calculationMethod(), day.refreshTime(), List.of());
             }
             return new Single(null, consumption, EnergyStatModels.PARTIAL,
-                    quality, null, day.refreshTime(), List.of(new MissingItem(CODE_COVERAGE_UNVERIFIED,
+                    quality, day.calculationMethod(), day.refreshTime(), List.of(new MissingItem(CODE_COVERAGE_UNVERIFIED,
                     SOURCE_READING, sensorText, workshopText, date, energyType,
                     "该日读数正常，但该表计的计量范围尚未与一期台账核对，暂按已知用量显示。请核对覆盖范围后重新统计")));
         }

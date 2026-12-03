@@ -6,6 +6,7 @@ import type {
 } from '../../lib/api';
 import { today as clockToday } from '../../lib/dataClock';
 import { COMPLETENESS_LABELS, emptyHint, isExcludedOnly } from './completeness';
+import { methodLabel } from './dayDetailText';
 import { money } from './costingFormat';
 import { EnergyDayDetail } from './EnergyDayDetail';
 import { dateRangeText, groupMissingItems } from './missingGroups';
@@ -44,13 +45,6 @@ const QUALITY_LABELS: Record<string, string> = {
 
 const QUALITY_OPTIONS: {code: string; label: string}[] =
   Object.entries(QUALITY_LABELS).map(([code, label]) => ({code, label}));
-
-/** 小时回补时透出的采集计算方式。原值放在 title 里备查。 */
-const CALCULATION_METHOD_LABELS: Record<string, string> = {
-  CUMULATIVE_DIFF: '按表码差值',
-  INSTANT_INTEGRAL: '按瞬时流量积分',
-  NO_DATA: '无数据',
-};
 
 // 用量只占一列。完整时这一格就是用量；只采到一部分时给不出完整值，
 // 就在同一格里用一行小字标出「已确认到多少」——不另开一列摆一个常年重复的数字。
@@ -529,9 +523,9 @@ function DailyRow({item, rowKey, expanded, onToggle, onOpen}: {
           <span className={`en-badge en-badge-${item.completeness.toLowerCase()}`}>
             {COMPLETENESS_LABELS[item.completeness]}
           </span>
-          {item.calculationMethod && (
-            <span className="en-scope-detail" title={item.calculationMethod}>
-              {CALCULATION_METHOD_LABELS[item.calculationMethod] ?? item.calculationMethod}
+          {methodLabel(item.calculationMethod) && (
+            <span className="en-scope-detail" title={item.calculationMethod ?? undefined}>
+              {methodLabel(item.calculationMethod)}
             </span>
           )}
         </td>

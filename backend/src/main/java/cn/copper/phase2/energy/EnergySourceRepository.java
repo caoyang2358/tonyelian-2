@@ -196,14 +196,23 @@ public class EnergySourceRepository {
      * 一天用量与它的来路。
      *
      * @param span 这一天的用量由哪两笔表码相减得来的；没有读数来路（走一期日值时）为 null
+     * @param calculationMethod 这一天是怎么算出来的。由表码两端相减得来就是
+     *        {@code READING_DIFF}，页面据此在用量旁印出「表码相减」；走一期日汇总时无从判断，留 null
      */
     public record DayReading(long sensorId, LocalDate statisticDate, BigDecimal consumption,
-                             String qualityStatus, OffsetDateTime refreshTime, MeterSpan span) {
+                             String qualityStatus, OffsetDateTime refreshTime, MeterSpan span,
+                             String calculationMethod) {
 
         /** 没有表码来路的构造：只用已知用量，页面不显示起止码。 */
         public DayReading(long sensorId, LocalDate statisticDate, BigDecimal consumption,
                           String qualityStatus, OffsetDateTime refreshTime) {
-            this(sensorId, statisticDate, consumption, qualityStatus, refreshTime, null);
+            this(sensorId, statisticDate, consumption, qualityStatus, refreshTime, null, null);
+        }
+
+        /** 有表码来路、但没有口径标注的构造（走一期日值，算不出「哪两笔相减」）。 */
+        public DayReading(long sensorId, LocalDate statisticDate, BigDecimal consumption,
+                          String qualityStatus, OffsetDateTime refreshTime, MeterSpan span) {
+            this(sensorId, statisticDate, consumption, qualityStatus, refreshTime, span, null);
         }
     }
 
@@ -315,7 +324,8 @@ public class EnergySourceRepository {
                         .ifPresent(usage -> out.add(new DayReading(entry.getKey(), day, usage.value(),
                                 EnergyUsageResolver.GOOD, readingRepository.recordedAt(usage.end()),
                                 new MeterSpan(usage.start().cumulative(), usage.end().cumulative(),
-                                        usage.end().multiplier(), usage.segments()))));
+                                        usage.end().multiplier(), usage.segments()),
+                                EnergyUsageResolver.METHOD_READING_DIFF)));
             }
         }
         return out;

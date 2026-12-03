@@ -19,15 +19,21 @@ const QUALITY_LABELS: Record<string, string> = {
 };
 
 /**
- * 用量是怎么算出来的。
+ * 用量是怎么算出来的。全站只此一份，别的页面从这里取，不再各自立一套说法。
  *
- * <p>`READING_DIFF` 是表计本来的工作方式（两端累计表码相减），另外两种都是替代路径。
+ * <p>`READING_DIFF` 是表计本来的工作方式（两端累计表码相减），其余几种都是替代路径。
  * 之所以要显示，是因为「漏抄一小时」在两种算法下的后果不一样：减法不受影响，加法会少一格。</p>
+ *
+ * <p>`CUMULATIVE_DIFF` 是一期采集侧沿用的同义码，含义与 `READING_DIFF` 相同，两码都认；
+ * `INSTANT_INTEGRAL` 与 `NO_DATA` 来自同样的一期采集，一并在这里给出中文，避免页面上漏出英文码。</p>
  */
 const METHOD_LABELS: Record<string, string> = {
   READING_DIFF: '表码相减',
+  CUMULATIVE_DIFF: '表码相减',
   HOUR_ROLLUP: '小时合计',
   MIXED: '多种来源',
+  INSTANT_INTEGRAL: '按瞬时流量积分',
+  NO_DATA: '无数据',
 };
 
 const SCOPE_LABELS: Record<string, string> = {
