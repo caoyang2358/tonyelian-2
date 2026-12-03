@@ -710,6 +710,9 @@
 .en-summary-facts dt { flex: 0 0 58px; margin: 0; color: #8d9a93; }
 .en-summary-facts dd { margin: 0; color: #2f423a; min-width: 0; overflow-wrap: anywhere; }
 
+/* 「分摊口径」撤掉后信息块只剩三项，第三项独占左半格会留一块空白；跨两列补齐一行。 */
+.en-summary-facts > div.en-fact-wide { grid-column: 1 / -1; }
+
 .en-fact-flag {
   margin-left: 6px;
   padding: 1px 6px;

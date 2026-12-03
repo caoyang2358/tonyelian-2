@@ -170,7 +170,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                     <dt>记录确认</dt>
                     <dd className={CONFIRM_TONE[confirmation.tone]}>{confirmation.text}</dd>
                   </div>
-                  <div>
+                  <div className="en-fact-wide">
                     <dt>核算批次</dt>
                     <dd>
                       {data.costRun.costRunId
@@ -178,18 +178,6 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                           + (COST_RUN_STATUS[data.costRun.status ?? ''] ? ` · ${COST_RUN_STATUS[data.costRun.status ?? '']}` : '')
                           + (data.costRun.version !== null ? ` · v${data.costRun.version}` : '')
                         : <span className="en-muted">尚未核算</span>}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>分摊口径</dt>
-                    <dd>
-                      {data.allocationBasis === 'STOCK_COST' ? '随库存成品成本计入' : '按当日合格产量分摊'}
-                      {/* 版本号只在真有份额时才有对象可解释；没有份额时它只是一个悬停看条文的空壳。 */}
-                      {data.allocationRule && shares.length > 0 && (
-                        <span className="en-fact-rule" title={ruleNote(data.allocationRule) ?? undefined}>
-                          规则 v{data.allocationRule.version}
-                        </span>
-                      )}
                     </dd>
                   </div>
                 </dl>
@@ -298,7 +286,16 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                   <details className="en-sheet-details">
                     <summary>
                       <span className="en-sheet-summary-title">分摊明细</span>
-                      <span className="en-sheet-summary-aside">{shares.length} 份</span>
+                      <span className="en-sheet-summary-aside">
+                        {shares.length} 份
+                        {/* 规则版本原来挂在「分摊口径」那一格后面。口径那行已撤，版本挪到这里——
+                            它解释的正是这张表怎么分出来的，放在份额旁边比放在抬头更挨着它管的东西。 */}
+                        {data.allocationRule && (
+                          <span className="en-fact-rule" title={ruleNote(data.allocationRule) ?? undefined}>
+                            规则 v{data.allocationRule.version}
+                          </span>
+                        )}
+                      </span>
                     </summary>
                     <div className="en-table-wrap">
                       <table className="en-table en-table-statement">
