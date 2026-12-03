@@ -324,10 +324,11 @@ public class CostRunService {
 
         Set<Long> outputIds = new LinkedHashSet<>();
         outputRows.forEach(output -> outputIds.add(output.outputId()));
-        List<CostEngine.FinishedAllocationFact> allocations = repo.directOutputAllocations(outputIds).stream()
+        List<CostEngine.FinishedAllocationFact> allocations = new java.util.ArrayList<>(repo.directOutputAllocations(outputIds).stream()
                 .map(row -> new CostEngine.FinishedAllocationFact(row.allocationId(), row.orderId(),
                         row.materialId(), row.outputId(), row.effectiveTon()))
-                .toList();
+                .toList());
+        allocations.addAll(repo.publicDeliveryAllocations());
 
         return new Prepared(scope, inputs, CostEngine.replay(inputs, allocations), allocations);
     }

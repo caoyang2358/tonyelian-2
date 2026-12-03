@@ -550,6 +550,16 @@ public class CostRepository {
      * 该次产出的入库估值时才会命中这里，查询侧必须如实报缺项，不能把只有能源费的金额
      * 当成完整成本、据此算出虚高利润。</p>
      */
+    public List<CostEngine.FinishedAllocationFact> publicDeliveryAllocations() {
+        return jdbc.query("""
+                SELECT i.delivery_item_id,d.order_id,a.material_id,i.quantity_ton,d.movement_id
+                FROM p2_delivery_item i JOIN p2_delivery d ON d.delivery_id=i.delivery_id
+                JOIN p2_finished_allocation a ON a.finished_allocation_id=i.finished_allocation_id
+                WHERE a.source_type='PUBLIC_STOCK'
+                """, (r,n) -> new CostEngine.FinishedAllocationFact(
+                r.getLong(1),r.getLong(2),r.getLong(3),0,r.getBigDecimal(4),r.getLong(5)));
+    }
+
     public Set<Long> ordersWithUncoveredDirectOutput(long costRunId) {
         return new LinkedHashSet<>(jdbc.queryForList("""
                 SELECT DISTINCT fa.order_id
@@ -559,8 +569,17 @@ public class CostRepository {
                    AND NOT EXISTS (
                          SELECT 1 FROM p2_order_cost_item i
                           WHERE i.cost_run_id = ? AND i.order_id = fa.order_id
-                            AND i.item_type IN ('ROD_ISSUE', 'PUBLIC_FINISHED'))
-                """, Long.class, costRunId));
+                            AND i.item_type='PUBLIC_FINISHED'
+                            AND i.source_key=CONCAT('ALLOC:',fa.finished_allocation_id))
+                UNION
+                SELECT d.order_id
+                FROM p2_delivery_item di JOIN p2_delivery d ON d.delivery_id=di.delivery_id
+                JOIN p2_finished_allocation fa ON fa.finished_allocation_id=di.finished_allocation_id
+                WHERE fa.source_type='PUBLIC_STOCK'
+                  AND NOT EXISTS (SELECT 1 FROM p2_order_cost_item i WHERE i.cost_run_id=?
+                    AND i.order_id=d.order_id AND i.item_type='PUBLIC_FINISHED'
+                    AND i.source_key=CONCAT('DELIVERY:',di.delivery_item_id))
+                """, Long.class, costRunId,costRunId));
     }
 
     /**

@@ -16,6 +16,11 @@
 
 .pl-plan-button:hover { background: #e1f0e6; }
 .pl-plan-button:disabled { border-color: #d9e2dc; background: #f2f4f2; color: #8d9891; cursor: default; }
+button.pl-summary-card { text-align: left; cursor: pointer; }
+button.pl-summary-card[aria-pressed="true"] { border-color: var(--brand); background: #e9f4ed; }
+.pl-toolbar label > :is(input, select) { padding: 8px; border: 1px solid var(--line); border-radius: 7px; }
+.pl-cost { padding: 0 20px 20px; }
+.pl-row-actions { flex-wrap: wrap; }
 
 .pl-plan-order {
   grid-column: 1 / -1;

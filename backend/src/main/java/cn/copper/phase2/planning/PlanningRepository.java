@@ -17,6 +17,14 @@ import java.util.Optional;
 
 @Repository
 public class PlanningRepository {
+    private static final String ORDER_PROGRESS = """
+            COALESCE((SELECT SUM(a.allocated_quantity_ton-a.released_quantity_ton)
+                FROM p2_finished_allocation a WHERE a.order_id=o.order_id),0) allocated_ton,
+            EXISTS(SELECT 1 FROM p2_task_order x JOIN p2_plan_task t ON t.task_id=x.task_id
+                JOIN p2_plan p ON p.plan_id=t.plan_id WHERE x.order_id=o.order_id
+                AND x.quantity_kind IN ('WIRE_OUTPUT','ROD_OUTPUT') AND p.status='ACTIVE'
+                AND t.superseded_by_plan_id IS NULL AND t.status NOT IN ('COMPLETED','CANCELLED')) unfinished_tasks
+            """;
     private final JdbcTemplate jdbc;
     public PlanningRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
@@ -29,8 +37,9 @@ public class PlanningRepository {
                 SELECT o.*, m.specification,
                   COALESCE((SELECT SUM(tor.quantity_ton) FROM p2_task_order tor
                     JOIN p2_plan_task pt ON pt.task_id=tor.task_id JOIN p2_plan p ON p.plan_id=pt.plan_id
-                    WHERE tor.order_id=o.order_id AND tor.quantity_kind='WIRE_OUTPUT'
-                      AND p.status='ACTIVE' AND pt.superseded_by_plan_id IS NULL),0) active_planned_ton
+                    WHERE tor.order_id=o.order_id AND tor.quantity_kind IN ('WIRE_OUTPUT','ROD_OUTPUT')
+                      AND p.status='ACTIVE' AND pt.superseded_by_plan_id IS NULL),0) active_planned_ton,
+                  """ + ORDER_PROGRESS + """
                 FROM p2_customer_order o
                 JOIN p2_material m ON m.material_id=o.wire_material_id
                 """ + where + " ORDER BY o.manual_priority DESC,o.due_date,o.created_at,o.order_id LIMIT ? OFFSET ?",
@@ -39,8 +48,9 @@ public class PlanningRepository {
                         rs.getString("specification"), dec(rs.getBigDecimal("required_quantity_ton")),
                         rs.getObject("due_date", LocalDate.class), dec(rs.getBigDecimal("manual_planned_rod_ton")),
                         money(rs.getBigDecimal("contract_amount_yuan")), rs.getBoolean("amount_confirmed"), dec(rs.getBigDecimal("active_planned_ton")),
-                        rs.getBoolean("manual_priority"), rs.getString("production_result"),
-                        rs.getString("delivery_result"), rs.getString("accounting_state"), rs.getLong("version")), args.toArray());
+                        rs.getBoolean("manual_priority"), (rs.getTimestamp("cancelled_at")==null ? rs.getString("production_result") : "CANCELLED"),
+                        rs.getString("delivery_result"), rs.getString("accounting_state"), rs.getLong("version"),
+                        dec(rs.getBigDecimal("allocated_ton")),rs.getBoolean("unfinished_tasks")), args.toArray());
     }
 
     public long orderCount(String keyword, Long materialId, LocalDate from, LocalDate to) {
@@ -50,7 +60,7 @@ public class PlanningRepository {
     }
 
     private static String orderWhere(String keyword, Long materialId, LocalDate from, LocalDate to, List<Object> args) {
-        StringBuilder sql = new StringBuilder(" WHERE o.cancelled_at IS NULL");
+        StringBuilder sql = new StringBuilder(" WHERE 1=1");
         if (keyword != null && !keyword.isBlank()) { sql.append(" AND (o.order_no LIKE ? OR o.customer_name LIKE ?)"); String p="%"+keyword.trim()+"%"; args.add(p); args.add(p); }
         if (materialId != null) { sql.append(" AND o.wire_material_id=?"); args.add(materialId); }
         if (from != null) { sql.append(" AND o.due_date>=?"); args.add(from); }
@@ -71,7 +81,7 @@ public class PlanningRepository {
                 FROM p2_task_order tor
                 JOIN p2_plan_task t ON t.task_id=tor.task_id
                 JOIN p2_plan p ON p.plan_id=t.plan_id
-                WHERE tor.order_id=? AND tor.quantity_kind='WIRE_OUTPUT'
+                WHERE tor.order_id=? AND tor.quantity_kind IN ('WIRE_OUTPUT','ROD_OUTPUT')
                   AND p.status='ACTIVE' AND t.superseded_by_plan_id IS NULL
                 """, BigDecimal.class, orderId);
         return value == null ? BigDecimal.ZERO : value;
@@ -92,15 +102,16 @@ public class PlanningRepository {
                 SELECT o.*,m.specification,
                   COALESCE((SELECT SUM(tor.quantity_ton) FROM p2_task_order tor
                     JOIN p2_plan_task pt ON pt.task_id=tor.task_id JOIN p2_plan p ON p.plan_id=pt.plan_id
-                    WHERE tor.order_id=o.order_id AND tor.quantity_kind='WIRE_OUTPUT'
-                      AND p.status='ACTIVE' AND pt.superseded_by_plan_id IS NULL),0) active_planned_ton
+                    WHERE tor.order_id=o.order_id AND tor.quantity_kind IN ('WIRE_OUTPUT','ROD_OUTPUT')
+                      AND p.status='ACTIVE' AND pt.superseded_by_plan_id IS NULL),0) active_planned_ton,
+                  """ + ORDER_PROGRESS + """
                 FROM p2_customer_order o JOIN p2_material m ON m.material_id=o.wire_material_id
-                """+where, (rs,n)->new OrderItem(String.valueOf(rs.getLong("order_id")),rs.getString("order_no"),rs.getString("customer_name"),String.valueOf(rs.getLong("wire_material_id")),rs.getString("specification"),dec(rs.getBigDecimal("required_quantity_ton")),rs.getObject("due_date",LocalDate.class),dec(rs.getBigDecimal("manual_planned_rod_ton")),money(rs.getBigDecimal("contract_amount_yuan")),rs.getBoolean("amount_confirmed"),dec(rs.getBigDecimal("active_planned_ton")),rs.getBoolean("manual_priority"),rs.getString("production_result"),rs.getString("delivery_result"),rs.getString("accounting_state"),rs.getLong("version")),args);
+                """+where, (rs,n)->new OrderItem(String.valueOf(rs.getLong("order_id")),rs.getString("order_no"),rs.getString("customer_name"),String.valueOf(rs.getLong("wire_material_id")),rs.getString("specification"),dec(rs.getBigDecimal("required_quantity_ton")),rs.getObject("due_date",LocalDate.class),dec(rs.getBigDecimal("manual_planned_rod_ton")),money(rs.getBigDecimal("contract_amount_yuan")),rs.getBoolean("amount_confirmed"),dec(rs.getBigDecimal("active_planned_ton")),rs.getBoolean("manual_priority"),(rs.getTimestamp("cancelled_at")==null ? rs.getString("production_result") : "CANCELLED"),rs.getString("delivery_result"),rs.getString("accounting_state"),rs.getLong("version"),dec(rs.getBigDecimal("allocated_ton")),rs.getBoolean("unfinished_tasks")),args);
     }
 
     public long insertOrder(OrderWrite w, long materialId, BigDecimal qty, LocalDate due, BigDecimal rod, BigDecimal amount) {
-        return insert("INSERT INTO p2_customer_order(order_no,customer_name,wire_material_id,required_quantity_ton,due_date,manual_planned_rod_ton,contract_amount_yuan,amount_confirmed,operator_name,version) VALUES(?,?,?,?,?,?,?,?,?,1)",
-                w.orderNo().trim(),w.customerName().trim(),materialId,qty,due,rod,amount,Boolean.TRUE.equals(w.amountConfirmed()),w.operatorName().trim());
+        return insert("INSERT INTO p2_customer_order(order_no,customer_name,wire_material_id,required_quantity_ton,due_date,manual_planned_rod_ton,contract_amount_yuan,agreed_amount_yuan,amount_confirmed,operator_name,version) VALUES(?,?,?,?,?,?,?,?,?,?,1)",
+                w.orderNo().trim(),w.customerName().trim(),materialId,qty,due,rod,amount,Boolean.TRUE.equals(w.amountConfirmed())?amount:null,Boolean.TRUE.equals(w.amountConfirmed()),w.operatorName().trim());
     }
 
     public List<MaterialItem> materials(String type, boolean includeDisabled, int page, int size) {
@@ -124,6 +135,35 @@ public class PlanningRepository {
             SELECT c.*,w.workshop_code,w.workshop_name FROM p2_workshop_capacity c JOIN dim_workshop w ON w.workshop_id=c.workshop_id ORDER BY w.workshop_code
             """,(rs,n)->new CapacityItem(String.valueOf(rs.getLong("workshop_id")),rs.getString("workshop_code"),rs.getString("workshop_name"),dec(rs.getBigDecimal("max_daily_output_ton")),rs.getLong("version")));}
     public long workshopId(String code){Long id=jdbc.queryForObject("SELECT workshop_id FROM dim_workshop WHERE workshop_code=? AND enabled=TRUE",Long.class,code);if(id==null)throw new IllegalStateException("缺少车间："+code);return id;}
+    public void lockCapacities() {
+        jdbc.queryForList("SELECT workshop_id FROM p2_workshop_capacity ORDER BY workshop_id FOR UPDATE",Long.class);
+    }
+    public int nextSequence(long workshop,LocalDate date) {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(MAX(t.sequence_no),0)+1 FROM p2_plan_task t JOIN p2_plan p ON p.plan_id=t.plan_id
+                WHERE t.workshop_id=? AND t.production_date=? AND p.status='ACTIVE' AND t.superseded_by_plan_id IS NULL
+                """,Integer.class,workshop,date);
+    }
+    public BigDecimal allocatedTon(long orderId) {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(SUM(allocated_quantity_ton-released_quantity_ton),0)
+                FROM p2_finished_allocation WHERE order_id=?
+                """,BigDecimal.class,orderId);
+    }
+    public boolean unfinishedTasks(long orderId) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) FROM p2_task_order a JOIN p2_plan_task t ON t.task_id=a.task_id
+                JOIN p2_plan p ON p.plan_id=t.plan_id
+                WHERE a.order_id=? AND a.quantity_kind IN ('WIRE_OUTPUT','ROD_OUTPUT')
+                  AND p.status='ACTIVE' AND t.superseded_by_plan_id IS NULL AND t.status NOT IN ('COMPLETED','CANCELLED')
+                """,Integer.class,orderId)>0;
+    }
+    public void reserveTaskRod(long taskId,long planId,long materialId,String demandKey,BigDecimal quantity) {
+        jdbc.update("""
+                INSERT INTO p2_stock_reservation(material_id,plan_id,task_id,demand_key,source_type,source_id,reserved_quantity_ton)
+                VALUES(?,?,?,?,'PLAN_ROD_STOCK',?,?)
+                """,materialId,planId,taskId,demandKey,String.valueOf(taskId),quantity);
+    }
     public long materialId(String code){Long id=jdbc.queryForObject("SELECT material_id FROM p2_material WHERE material_code=? AND enabled=TRUE",Long.class,code);if(id==null)throw new IllegalStateException("缺少物料："+code);return id;}
     public BigDecimal availableCapacity(long workshopId,LocalDate date){BigDecimal cap=jdbc.queryForObject("""
             SELECT COALESCE((SELECT max_daily_output_ton FROM p2_capacity_override WHERE workshop_id=? AND capacity_date=? AND active=TRUE),

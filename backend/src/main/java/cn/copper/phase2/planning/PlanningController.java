@@ -10,7 +10,14 @@ import java.util.List;
 @RequestMapping("/api/v1")
 public class PlanningController {
     private final PlanningService service;
-    public PlanningController(PlanningService service){this.service=service;}
+    private final InventoryOperations inventoryOperations;
+    public PlanningController(PlanningService service, InventoryOperations inventoryOperations){
+        this.service=service;
+        this.inventoryOperations=inventoryOperations;
+    }
+    @GetMapping("/inventory/movements") public ApiResponse<?> movements(){return ApiResponse.success(inventoryOperations.movements());}
+    @PostMapping("/inventory/manual-movements") public ApiResponse<?> move(@RequestBody InventoryOperations.MovementWrite body){return ApiResponse.success(inventoryOperations.move(body));}
+    @PostMapping("/orders/{id}/deliveries") public ApiResponse<?> deliver(@PathVariable String id,@RequestBody InventoryOperations.DeliveryWrite body){return ApiResponse.success(inventoryOperations.deliver(id,body));}
     @GetMapping("/orders") public ApiResponse<Page<OrderItem>> orders(@RequestParam(required=false)String keyword,@RequestParam(required=false)String wireMaterialId,@RequestParam(required=false)String dueFrom,@RequestParam(required=false)String dueTo,@RequestParam(required=false)Integer page,@RequestParam(required=false)Integer pageSize){return ApiResponse.success(service.orders(keyword,wireMaterialId,dueFrom,dueTo,page,pageSize));}
     @PostMapping("/orders") public ApiResponse<CreateResult> createOrder(@RequestBody OrderWrite body){return ApiResponse.success(service.createOrder(body));}
     @GetMapping("/orders/{id}") public ApiResponse<OrderItem> order(@PathVariable String id){return ApiResponse.success(service.order(id));}

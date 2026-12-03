@@ -15,7 +15,7 @@ public final class PlanningModels {
                             String wireSpecification, String requiredQuantityTon, LocalDate dueDate,
                             String manualPlannedRodTon, String contractAmountYuan, boolean amountConfirmed,
                             String plannedQuantityTon, boolean manualPriority, String productionResult, String deliveryResult,
-                            String accountingState, long version) {}
+                            String accountingState, long version, String allocatedTon, boolean unfinishedTasks) {}
     public record CapacityItem(String workshopId, String workshopCode, String workshopName,
                                String maxDailyOutputTon, long version) {}
     public record CapacityDay(LocalDate date, String workshopId, String workshopName,
