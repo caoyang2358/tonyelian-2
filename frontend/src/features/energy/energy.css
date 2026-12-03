@@ -139,7 +139,19 @@
   border-radius: 10px;
 }
 
-.en-match-title { margin: 0 0 10px; color: #3a4a42; font-size: 13px; font-weight: 600; }
+.en-match-title {
+  margin: 0;
+  color: #3a4a42;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.en-match-title::-webkit-details-marker { display: none; }
+.en-match-title::before { content: '▸'; margin-right: 6px; color: #9aa79f; font-size: 10px; }
+.en-match[open] .en-match-title { margin-bottom: 10px; }
+.en-match[open] .en-match-title::before { content: '▾'; }
 .en-match-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 
 .en-match-result {

@@ -197,8 +197,10 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
           在登记弹窗里已经写过一遍（见 PriceDialog 底部提示），页面上再摆一遍，
           等于让人先读一段、填的时候再读一遍。口径该在动手那一刻给，不是进门时给。 */}
 
-      <div className="en-match">
-        <p className="en-match-title">查询指定日期适用价格</p>
+      {/* 「查询指定日期适用价格」原先是一整块常驻区域，默认空着，只写一句
+          「请先选择能源类型」，占掉一整条横向空间。改成默认收起，需要时点开。 */}
+      <details className="en-match">
+        <summary className="en-match-title">查询某个日期当天适用的价格</summary>
         <div className="en-match-controls">
           <label className="en-field">
             <span>车间</span>
@@ -221,9 +223,7 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
         </div>
         <div className="en-match-result">
           {!filters.energyType
-            ? <span className="en-muted">
-                请先选择能源类型。价格按能源分别维护，未选择则无法匹配。
-              </span>
+            ? <span className="en-muted">先在上方选择能源类型。</span>
             : !matchWorkshop || !matchDate
               ? <span className="en-muted">选择车间与日期后，此处显示当日适用价格。</span>
               : loading
@@ -244,7 +244,7 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
               : '选择车间后，下方列表仅显示该车间价格；点击「清除」恢复全部车间。'}
           </p>
         )}
-      </div>
+      </details>
 
       {notice && <p className="en-notice" role="status">{notice.text}
         {/* 只有确有耗用的区间才有可补的核算。未涉及核算区间时不放这个按钮，

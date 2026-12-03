@@ -6,7 +6,7 @@ import type {
 } from '../../lib/api';
 import { today as clockToday } from '../../lib/dataClock';
 import { COMPLETENESS_LABELS, emptyHint, isExcludedOnly } from './completeness';
-import { methodHint } from './dayDetailText';
+import { methodHint, quantityText } from './dayDetailText';
 import { money } from './costingFormat';
 import { EnergyDayDetail } from './EnergyDayDetail';
 import { dateRangeText, groupMissingItems } from './missingGroups';
@@ -442,12 +442,17 @@ function QuantityCard({label, quantity, showAmount = true}: {
     <div className={`en-quantity en-quantity-${quantity.completeness.toLowerCase()}`}>
       <div className="en-quantity-head">
         <span className="en-quantity-label">{label}</span>
-        <span className={`en-badge en-badge-${quantity.completeness.toLowerCase()}`}>
-          {excluded ? '未计入' : COMPLETENESS_LABELS[quantity.completeness]}
+        <span className={`en-badge en-badge-${quantity.completeness.toLowerCase()}`}
+              title={excluded ? '产量按日核算，所选区间不足一整天，因此不折算' : undefined}>
+          {/* 「未计入」三个字单看像出错。产量被排除是按日核算的口径所致，
+              直接把原因写在徽标上，与用量卡的「完整」并列时不再像故障。 */}
+          {excluded ? '按日核算' : COMPLETENESS_LABELS[quantity.completeness]}
         </span>
       </div>
       <p className="en-quantity-value">
-        {quantity.value ?? '—'}
+        {/* 接口给的是 6 位小数（表码相减的原始精度），直接印出来一屏全是数字。
+            统一截到两位——看的是「用了多少」，不是小数点后第六位。 */}
+        {quantityText(quantity.value) ?? '—'}
         <span className="en-unit">{quantity.unit}</span>
       </p>
       {showAmount && (
@@ -462,13 +467,13 @@ function QuantityCard({label, quantity, showAmount = true}: {
       {quantity.completeness !== 'COMPLETE' && (quantity.knownValue || hint) && (
         <p className="en-quantity-known">
           {quantity.knownValue
-            ? <>已确认 {quantity.knownValue}<span className="en-unit">{quantity.unit}</span>，其余部分未采集到</>
+            ? <>已确认 {quantityText(quantity.knownValue)}<span className="en-unit">{quantity.unit}</span>，其余部分未采集到</>
             : hint}
         </p>
       )}
       {missing.length > 0 && (
         <details className="en-gap">
-          <summary>{missing.length} 项缺失</summary>
+          <summary>{excluded ? '为什么没有数' : `${missing.length} 项缺失`}</summary>
           <ul className="en-gap-list">
             {groups.slice(0, 8).map((group, index) => (
               <li key={`${group.code}-${group.dates[0] ?? ''}-${index}`}>
@@ -515,13 +520,14 @@ function DailyRow({item, rowKey, expanded, onToggle, onOpen}: {
             : <span className="en-missing">未配置表计</span>}
         </td>
         <td className="en-mono" title={methodHint(item.calculationMethod)}>
+          {/* 与上方总量卡同一精度：接口给 6 位小数，这里截两位，两处读数才对得上。 */}
           {item.value
-            ? <>{item.value}<span className="en-unit">{item.unit}</span></>
+            ? <>{quantityText(item.value)}<span className="en-unit">{item.unit}</span></>
             : <>
                 <span className="en-muted">—</span>
                 {item.knownValue && (
                   <span className="en-scope-detail">
-                    已确认 {item.knownValue}<span className="en-unit">{item.unit}</span>
+                    已确认 {quantityText(item.knownValue)}<span className="en-unit">{item.unit}</span>
                   </span>
                 )}
               </>}
