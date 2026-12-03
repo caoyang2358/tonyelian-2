@@ -7,8 +7,7 @@ import {
 } from '../../lib/productionApi';
 import {SaveFeedback, errorFeedback, workshopName} from './shared';
 import {MATERIAL_LABELS} from './TasksTab';
-
-const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+import {today} from '../../lib/dataClock';
 
 /**
  * 从别的页面带着条件跳进来时用的入参。

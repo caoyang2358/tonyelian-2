@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { PageResult, SensorHistoryRecord, SensorRuleVersion } from '../../lib/api';
 import { formatReadingValue } from '../../lib/reading';
+import { nowIso } from '../../lib/dataClock';
 import './equipment.css';
 
 /**
@@ -37,7 +38,7 @@ function sourceSystemLabel(source: string | null): string {
 
 /** 默认查最近 24 小时：现场最常见的诉求是"刚才那波数据到底有没有"。 */
 function defaultRange(): {from: string; to: string} {
-  const now = new Date();
+  const now = new Date(nowIso());
   return {from: toInputValue(new Date(now.getTime() - 24 * 3600 * 1000)), to: toInputValue(now)};
 }
 

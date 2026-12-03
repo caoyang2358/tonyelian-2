@@ -7,8 +7,7 @@ import {
   type TaskSummary,
 } from '../../lib/productionApi';
 import {FormRow, SaveFeedback, workshopName} from './shared';
-
-const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+import {today} from '../../lib/dataClock';
 
 export function TasksTab() {
   const [date, setDate] = useState(today());
