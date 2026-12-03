@@ -118,15 +118,30 @@ test('结算状态说结果不说过程码', () => {
 });
 
 test('结论句按分摊口径分岔：只有走库存成本的口径才说记进公共成本', () => {
-  assert.match(settlementHeadline('PENDING_INPUT', 'STOCK_COST'), /库存公共成本/);
-  const byWeight = settlementHeadline('PENDING_INPUT', 'OUTPUT_WEIGHT');
+  // 金额还没算出来（hasAmount=false）时不许说「计入」：那时页面大标题是「暂不可用」，
+  // 说「暂计入某处」等于宣布一分钱都还没落的账已经进了池子。
+  const noAmount = settlementHeadline('PENDING_INPUT', 'STOCK_COST', false);
+  assert.match(noAmount, /暂未计入任何成本/);
+  assert.doesNotMatch(noAmount, /库存公共成本/);
+  // 顺带指出去哪补：光说卡住不说怎么办，业务员只能猜。
+  assert.match(noAmount, /生产记录/);
+
+  // 按产量分摊的车间，卡在产量登记，不能说成记进库存成本（那是错账）。
+  const byWeight = settlementHeadline('PENDING_INPUT', 'OUTPUT_WEIGHT', false);
   assert.match(byWeight, /产量/);
-  assert.doesNotMatch(byWeight, /库存公共成本/);
-  assert.match(settlementHeadline('NO_OUTPUT_CONFIRMED', 'OUTPUT_WEIGHT'), /不产生订单份额/);
-  assert.match(settlementHeadline('ALLOCATED', 'OUTPUT_WEIGHT'), /分摊/);
+  assert.doesNotMatch(byWeight, /铜杆入库成本/);
+
+  assert.match(settlementHeadline('NO_OUTPUT_CONFIRMED', 'OUTPUT_WEIGHT', false), /不产生订单份额/);
+  assert.match(settlementHeadline('ALLOCATED', 'OUTPUT_WEIGHT', true), /分摊/);
   // 车间一：能源确实随铜杆进了订单，只是没有一笔按比例分摊的记录。
   // 写成「未向订单分摊」会和订单详情里「其中：车间一能源」那一行直接打架。
-  assert.match(settlementHeadline('ALLOCATED', 'STOCK_COST'), /不单独向订单分摊/);
+  assert.match(settlementHeadline('ALLOCATED', 'STOCK_COST', true), /不单独向订单分摊/);
+
+  // 金额算出来了但状态仍未完成：这时可以说「暂计入」，但要落在真实存在的对象上
+  // ——库里只有 ROD_STOCK，没有叫「库存公共成本」的台账。
+  const hasAmount = settlementHeadline('PENDING_INPUT', 'STOCK_COST', true);
+  assert.match(hasAmount, /铜杆入库成本/);
+  assert.doesNotMatch(hasAmount, /库存公共成本/);
 });
 
 test('待办按卡住结算的程度取一件，认不出的码不硬编', () => {

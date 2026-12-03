@@ -130,8 +130,8 @@ export function CostingStocksPanel() {
               <th>库存数量</th>
               <th title="已被订单占用、不可再分配的数量">订单占用</th>
               <th title="库存数量扣除订单占用">可用数量</th>
-              <th title="库存数量 × 该物料维护单价；未维护时不给数值，也不记为 0">库存总价值</th>
-              <th title="库存数量 × 铜原材料单价；未维护时不给数值">按铜价估值</th>
+              <th className="en-col-money" title="库存数量 × 该物料维护单价；未维护时不给数值，也不记为 0">库存总价值</th>
+              <th className="en-col-money" title="库存数量 × 铜原材料单价；未维护时不给数值">按铜价估值</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -148,11 +148,11 @@ export function CostingStocksPanel() {
           {items.length > 1 && (
             <tfoot>
               <tr className="en-sum-row">
+                {/* 同订单页：空 <td /> 会塌宽，导致合计金额落不到「库存总价值」那一列上。 */}
                 <td>合计（{items.length} 项）</td>
-                <td className="en-mono">{pageTotal.qty.toFixed(3)}<span className="en-unit">吨</span></td>
-                <td />
-                <td />
-                <td className="en-mono">
+                <td className="en-mono en-col-money">{pageTotal.qty.toFixed(3)}</td>
+                <td colSpan={2} />
+                <td className="en-mono en-col-money">
                   {pageTotal.n === items.length
                     ? fmtSum(pageTotal.value)
                     : <span className="en-muted">{pageTotal.n}/{items.length} 项可算</span>}

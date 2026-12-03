@@ -267,16 +267,15 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
               <th scope="col">适用范围</th>
               <th scope="col">生效日期</th>
               <th scope="col" title="到户综合单价：含基本电费、力调电费、污水处理费等全部附加，不是目录电价">单价</th>
-              <th scope="col">状态</th>
               <th scope="col">经办人</th>
             </tr>
           </thead>
           <tbody>
             {loading && !data && (
-              <tr><td colSpan={6} className="en-empty">读取中…</td></tr>
+              <tr><td colSpan={5} className="en-empty">读取中…</td></tr>
             )}
             {!loading && data && data.items.length === 0 && (
-              <tr><td colSpan={6} className="en-empty">
+              <tr><td colSpan={5} className="en-empty">
                 {hasFilter
                   ? <>
                       当前筛选条件下无价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
@@ -297,15 +296,15 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
                   {ENERGY_SCOPE_LABELS[row.scope]}
                   <span className="en-scope-detail">{workshopName(row.workshopId)}</span>
                 </td>
-                <td className="en-mono">{row.effectiveDate}</td>
+                {/* 「状态」列已删（2026-12-03）：11 行全是「当前有效」，一列只有一个值。
+                    失效行整行变灰并加「已失效」小字，需要时一眼能认出来。 */}
+                <td className="en-mono">
+                  {row.effectiveDate}
+                  {!row.current && <span className="en-scope-detail">已失效</span>}
+                </td>
                 <td className="en-mono" title={`${row.unitPriceYuanPerUnit} 元/${row.unitCode}`}>
                   {formatPrice(row.unitPriceYuanPerUnit)}
                   <span className="en-unit">元/{row.unitCode}</span>
-                </td>
-                <td>
-                  {row.current
-                    ? <span className="en-badge en-badge-current">当前有效</span>
-                    : <span className="en-badge">已失效</span>}
                 </td>
                 <td>{row.operatorName ?? '—'}</td>
               </tr>

@@ -149,22 +149,20 @@ export function CostingOrdersPanel() {
           {items.length > 1 && (
             <tfoot>
               <tr className="en-sum-row">
-                <td>本页合计（{items.length} 单）</td>
-                <td />
-                <td />
-                <td />
-                <td />
-                <td className="en-mono">
+                {/* 合并前五列：空 <td /> 在自动布局下会塌到零宽，导致合计行各列与表头错位。
+                    合并成一个单元格并由表头定列宽，后面的金额才会落在各自的列上。 */}
+                <td colSpan={5}>本页合计（{items.length} 单）</td>
+                <td className="en-mono en-col-money">
                   {pageTotals.settlementN === items.length
                     ? fmtSum(pageTotals.settlement)
                     : <span className="en-muted">{pageTotals.settlementN}/{items.length} 单可算</span>}
                 </td>
-                <td className="en-mono">
+                <td className="en-mono en-col-money">
                   {pageTotals.costN === items.length
                     ? fmtSum(pageTotals.cost)
                     : <span className="en-muted">{pageTotals.costN}/{items.length} 单可算</span>}
                 </td>
-                <td className="en-mono">
+                <td className="en-mono en-col-money">
                   {pageTotals.profitN === items.length
                     ? <span className={pageTotals.profit >= 0 ? 'en-pnl en-pnl-profit' : 'en-pnl en-pnl-loss'}>
                         {/* 箭头与行内一致：单行用 ↑ 结余 / ↓ 缺口，合计若只给颜色，

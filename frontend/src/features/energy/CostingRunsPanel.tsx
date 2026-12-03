@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { CostRecalcReceipt, CostRunDetail, CostRunSummary } from '../../lib/api';
 import {
-  RUN_STATUS_LABELS, labelOf, missingText, money, ton,
+  RUN_STATUS_LABELS, labelOf, missingText, money,
 } from './costingFormat';
 import './costing.css';
 import './energy.css';
@@ -32,17 +32,10 @@ export function CostingRunsPanel({preset, onPresetUsed}: {
   // 当前批次的结果只在上面那张卡里出现一次，所以详情提到这里取，不再由下方重复拉一遍。
   const [currentDetail, setCurrentDetail] = useState<CostRunDetail | null>(null);
   // 快照只存物料编号，界面上「物料 #9002」没人认得出是哪批货，所以要拿一次物料名来对照。
-  const [materialNames, setMaterialNames] = useState<Record<string, string>>({});
 
   const loadCurrent = useCallback(() => {
-    // 顺带取物料清单：只多一次请求，换来运行详情里能显示名称而不是内部编号。
-    api.costingStocks({pageSize: 50})
-      .then(result => {
-        setCurrent(result.data.costRun);
-        const names: Record<string, string> = {};
-        result.data.items.forEach(item => { names[item.materialId] = item.materialName; });
-        setMaterialNames(names);
-      })
+    api.costingStocks({pageSize: 1})
+      .then(result => setCurrent(result.data.costRun))
       .catch(() => setCurrent(null))
       .finally(() => setCurrentReady(true));
   }, []);
@@ -69,7 +62,7 @@ export function CostingRunsPanel({preset, onPresetUsed}: {
       <RecalcForm onDone={() => { loadCurrent(); setCurrentDetail(null); }}
                   preset={preset} onPresetUsed={onPresetUsed} />
 
-      <RunLookup current={current} currentReady={currentReady} materialNames={materialNames} />
+      <RunLookup current={current} currentReady={currentReady} />
     </div>
   );
 }
@@ -107,7 +100,12 @@ function CurrentRunCard({current, ready, detail}: {
     <section className="en-summary">
       <div className="en-summary-head">
         <p className="en-summary-label">当前成本 · 第 {current.costRunId} 次</p>
-        <span className={`en-state en-state-${complete ? 'ok' : 'warn'}`}>
+        {/* 完整性只在徽标上说一次。原来下面还有一格「缺失项」，没有缺失时只显示「无」，
+            白占三分之一宽度；有缺失时又和徽标说同一件事。 */}
+        <span className={`en-state en-state-${complete ? 'ok' : 'warn'}`}
+              title={detail && detail.missingItems.length > 0
+                ? detail.missingItems.map(item => missingText(item.code, item.message)).join('；')
+                : undefined}>
           {complete ? '已算全' : labelOf(RUN_STATUS_LABELS, current.status)}
         </span>
       </div>
@@ -117,39 +115,32 @@ function CurrentRunCard({current, ready, detail}: {
         {current.completedAt ? current.completedAt.replace('T', ' ').slice(0, 16) : '—'}
       </p>
 
-      {/* 两个结论数并排，与「缺失项」同居一行：只报价值不说全不全，等于给一个不可信的精确。 */}
+      {/* 只留两个数。完整性交给右上徽标——它是唯一说「这两个数可不可信」的地方，
+          不再单占一格。 */}
       <dl className="en-run-outcome">
         <div>
-          <dt>期末库存价值</dt>
+          {/* 「期末库存价值」这个名字像在考人：它是 SUM(入库 − 领用)，是账面成本余额，
+              不是数量 × 单价估出来的价值。库存价值页那两列才叫估值，两者可能不同。 */}
+          <dt title="这次核算写入的库存成本流水合计（入库记正、领用记负）。不是按单价估的价值">库存成本余额</dt>
           <dd className="en-mono">{money(result?.costDeltaYuan ?? null)}</dd>
         </div>
         <div>
-          <dt>订单成本合计</dt>
+          <dt title="这次核算写入订单的成本金额合计">订单成本合计</dt>
           <dd className="en-mono">{money(result?.orderAmountYuan ?? null)}</dd>
-        </div>
-        <div>
-          <dt>缺失项</dt>
-          <dd>
-            {!result ? '—'
-              : result.missingRows > 0
-                ? <span className="en-missing">{result.missingRows} 笔</span>
-                : <span className="en-muted">无</span>}
-          </dd>
         </div>
       </dl>
 
       <p className="en-summary-line">
         {complete
-          ? '订单盈亏和库存价值里的金额都来自这次核算。补了数据或改了价格，要重算才会更新。'
-          : '这次核算有缺失项，金额只含已能归集的部分；补齐后再重算。'}
+          ? ''
+          : '存在缺失项，金额仅含已归集部分。'}
       </p>
 
       {detail && detail.missingItems.length > 0 && <GapList items={detail.missingItems} />}
 
-      <p className="en-summary-byline">
+      <p className="en-summary-byline"
+         title={[detail?.operatorName, detail?.reason].filter(Boolean).join(' · ') || undefined}>
         {current.completedAt ? `完成于 ${when(current.completedAt)}` : ''}
-        {detail?.operatorName ? ` · ${detail.operatorName}` : ''}
-        {detail?.reason ? ` · ${detail.reason}` : ''}
       </p>
     </section>
   );
@@ -170,8 +161,6 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [operator, setOperator] = useState('');
-  const [materialIds, setMaterialIds] = useState('');
-  const [orderIds, setOrderIds] = useState('');
   const [armed, setArmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -187,11 +176,8 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
     if (!why) { setError('请填写重算原因，以便事后追溯。'); return; }
     if (from && to && from > to) { setError('开始日期不能晚于结束日期。'); return; }
 
-    const materials = splitIds(materialIds);
-    const orders = splitIds(orderIds);
+    // 页面只开放时间范围；物料与订单级的收窄留给接口（排查用），不在这里露出内部编号。
     const scope = {
-      ...(materials.length ? {materialIds: materials} : {}),
-      ...(orders.length ? {orderIds: orders} : {}),
       ...(from ? {from} : {}),
       ...(to ? {to} : {}),
     };
@@ -223,7 +209,7 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
     <section className="en-run-form">
       <header className="en-run-form-head">
         <h3>重算</h3>
-        <p>按当前数据把成本重算一遍，生成新的核算记录。日期不填就重算全部。</p>
+        <p>按当前数据重算成本并生成新的核算记录，日期留空即全量重算。</p>
       </header>
 
       <div className="en-run-fields">
@@ -247,22 +233,9 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
         </label>
       </div>
 
-      <details className="en-run-advanced">
-        <summary>只重算部分物料或订单</summary>
-        <div className="en-run-fields">
-          <label className="en-field">
-            <span>物料编号（多个用逗号分开）</span>
-            <input value={materialIds} placeholder="例如 1,2"
-                   onChange={event => { setMaterialIds(event.target.value); touch(); }} />
-          </label>
-          <label className="en-field">
-            <span>订单编号（多个用逗号分开）</span>
-            <input value={orderIds} placeholder="留空表示全部订单"
-                   onChange={event => { setOrderIds(event.target.value); touch(); }} />
-          </label>
-        </div>
-        <p className="en-hint">要填系统内部编号，一般不用。</p>
-      </details>
+      {/* 「只重算部分物料或订单」已删（2026-12-03）：它要填 1,2 / 9303 这种内部编号，
+          业务员不知道 9002 是铜丝，和整页的语言体系也不一致（别处都是中文名与下拉）。
+          排查个别物料仍可调接口（requestedScope），页面不开口子。 */}
 
       {error && <p className="en-error" role="alert">{error}</p>}
 
@@ -288,7 +261,7 @@ function RecalcForm({onDone, preset, onPresetUsed}: {
                 重算成本
               </button>
               <span className="en-hint">
-                只重算金额，不会改动投料、产出、领用这些记录。
+                不会改动原始记录。
               </span>
             </>
           )}
@@ -329,8 +302,8 @@ function RecalcReceiptCard({receipt, onDismiss}: {receipt: CostRecalcReceipt; on
 
 // ------------------------------------------------------------------ 查询
 
-function RunLookup({current, currentReady, materialNames}: {
-  current: CostRunSummary | null; currentReady: boolean; materialNames: Record<string, string>;
+function RunLookup({current, currentReady}: {
+  current: CostRunSummary | null; currentReady: boolean;
 }) {
   const [runIdInput, setRunIdInput] = useState('');
   const [detail, setDetail] = useState<CostRunDetail | null>(null);
@@ -361,7 +334,7 @@ function RunLookup({current, currentReady, materialNames}: {
     <section className="en-run-lookup">
       <header className="en-run-form-head">
         <h3>历次核算</h3>
-        <p>每次重算都留一条记录。按编号可查任一次算了什么、结果如何。</p>
+        <p>每次重算生成一条记录，按编号可查任一次的结果。</p>
       </header>
 
       <div className="en-toolbar">
@@ -388,12 +361,8 @@ function RunLookup({current, currentReady, materialNames}: {
       </div>
 
       {error && <p className="en-error" role="alert">{error}</p>}
-      {detail && <RunDetailCard run={detail} materialNames={materialNames} onOpen={id => void open(id)} />}
-      {!detail && !error && currentReady && current?.costRunId && (
-        <p className="en-hint">
-          输入编号查看任一次；第 {current.costRunId} 次已在页首。
-        </p>
-      )}
+      {detail && <RunDetailCard run={detail} onOpen={id => void open(id)} />}
+
     </section>
   );
 }
@@ -405,10 +374,9 @@ function RunLookup({current, currentReady, materialNames}: {
  * 逐物料期末表、物料与订单编号清单——十六个数字摊在一屏上，业务员看不出哪个是该看的。
  * 那些属于审计口径，收进「技术细节」，需要的人一层点开。</p>
  */
-function RunDetailCard({run, materialNames, onOpen}: {
-  run: CostRunDetail; materialNames: Record<string, string>; onOpen: (id: string) => void;
+function RunDetailCard({run, onOpen}: {
+  run: CostRunDetail; onOpen: (id: string) => void;
 }) {
-  const snapshot = run.inputSnapshot;
   const scope = run.affectedScope;
   const rangeText = scope.from || scope.to
     ? `${scope.from ?? '最早'} 至 ${scope.to ?? '最新'}`
@@ -453,73 +421,18 @@ function RunDetailCard({run, materialNames, onOpen}: {
 
       <dl className="en-run-outcome">
         <div>
-          <dt>期末库存价值</dt>
+          <dt title="这次核算写入的库存成本流水合计（入库记正、领用记负）">库存成本余额</dt>
           <dd className="en-mono">{money(run.result.costDeltaYuan)}</dd>
         </div>
         <div>
-          <dt>订单成本合计</dt>
+          <dt title="这次核算写入订单的成本金额合计">订单成本合计</dt>
           <dd className="en-mono">{money(run.result.orderAmountYuan)}</dd>
-        </div>
-        <div>
-          <dt>缺失项</dt>
-          <dd>
-            {run.result.missingRows > 0
-              ? <span className="en-missing">{run.result.missingRows} 笔</span>
-              : <span className="en-muted">无</span>}
-          </dd>
         </div>
       </dl>
 
       {run.missingItems.length > 0 && <GapList items={run.missingItems} />}
-
-      {/* 以下属审计口径：真要有争议时能追到每一笔，但日常不用看。 */}
-      <details className="en-run-tech">
-        <summary>技术细节（数据来源与逐物料结果）</summary>
-
-        <h4 className="en-run-subtitle">读取的源数据</h4>
-        <dl className="en-run-grid">
-          <div><dt>库存出入库</dt><dd className="en-mono">{countText(snapshot.movementCount)}</dd></div>
-          <div><dt>产出记录</dt><dd className="en-mono">{countText(snapshot.outputCount)}</dd></div>
-          <div><dt>投料记录</dt><dd className="en-mono">{countText(snapshot.plateInputCount)}</dd></div>
-          <div><dt>铜杆交接</dt><dd className="en-mono">{countText(snapshot.handoverCount)}</dd></div>
-          <div><dt>规则版本</dt><dd className="en-mono">{run.ruleVersion}</dd></div>
-        </dl>
-
-        <h4 className="en-run-subtitle">各物料期末结果</h4>
-        <div className="en-table-wrap">
-          <table className="en-table en-table-compact">
-            <thead>
-              <tr>
-                <th>物料</th>
-                <th className="en-col-money">期末数量（吨）</th>
-                <th className="en-col-money">已归集价值</th>
-                <th>是否完整</th>
-              </tr>
-            </thead>
-            <tbody>
-              {snapshot.materials.length === 0 && (
-                <tr><td className="en-empty" colSpan={4}>本次核算未读取到物料。</td></tr>
-              )}
-              {snapshot.materials.map(item => (
-                <tr key={item.materialId} className={item.complete ? undefined : 'en-row-gap'}>
-                  <td>{materialNames[item.materialId] ?? `物料 #${item.materialId}`}</td>
-                  <td className="en-mono en-col-money">{ton(item.endQuantityTon)}</td>
-                  <td className="en-mono en-col-money">{snapshotMoney(item)}</td>
-                  <td>
-                    {item.complete
-                      ? <span className="en-badge en-badge-complete">完整</span>
-                      : (
-                        <span className="en-badge en-badge-partial" title={item.missingItems.map(c => missingText(c)).join('；')}>
-                          有 {item.missingItems.length} 项缺失
-                        </span>
-                      )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
+      {/* 「技术细节（数据来源与逐物料结果）」已删（2026-12-03）：源数据计数与规则版本是
+          接口层的事，逐物料期末结果与库存价值页重复。真要追，接口与那边都查得到。 */}
     </article>
   );
 }
@@ -545,28 +458,11 @@ function GapList({items}: {items: {code: string; message: string}[]}) {
  * `knownValue` 就是 0，可那个 0 的意思是「还不知道」，写成 ¥0.00 等于说这批铜板不值钱。
  * 只有「完整且确实是 0」（比如用光了的库存）才显示 ¥0.00。</p>
  */
-function snapshotMoney(item: {knownValueYuan: string | null; complete: boolean}) {
-  if (item.knownValueYuan == null) return <span className="en-muted">—</span>;
-  if (!item.complete && Number(item.knownValueYuan) === 0) {
-    return <span className="en-missing" title="有数量但没有成本依据，补齐前不给 0">—</span>;
-  }
-  return <>{money(item.knownValueYuan)}</>;
-}
-
 function statusBadge(status: string): string {
   if (status === 'COMPLETED') return 'en-badge-complete';
   if (status === 'INCOMPLETE') return 'en-badge-partial';
   if (status === 'FAILED') return 'en-badge-missing';
   return '';
-}
-
-/** 日期字符串是 YYYY-MM-DD，可以直接按字典序切分；同时接受逗号、中文逗号与空白。 */
-function splitIds(text: string): string[] {
-  return text.split(/[,，\s]+/).map(item => item.trim()).filter(Boolean);
-}
-
-function countText(value: number | null): string {
-  return value == null ? '—' : `${value} 条`;
 }
 
 function when(value: string | null): string {
