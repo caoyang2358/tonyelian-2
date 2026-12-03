@@ -48,6 +48,10 @@
 
 .en-scope-banner strong { color: #5a4416; font-weight: 600; }
 
+/* 口径说明的长度接近一行上限：1680 宽正好一行，窄屏换行时让浏览器回退断行点，
+   别把末行剩成一两个字。不支持 pretty 的环境退回普通换行，不影响可读性。 */
+.en-scope-banner > span:last-child { min-width: 0; text-wrap: pretty; }
+
 /* 差额方向：文案已带箭头与正负号，颜色是第三层冗余提示，不是唯一区分手段。
    中国口径——结余红、缺口绿，与股市涨跌一致，不采用欧美的红跌绿涨。 */
 .en-pnl { font-weight: 600; white-space: nowrap; }

@@ -90,10 +90,10 @@ export function CostingOrdersPanel() {
       <p className="en-scope-banner" role="note">
         <span className="en-scope-banner-tag">盈亏口径</span>
         <span>
-          本页的盈亏只按<strong>材料费（铜板、铜杆）与车间水电煤</strong>计算；
-          人工、折旧、厂房租金及其他制造费用<strong>均未计入</strong>。
-          因此下方的「材料与能源差额」是这两类成本的比较结果，<strong>不等于会计利润</strong>，
-          可用于横向比较订单的料、能成本高低，不能作为对外报价或结算依据。
+          本页仅计<strong>直接成本：材料（铜板、铜杆）与车间水电煤</strong>；
+          人工、折旧、租金等间接费用<strong>均未计入</strong>。
+          「材料与能源差额」是两类成本之差，<strong>不等于最终财务利润</strong>，
+          请勿作为对外报价或结算依据。
         </span>
       </p>
 
