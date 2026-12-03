@@ -80,7 +80,7 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
     text: string; scope: AffectedScope; status: CostingStatus;
   } | null>(null);
   const [workshops, setWorkshops] = useState<WorkshopOption[]>([]);
-  const [dialog, setDialog] = useState<{mode: 'create'} | {mode: 'correct'; row: EnergyPriceSummary} | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   const controller = useRef<AbortController | null>(null);
 
@@ -140,11 +140,15 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
     [workshops]);
 
   const handleSaved = (message: string, scope: AffectedScope, status: CostingStatus) => {
-    setDialog(null);
+    setDialogOpen(false);
     setNotice({text: message, scope, status});
     setPage(1);
     reload(1);
   };
+
+  // 表格只列价、不再挂操作列，所以「哪几条还能改」必须由这里备齐：只取当前有效的行，
+  // 已更正的历史行是只读的审计痕迹，不能在弹窗里选到、再改一次。
+  const changeable = (data?.items ?? []).filter(row => row.current);
 
   return (
     <div className="en-price">
@@ -181,8 +185,8 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
             onChange={event => { setFilters({...filters, includeHistory: event.target.checked}); setPage(1); }} />
           <span>含被更正的旧价格</span>
         </label>
-        <button type="button" className="button button-primary en-add" onClick={() => setDialog({mode: 'create'})}>
-          新增价格
+        <button type="button" className="button button-primary en-add" onClick={() => setDialogOpen(true)}>
+          维护价格
         </button>
       </div>
 
@@ -270,16 +274,14 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
               <th scope="col" title="到户综合单价：含基本电费、力调电费、污水处理费等全部附加，不是目录电价">单价</th>
               <th scope="col">状态</th>
               <th scope="col">经办人</th>
-              <th scope="col">变更原因</th>
-              <th scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
             {loading && !data && (
-              <tr><td colSpan={8} className="en-empty">读取中…</td></tr>
+              <tr><td colSpan={6} className="en-empty">读取中…</td></tr>
             )}
             {!loading && data && data.items.length === 0 && (
-              <tr><td colSpan={8} className="en-empty">
+              <tr><td colSpan={6} className="en-empty">
                 {hasFilter
                   ? <>
                       当前筛选条件下无价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
@@ -290,7 +292,11 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
               </td></tr>
             )}
             {data?.items.map(row => (
-              <tr key={row.priceId} className={row.current ? undefined : 'en-row-history'}>
+              // 变更原因不再占一列：多数行是「—」，偶尔一行有字，却要占掉一格宽。
+              // 但它不能消失——价格是核算依据，为什么改这一笔必须能查。挂到整行悬停上：
+              // 想追问的人鼠标停一下就有，不追问的人不会被一列横线打扰。
+              <tr key={row.priceId} className={row.current ? undefined : 'en-row-history'}
+                  title={row.reason ? `变更原因：${row.reason}` : undefined}>
                 <td>{ENERGY_TYPES.find(item => item.code === row.energyType)?.label ?? row.energyType}</td>
                 <td>
                   {ENERGY_SCOPE_LABELS[row.scope]}
@@ -307,15 +313,6 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
                     : <span className="en-badge">已被更正</span>}
                 </td>
                 <td>{row.operatorName ?? '—'}</td>
-                <td className="en-reason" title={row.reason ?? undefined}>{row.reason ?? '—'}</td>
-                <td>
-                  {row.current && (
-                    <button type="button" className="en-link"
-                      onClick={() => setDialog({mode: 'correct', row})}>
-                      更正原价格
-                    </button>
-                  )}
-                </td>
               </tr>
             ))}
           </tbody>
@@ -331,12 +328,9 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
         </div>
       </div>
 
-      {dialog?.mode === 'create' && (
-        <PriceDialog workshops={workshops} onClose={() => setDialog(null)} onSaved={handleSaved} />
-      )}
-      {dialog?.mode === 'correct' && (
-        <PriceDialog workshops={workshops} origin={dialog.row}
-          onClose={() => setDialog(null)} onSaved={handleSaved} />
+      {dialogOpen && (
+        <PriceDialog workshops={workshops} changeable={changeable}
+          onClose={() => setDialogOpen(false)} onSaved={handleSaved} />
       )}
     </div>
   );
@@ -344,21 +338,28 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
 
 interface PriceDialogProps {
   workshops: WorkshopOption[];
-  origin?: EnergyPriceSummary;
+  /** 当前有效、可以被更正的价格；弹窗里直接选一条进入更正模式。 */
+  changeable: EnergyPriceSummary[];
   onClose: () => void;
   onSaved: (message: string, scope: AffectedScope, status: CostingStatus) => void;
 }
 
 /**
- * 新增与更正共用一个弹窗：两者字段相同，差别只在"从空白开始"还是"从原价带出"，
+ * 新增与更正共用一个弹窗：两者字段相同，差别只在「从空白开始」还是「从原价带出」，
  * 以及提交走哪个接口。分成两个组件会把同一套校验写两遍。
+ *
+ * <p>入口也合并了：列表不再为每行配一个「更正」按钮，改价先进这个弹窗，
+ * 在「维护方式」里选一条已有价格。这样删除列表操作列之后，改价的路径不但没丢，
+ * 反而只剩一条——登记和更正不会因为点错位置而走岔。</p>
  */
-function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
-  const correcting = origin !== undefined;
-  const [energyType, setEnergyType] = useState<EnergyType>(origin?.energyType ?? 'ELECTRICITY');
-  const [workshopId, setWorkshopId] = useState<string>(origin?.workshopId ?? '');
-  const [effectiveDate, setEffectiveDate] = useState(origin?.effectiveDate ?? today());
-  const [unitPrice, setUnitPrice] = useState(origin?.unitPriceYuanPerUnit ?? '');
+function PriceDialog({workshops, changeable, onClose, onSaved}: PriceDialogProps) {
+  const [selectedId, setSelectedId] = useState('');
+  const origin = changeable.find(row => row.priceId === selectedId) ?? null;
+  const correcting = origin !== null;
+  const [energyType, setEnergyType] = useState<EnergyType>('ELECTRICITY');
+  const [workshopId, setWorkshopId] = useState<string>('');
+  const [effectiveDate, setEffectiveDate] = useState(today());
+  const [unitPrice, setUnitPrice] = useState('');
   const [reason, setReason] = useState('');
   const [operatorName, setOperatorName] = useState(rememberedOperator());
   const [saving, setSaving] = useState(false);
@@ -366,6 +367,29 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const unit = ENERGY_TYPES.find(item => item.code === energyType)?.unit ?? '';
+
+  const scopeLabel = (id: string | null) =>
+    id ? (workshops.find(item => item.id === id)?.name ?? `车间 ${id}`) : '通用';
+
+  /** 切换维护方式：选中已有价就带出它的四个字段，退回「新增」则清空成一张白纸。 */
+  const pick = (id: string) => {
+    setSelectedId(id);
+    setFieldErrors({});
+    setFailure(null);
+    setReason('');
+    const row = changeable.find(item => item.priceId === id);
+    if (row) {
+      setEnergyType(row.energyType);
+      setWorkshopId(row.workshopId ?? '');
+      setEffectiveDate(row.effectiveDate);
+      setUnitPrice(row.unitPriceYuanPerUnit);
+      return;
+    }
+    setEnergyType('ELECTRICITY');
+    setWorkshopId('');
+    setEffectiveDate(today());
+    setUnitPrice('');
+  };
 
   const submit = () => {
     const errors: Record<string, string> = {};
@@ -391,7 +415,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
       setFailure(cause instanceof ApiError ? cause.message : '保存失败，请稍后重试。');
     };
 
-    if (correcting) {
+    if (origin) {
       api.correctEnergyPrice(origin.priceId, {
         energyType,
         // 空字符串即"改为通用范围"，必须显式传 null，漏传会被当成"范围不变"。
@@ -435,7 +459,39 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
           <button type="button" className="en-close" aria-label="关闭" onClick={onClose}>×</button>
         </header>
 
-        {correcting && (
+        {/* 登记与更正都从这里进：选「新增一条价格」是白纸，选某一条是把它的现值带出来。
+            列表里已经不挂更正按钮，这是改价的唯一入口，所以放在最前面，不藏在角落。
+            它决定下面这张表单是新登记还是改旧的，与字段不同层级，用一条分隔线隔开，
+            免得被当成第一个待填字段。 */}
+        <div className="en-mode">
+          <label className="en-field">
+            <span>维护方式</span>
+            <select value={selectedId} onChange={event => pick(event.target.value)}>
+              <option value="">新增一条价格</option>
+              {changeable.length > 0 && (
+                <optgroup label="更正已有价格">
+                  {changeable.map(row => (
+                    <option key={row.priceId} value={row.priceId}>
+                      {ENERGY_TYPES.find(item => item.code === row.energyType)?.label ?? row.energyType}
+                      {' · '}{scopeLabel(row.workshopId)}
+                      {' · '}{formatPrice(row.unitPriceYuanPerUnit)} 元/{row.unitCode}
+                      {' · '}{row.effectiveDate} 起
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <em className="en-hint">
+              {correcting
+                ? '要改登记新价，请在上面选回「新增一条价格」。'
+                : changeable.length > 0
+                  ? `当前可改的有效价 ${changeable.length} 条；选一条即进入更正，原价留档、需填原因。`
+                  : '当前没有可更正的价格，本次为首次登记。'}
+            </em>
+          </label>
+        </div>
+
+        {correcting && origin && (
           <div className="en-origin">
             <p>原价格 {origin.priceId}：{formatPrice(origin.unitPriceYuanPerUnit)} 元/{origin.unitCode}，
               自 {origin.effectiveDate} 起用，{ENERGY_SCOPE_LABELS[origin.scope]}。</p>

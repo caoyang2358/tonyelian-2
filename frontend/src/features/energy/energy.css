@@ -230,14 +230,6 @@
 
 .en-badge-current { background: #e8f3ec; color: #24704f; }
 
-.en-reason {
-  max-width: 230px;
-  overflow: hidden;
-  color: #5a6a61;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* ---------------------------------------------------------------- 分页 */
 
 .en-pager {
@@ -303,6 +295,18 @@
 
 .en-origin p { margin: 0 0 4px; }
 .en-origin p:last-child { margin-bottom: 0; }
+
+/* 「维护方式」是弹窗里的模式开关，不是待填字段：给它一块浅底，与下面的字段网格分开。
+   分开之后读者才看得出「选这一项会换掉整张表单」，而不是把它当成第一个必填项。 */
+.en-mode {
+  margin: 14px 0 0;
+  padding: 11px 14px 10px;
+  background: #f7f9f6;
+  border: 1px solid #e6ece4;
+  border-radius: 9px;
+}
+.en-mode .en-field { min-width: 0; }
+.en-mode .en-hint { margin: 0; }
 
 .en-form {
   display: grid;
