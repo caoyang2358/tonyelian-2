@@ -55,7 +55,7 @@ class AlertHandlingApiTest {
     void acknowledgeAppendsRecordAndBumpsEventVersion() throws Exception {
         when(idempotencyRepository.insertIfAbsent(anyString(), anyString(), anyString(), any()))
                 .thenReturn(Optional.empty());
-        when(repository.lockEventVersion(9L)).thenReturn(2);
+        when(repository.lockEvent(9L)).thenReturn(new AlertEventRepository.EventLock(2, null, null));
         when(repository.insertHandlingRecord(9L, "ACKNOWLEDGED", "已通知当班班组检查", "李四")).thenReturn(5L);
         when(repository.touchEvent(9L)).thenReturn(new AlertEventRepository.EventTouch(3, UPDATED_AT));
 
@@ -79,7 +79,7 @@ class AlertHandlingApiTest {
                 """.formatted(REQUEST_ID);
         when(idempotencyRepository.insertIfAbsent(anyString(), anyString(), anyString(), any()))
                 .thenReturn(Optional.empty());
-        when(repository.lockEventVersion(9L)).thenReturn(3);
+        when(repository.lockEvent(9L)).thenReturn(new AlertEventRepository.EventLock(3, null, null));
         when(repository.insertHandlingRecord(9L, "DEFER_REPAIR", "等计划停机一并处理", "王五")).thenReturn(6L);
         when(repository.touchEvent(9L)).thenReturn(new AlertEventRepository.EventTouch(4, UPDATED_AT));
 
@@ -116,7 +116,7 @@ class AlertHandlingApiTest {
     void staleVersionReturnsConflictWithCurrentVersion() throws Exception {
         when(idempotencyRepository.insertIfAbsent(anyString(), anyString(), anyString(), any()))
                 .thenReturn(Optional.empty());
-        when(repository.lockEventVersion(9L)).thenReturn(4);
+        when(repository.lockEvent(9L)).thenReturn(new AlertEventRepository.EventLock(4, null, null));
 
         mvc.perform(post("/api/v1/alert-events/9/handling-records")
                         .contentType(MediaType.APPLICATION_JSON).content(BODY))
@@ -131,7 +131,7 @@ class AlertHandlingApiTest {
     void missingEventReturnsNotFound() throws Exception {
         when(idempotencyRepository.insertIfAbsent(anyString(), anyString(), anyString(), any()))
                 .thenReturn(Optional.empty());
-        when(repository.lockEventVersion(9L)).thenReturn(null);
+        when(repository.lockEvent(9L)).thenReturn(null);
 
         mvc.perform(post("/api/v1/alert-events/9/handling-records")
                         .contentType(MediaType.APPLICATION_JSON).content(BODY))

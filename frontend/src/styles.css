@@ -75,6 +75,18 @@ main{padding:34px 39px 23px;flex:1;max-width:1580px;margin:0 auto;width:100%;min
 .link-button:hover{color:#44603a}
 .ops-history{margin-top:16px;border-top:1px dashed #e4eae0;padding-top:13px}
 .ops-history h3{font-size:11px;font-weight:600;color:#4f6547;margin:0 0 9px}
+/* 处理历史用卡片而不是表格：右侧面板只有半栏宽，五列表格会被裁掉一列。 */
+.ops-history-orders{display:flex;flex-direction:column;gap:8px}
+.ops-history-order{border:1px solid #e4eadf;border-radius:6px;background:#fbfcf7;padding:8px 10px;font-size:11px;line-height:1.7}
+/* 任务完成进度：百分比 + 细进度条；达到或超过 100% 变深绿，超产一眼能看出来。 */
+.progress-cell{display:flex;align-items:center;gap:8px;min-width:112px}
+.progress-value{font-size:12px;color:#4f6547;font-variant-numeric:tabular-nums;min-width:46px}
+.progress-value.is-done{color:#2f7a3f;font-weight:600}
+.progress-bar{flex:1;height:6px;border-radius:3px;background:#e8eee3;overflow:hidden}
+.progress-bar i{display:block;height:100%;border-radius:3px;background:#8aa96f}
+.progress-value.is-done + .progress-bar i{background:#2f7a3f}
+.ops-history-order strong{font-weight:600;color:#344b35;font-variant-numeric:tabular-nums}
+.ops-history-order p{margin:2px 0 0;color:#5c6b57;word-break:break-word}
 .ops-actions-available{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:10px;color:#8a9684;margin:4px 0 6px}
 .ops-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:0 23px 19px}
 .ops-metric{border:1px solid #e4eadf;border-radius:8px;background:#fbfcf7;padding:14px 16px}
