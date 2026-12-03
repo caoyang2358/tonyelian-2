@@ -127,8 +127,7 @@ export function CostingOrdersPanel() {
             <tr>
               <th>订单</th>
               <th>需求数量</th>
-              <th>交付日期</th>
-              <th>生产完成情况</th>
+              <th title="交期，以及生产与交付各自进行到哪里">交付与生产</th>
               <th>核算状态</th>
               <th title="用于与成本比较的金额：约定金额已确认则采用约定金额，否则采用合同金额">结算金额</th>
               <th title="材料费与车间能源成本之和；依据齐全时即为最终数，仍缺项时会在估算毛利一列注明">成本合计</th>
@@ -137,9 +136,9 @@ export function CostingOrdersPanel() {
             </tr>
           </thead>
           <tbody>
-            {loading && !data && <tr><td className="en-empty" colSpan={9}>读取中…</td></tr>}
+            {loading && !data && <tr><td className="en-empty" colSpan={8}>读取中…</td></tr>}
             {data && items.length === 0 && (
-              <tr><td className="en-empty" colSpan={9}>无匹配订单。</td></tr>
+              <tr><td className="en-empty" colSpan={8}>无匹配订单。</td></tr>
             )}
             {items.map(item => (
               <OrderRow key={item.orderId} item={item} onDetail={() => setDetailOrderId(item.orderId)} />
@@ -149,9 +148,9 @@ export function CostingOrdersPanel() {
           {items.length > 1 && (
             <tfoot>
               <tr className="en-sum-row">
-                {/* 合并前五列：空 <td /> 在自动布局下会塌到零宽，导致合计行各列与表头错位。
+                {/* 合并前四列：空 <td /> 在自动布局下会塌到零宽，导致合计行各列与表头错位。
                     合并成一个单元格并由表头定列宽，后面的金额才会落在各自的列上。 */}
-                <td colSpan={5}>本页合计（{items.length} 单）</td>
+                <td colSpan={4}>本页合计（{items.length} 单）</td>
                 <td className="en-mono en-col-money">
                   {pageTotals.settlementN === items.length
                     ? fmtSum(pageTotals.settlement)
@@ -211,10 +210,14 @@ function OrderRow({item, onDetail}: {item: CostOrderItem; onDetail: () => void})
         <span className="en-scope-detail">{item.customerName}</span>
       </td>
       <td className="en-mono">{ton(item.requiredQuantityTon)}<span className="en-unit">吨</span></td>
-      <td className="en-mono">{item.dueDate}</td>
+      {/* 交期与生产、交付合在一格：它们回答的是同一件事「这单做到哪了」。
+          分两列时读者要先看日期、再跳到右边看进度，而两者本来要一起读。 */}
       <td>
-        {labelOf(PRODUCTION_RESULT_LABELS, item.productionResult)}
-        <span className="en-scope-detail">{labelOf(DELIVERY_RESULT_LABELS, item.deliveryResult)}</span>
+        <span className="en-mono">{item.dueDate}</span>
+        <span className="en-scope-detail">
+          {labelOf(PRODUCTION_RESULT_LABELS, item.productionResult)}
+          {' · '}{labelOf(DELIVERY_RESULT_LABELS, item.deliveryResult)}
+        </span>
       </td>
       <td>
         <span className={`en-badge ${item.accountingState === 'COMPLETED' ? 'en-badge-complete'
