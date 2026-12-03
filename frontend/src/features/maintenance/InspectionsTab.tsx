@@ -190,7 +190,7 @@ export function InspectionsTab({onRepairRequest}: {onRepairRequest?: (handoff: R
     </section>
 
     <div className="ops-two-column">
-      <section className="panel" aria-label="登记巡检">
+      <section id="inspection-form" tabIndex={-1} className="panel" aria-label="登记巡检">
         <div className="panel-heading"><div><h2>登记巡检</h2></div></div>
         <div className="ops-form">
           <div className="ops-form-row">

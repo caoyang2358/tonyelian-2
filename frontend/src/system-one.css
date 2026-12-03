@@ -1,10 +1,10 @@
 /* 系统一使用同一套操作色、文字层级与间距，业务分类色只用于识别。 */
 main[data-system="1"] {
-  --s1-ink: #19383e;
-  --s1-muted: #516971;
-  --s1-action: #15665f;
-  --s1-line: #d4e1df;
-  --s1-surface: #f3f7f7;
+  --s1-ink: #253e56;
+  --s1-muted: #62778b;
+  --s1-action: #2868a4;
+  --s1-line: #dce5ee;
+  --s1-surface: #f6f8fb;
   --s1-gap: 16px;
   --s1-radius: 10px;
   color: var(--s1-ink);
@@ -14,7 +14,7 @@ main[data-system="1"] .page-heading p { color: var(--s1-muted); font-size: 14px;
 main[data-system="1"] :is(.panel, .metric) { border-color: var(--s1-line); border-radius: var(--s1-radius); }
 main[data-system="1"] .button { font-size: 13px; }
 main[data-system="1"] :is(.button-primary, .eq-primary-button) { background: var(--s1-action); border-color: var(--s1-action); color: white; }
-main[data-system="1"] :is(.button-primary, .eq-primary-button):hover { background: #104f4b; }
+main[data-system="1"] :is(.button-primary, .eq-primary-button):hover { background: #21598c; }
 main[data-system="1"] .metric { border-top: 3px solid #538b87; }
 main[data-system="1"] .metric-value { margin-block: 6px; color: var(--s1-ink); }
 main[data-system="1"] .metric p { color: var(--s1-muted); font-size: 12px; }
@@ -30,10 +30,10 @@ main[data-system="1"] .metric p { color: var(--s1-muted); font-size: 12px; }
 .kb-section-heading { margin-bottom: 8px; }
 .kb-section-heading h3, .kb-preview-head h3 { margin: 0; font-size: 15px; }
 .knowledge-page .kb-all, .knowledge-page .kb-read { min-height: 30px; padding: 3px 8px; }
-.knowledge-page .kb-all[aria-pressed=true] { color: var(--s1-action); background: #ecf5f2; }
+.knowledge-page .kb-all[aria-pressed=true] { color: var(--s1-action); background: #edf4fb; }
 .kb-covers { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 10px; }
 [data-category] { --kb-tone: #246482; --kb-wash: #deeff5; }
-[data-category="OPERATION_MAINTENANCE"] { --kb-tone: #207064; --kb-wash: #dceee8; }
+[data-category="OPERATION_MAINTENANCE"] { --kb-tone: #207064; --kb-wash: #deeee9; }
 [data-category="COMMON_FAULT"] { --kb-tone: #955620; --kb-wash: #f8ead7; }
 [data-category="TROUBLESHOOTING"] { --kb-tone: #59538b; --kb-wash: #eae6f4; }
 [data-category="REPAIR_CASE"] { --kb-tone: #86503f; --kb-wash: #f4e5df; }
@@ -64,7 +64,7 @@ main[data-system="1"] .metric p { color: var(--s1-muted); font-size: 12px; }
 .kb-card-foot { margin: 0 14px; padding: 6px 0; border-top: 1px solid var(--s1-line); }
 .knowledge-page .kb-read { color: var(--s1-action); border: 0; background: transparent; }
 .knowledge-page .kb-preview { position: sticky; top: 12px; min-width: 0; margin: 0; padding: 0; border: 1px solid var(--s1-line); border-radius: 8px; overflow: hidden; background: #fbfdfd; }
-.kb-preview-head { color: #fff; background: #254b50; padding: 12px 16px; }
+.kb-preview-head { color: #fff; background: #284d70; padding: 12px 16px; }
 .kb-preview-body { padding: 16px; overflow-wrap: anywhere; }
 .kb-preview-body h4 { font-size: 18px; margin: 5px 0; }
 .kb-preview-body p { margin: 6px 0; }
@@ -85,7 +85,7 @@ main[data-system="1"] .metric p { color: var(--s1-muted); font-size: 12px; }
 .alert-card { text-align: left; display: grid; gap: 8px; padding: 12px 14px; min-width: 0; color: var(--s1-ink); background: white; border: 1px solid var(--s1-line); border-left: 4px solid #739196; border-radius: 8px; }
 .alert-card[data-priority=HIGH] { border-left-color: #ac783f; }
 .alert-card[data-priority=URGENT] { border-left-color: #b55d4c; }
-.alert-card:is(:hover,[aria-pressed=true]) { background: #f1f7f6; border-color: var(--s1-action); }
+.alert-card:is(:hover,[aria-pressed=true]) { background: #f4f8fc; border-color: var(--s1-action); }
 .alert-card-line, .alert-reading, .alert-card-meta, .alert-statuses { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .alert-card-line strong { font-size: 16px; }
 .alert-reading { font-size: 13px; }
