@@ -189,6 +189,14 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
       <p className="en-hint en-scope-note">
         「通用」对所有车间生效，车间未单独定价时适用；「车间专用」仅对所选车间生效，优先级高于通用价。
       </p>
+      {/* 「单价」两个字本身有歧义：可以填电费单上的目录电价，也可以填账单均价，两者差着
+          基本电费、力调电费、污水处理费等一整块固定与附加费用。页面此前没说该填哪个，
+          等于把口径留给录入人凭习惯决定——而成本是用这个数直接乘用量的，填错就是整月失真。 */}
+      <p className="en-hint en-scope-note">
+        单价填<strong>到户综合单价</strong>：当月能源费用总额 ÷ 当月用量，含基本电费、力调电费、
+        污水处理费、水资源税、超额加价等全部附加，<strong>不是目录电价</strong>。
+        只抄目录电价，基本电费等固定费用不会进入成本。
+      </p>
 
       <div className="en-match">
         <p className="en-match-title">查询指定日期适用价格</p>
@@ -259,7 +267,7 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
               <th scope="col">能源</th>
               <th scope="col">适用范围</th>
               <th scope="col">生效日期</th>
-              <th scope="col">单价</th>
+              <th scope="col" title="到户综合单价：含基本电费、力调电费、污水处理费等全部附加，不是目录电价">单价</th>
               <th scope="col">状态</th>
               <th scope="col">经办人</th>
               <th scope="col">变更原因</th>
@@ -460,7 +468,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
               onChange={event => setUnitPrice(event.target.value)} />
             {fieldErrors.unitPriceYuanPerUnit
               ? <em className="en-field-error">{fieldErrors.unitPriceYuanPerUnit}</em>
-              : <em className="en-hint">可填 0（自产或免费）；单位随能源类型自动带出。</em>}
+              : <em className="en-hint">可填 0（自产或免费）；单位自动带出。</em>}
           </label>
           <label className="en-field en-field-wide">
             <span>经办人</span>
@@ -478,10 +486,15 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
           )}
         </div>
 
+        {/* 单价怎么填放在这条全宽提示里：半宽的输入框下方只容得下一行小字，
+            塞进去会折成三行，既挤又没人读。这条提示本来就承担「保存后会发生什么」，
+            口径与后果说在一起更连贯。 */}
         <p className="en-dialog-note">
           {correcting
             ? '更正会生成一条新价格，旧价格不再适用；受影响的那段成本需要重新核算。'
             : '按用能日期起用；已经算过的历史成本仍按原价格，不会被这次新增改掉。'}
+          {' '}
+          单价填<strong>到户综合单价</strong>（当月账单总额 ÷ 用量），不要直接抄账单上的单价。
         </p>
 
         {failure && <p className="en-error" role="alert">{failure}</p>}
