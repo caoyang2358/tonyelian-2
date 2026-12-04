@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '../../components/Icon';
 import { api } from '../../lib/api';
 import type { SensorParameterSummary, SensorSummary } from '../../lib/api';
 import { MaintenanceApiError, maintenanceApi, newRequestId, toOffsetIso } from '../../lib/maintenanceApi';
 import type {
-  AlertEventDetail, AlertEventItem, AlertEventSort, HandlingRecordItem, RuleSnapshot,
+  AlertEventDetail, AlertEventItem, AlertEventSort, HandlingRecordItem, RepairTraceItem, RuleSnapshot,
 } from '../../lib/maintenanceApi';
 import {
   endReasonLabels, eventSourceLabels, eventStateLabels, formatReading, formatTime, formatUnit,
@@ -108,6 +108,11 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
   const [listError, setListError] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(true);
 
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedEvent = useRef<string | null>(null);
+  const listRequest = useRef(0);
+  const detailRequest = useRef(0);
+  const detailPanel = useRef<HTMLElement>(null);
   const [detail, setDetail] = useState<AlertEventDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -119,6 +124,7 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
   const [submitting, setSubmitting] = useState(false);
 
   const [history, setHistory] = useState<HandlingRecordItem[] | null>(null);
+  const [historyOrders, setHistoryOrders] = useState<RepairTraceItem[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyFor, setHistoryFor] = useState<string | null>(null);
 
@@ -171,6 +177,7 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
   const manualNoSensor = Boolean(manualEquipmentId) && !manualSensorsLoading && manualSensors.length === 0;
 
   const loadList = useCallback(async (targetPage = page, targetSize = pageSize) => {
+    const request = ++listRequest.current;
     setListLoading(true);
     try {
       const data = await maintenanceApi.alertEvents({
@@ -179,6 +186,15 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
         equipmentId: equipmentId || undefined,
         sort,
       }, targetPage, targetSize);
+      if (request !== listRequest.current) return;
+      if (!data.items.some(item => item.eventId === selectedEvent.current)) {
+        detailRequest.current++;
+        selectedEvent.current = null;
+        setSelectedId(null);
+        setDetail(null);
+        setDetailError(null);
+        setDetailLoading(false);
+      }
       // 页码越界（例如筛掉后当前页空了）时回到最后一页，避免空白列表
       if (data.items.length === 0 && targetPage > 1 && data.total > 0) {
         const lastPage = Math.max(1, Math.ceil(data.total / targetSize));
@@ -188,39 +204,62 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
       setTotal(data.total);
       setListError(null);
     } catch (error) {
+      if (request !== listRequest.current) return;
       setListError(error instanceof MaintenanceApiError ? error.message : '读取失败，请重试。');
     } finally {
-      setListLoading(false);
+      if (request === listRequest.current) setListLoading(false);
     }
   }, [eventState, handlingState, equipmentId, sort, page, pageSize]);
 
   useEffect(() => { void loadList(); }, [loadList]);
 
-  const openDetail = useCallback(async (eventId: string) => {
-    setDetailLoading(true);
-    setDetailError(null);
-    try {
-      setDetail(await maintenanceApi.alertEvent(eventId));
-      setHistory(null);
-      setHistoryFor(null);
-    } catch (error) {
-      setDetail(null);
-      setDetailError(error instanceof MaintenanceApiError ? error.message : '读取失败，请重试。');
-    } finally {
-      setDetailLoading(false);
-    }
-  }, []);
-
+  /** 处理历史包含人工记录与报修工单两条线：只查人工记录的话，靠工单闭环的事件会显示 0 条。 */
   const loadHistory = useCallback(async (eventId: string) => {
     try {
       const data = await maintenanceApi.handlingRecords(eventId, 1, 50);
       setHistory(data.items);
+      setHistoryOrders(data.orders ?? []);
       setHistoryTotal(data.total);
       setHistoryFor(eventId);
     } catch (error) {
       setFeedback({kind: 'error', text: error instanceof MaintenanceApiError ? error.message : '读取失败，请重试。'});
     }
   }, []);
+
+  const openDetail = useCallback(async (eventId: string) => {
+    const request = ++detailRequest.current;
+    if (selectedEvent.current !== eventId) {
+      setAction('ACKNOWLEDGED');
+      setReason('');
+      setFeedback(null);
+    }
+    selectedEvent.current = eventId;
+    setSelectedId(eventId);
+    setDetail(null);
+    setDetailLoading(true);
+    setDetailError(null);
+    try {
+      const result = await maintenanceApi.alertEvent(eventId);
+      if (request !== detailRequest.current) return;
+      setDetail(result);
+      setHistory(null);
+      setHistoryOrders([]);
+      setHistoryFor(null);
+      // 打开即带出处理历史：已结束的事件已经不能再操作，历史是唯一能看到闭环过程的入口。
+      await loadHistory(eventId);
+    } catch (error) {
+      if (request !== detailRequest.current) return;
+      setDetail(null);
+      setDetailError(error instanceof MaintenanceApiError ? error.message : '读取失败，请重试。');
+    } finally {
+      if (request === detailRequest.current) setDetailLoading(false);
+    }
+  }, [loadHistory]);
+
+  useEffect(() => {
+    const first = items?.[0];
+    if (first && !listLoading && !listError && !selectedEvent.current) void openDetail(first.eventId);
+  }, [items, listLoading, listError, openDetail]);
 
   const submitHandling = useCallback(async () => {
     if (!detail) return;
@@ -330,9 +369,7 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
       </div>
     </section>}
 
-    <section className="panel" aria-label="异常事件列表">
-      <div className="panel-heading"><div><h2>异常事件提醒<span className="panel-count">{items ? `${total} 条` : '等待读取'}</span></h2><p>一次持续异常只记一条</p></div></div>
-      <div className="filters">
+      <div className="filters alert-filterbar">
         <label className="select-field"><span>事件状态</span>
           <select value={eventState} onChange={event => {setEventState(event.target.value); setPage(1);}}>
             <option value="">全部状态</option>
@@ -353,51 +390,59 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
         <button className="button" type="button" onClick={() => {setManualOpen(open => !open); setManualFeedback(null);}}>{manualOpen ? '收起补录' : '人工补录事件'}</button>
         <button className="button" type="button" onClick={() => void loadList(page, pageSize)} disabled={listLoading}>{listLoading ? '刷新中…' : '刷新'}</button>
       </div>
+    <div className="asset-summary alert-summary" aria-label="筛选结果统计">
+      <span><Icon name="operations" size={16}/>匹配事件 <b>{items && !listError ? total : '—'}</b></span>
+      <span><Icon name="alert" size={16}/>本页紧急 <b>{!listError && items ? items.filter(item => item.priority === 'URGENT').length : '—'}</b></span>
+      <span><Icon name="clock" size={16}/>本页等待维修 <b>{!listError && items ? items.filter(item => item.repairState === 'WAITING_REPAIR').length : '—'}</b></span>
+    </div>
+    <div className="alert-workbench">
+    <section className="panel alert-index" aria-label="异常事件列表">
+      <div className="panel-heading"><div><h2>异常事件提醒<span className="panel-count">{items ? `${total} 条` : '等待读取'}</span></h2><p>一次持续异常只记一条</p></div></div>
       {listError ? <div className="state-error" role="alert"><div className="state-icon"><Icon name="alert" size={24} /></div><div><h3>暂时无法读取异常事件</h3><p>{listError}</p></div><button className="button" type="button" onClick={() => void loadList()} disabled={listLoading}>重试读取</button></div>
         : listLoading && !items ? <div className="loading-state" role="status"><span className="spinner" /><span>正在读取异常事件…</span></div>
         : items && items.length === 0 ? <div className="empty-state" role="status"><div className="empty-icon"><Icon name="operations" size={30} /></div><h3>当前没有异常事件</h3><p>该筛选条件下未查询到事件记录。</p></div>
-        : items && <div className="table-region" role="region" aria-label="异常事件表" tabIndex={0}><table>
-          <thead><tr><th className="number-column">编号</th><th>优先级</th><th>设备</th><th>测点 / 参数</th><th>超限数值</th><th>异常起始时间</th><th>来源</th><th>事件状态</th><th>处理状态</th><th>工单进度</th></tr></thead>
-          <tbody>{items.map(item => <tr key={item.eventId} className={detail?.eventId === item.eventId ? 'ops-selected' : ''} onClick={() => void openDetail(item.eventId)}>
-            <td className="row-number">{item.eventId}</td>
-            <td><span className={`ops-tag ${priorityTagClass(item.priority)}`}>{label(priorityLabels, item.priority)}</span></td>
-            <td>{item.equipmentName}</td>
-            <td>{item.sensorCode} / {parameterText(item.parameterCode, item.parameterName)}</td>
-            <td>{item.triggerValue != null
-              ? <strong className="ops-value-alert">{formatReading(item.triggerValue)} {formatUnit(item.unitCode)}</strong>
-              : <span className="missing-value">—</span>}</td>
-            <td>{formatTime(item.startedAt)}</td>
-            <td><span className={`ops-tag ${item.sourceType === 'MANUAL' ? 'ops-tag-amber' : 'ops-tag-gray'}`}>{label(eventSourceLabels, item.sourceType, '—')}</span></td>
-            <td><Tag value={item.eventState} map={eventStateLabels} /></td>
-            <td><ProcessingTag repairState={item.repairState} handlingState={item.handlingState} /></td>
-            <td>{item.repairOrderStatuses?.length
-              ? <><Tag value={item.repairOrderStatuses[0]} map={orderStatusLabels} />
-                  {item.repairOrderStatuses.length > 1 && <span className="missing-value"> 等{item.repairOrderStatuses.length}张</span>}</>
-              : <span className="missing-value">未报修</span>}</td>
-          </tr>)}</tbody>
-        </table></div>}
+        : items && <div className="alert-cards" aria-label="异常事件目录">
+            {items.map(item => <button key={item.eventId} type="button" className="alert-card"
+              data-priority={item.priority} aria-pressed={selectedId === item.eventId}
+              disabled={submitting}
+              onClick={() => {
+                void openDetail(item.eventId);
+                if (window.matchMedia('(max-width: 900px)').matches) detailPanel.current?.scrollIntoView({block: 'start'});
+              }}>
+              <span className="alert-card-line"><strong>{item.equipmentName}</strong>
+                <span className={`ops-tag ${priorityTagClass(item.priority)}`}>{label(priorityLabels, item.priority)}</span></span>
+              <span className="alert-reading"><span>{item.sensorCode} · {parameterText(item.parameterCode, item.parameterName)}</span>
+                <b>{item.triggerValue != null ? formatReading(item.triggerValue) + ' ' + formatUnit(item.unitCode) : '暂无数值'}</b></span>
+              <span className="alert-statuses"><Tag value={item.eventState} map={eventStateLabels} />
+                <ProcessingTag repairState={item.repairState} handlingState={item.handlingState} />
+                {item.repairOrderStatuses?.length ? <span>{label(orderStatusLabels,item.repairOrderStatuses[0])}{item.repairOrderStatuses.length > 1 && ` 等${item.repairOrderStatuses.length}张`}</span> : '未报修'}</span>
+              <span className="alert-card-meta">#{item.eventId} · {label(eventSourceLabels,item.sourceType,'—')}<time>{formatTime(item.startedAt)}</time></span>
+            </button>)}
+          </div>}
       {items && items.length > 0 && <Pager page={page} pageSize={pageSize} total={total} unit="条"
         onPage={next => setPage(next)} onPageSize={size => {setPageSize(size); setPage(1);}} />}
-      <div className="table-footer"><span role="status">点击行查看详情并发起人工处理</span><span><Icon name="clock" size={14} />{items ? `共 ${total} 条` : '等待读取'}</span></div>
     </section>
 
-    <div className="ops-two-column">
-      <section className="panel" aria-label="事件详情">
+    <div className="alert-detail-stack">
+      <section ref={detailPanel} className="panel" aria-label="事件详情">
         <div className="panel-heading"><div><h2>事件详情</h2></div></div>
         {detailLoading ? <div className="loading-state"><span className="spinner" /><span>正在读取详情…</span></div>
           : detailError ? <div className="state-error" role="alert"><div className="state-icon"><Icon name="alert" size={24} /></div><div><h3>无法读取事件详情</h3><p>{detailError}</p></div></div>
           : detail ? <div className="ops-detail">
-            <div className="ops-detail-row"><dt>当前状态</dt><dd>
-              <span className={`ops-tag ${priorityTagClass(detail.priority)}`}>优先级 {label(priorityLabels, detail.priority)}</span>
-              <Tag value={detail.eventState} map={eventStateLabels} />
-              <ProcessingTag repairState={detail.repairState} handlingState={detail.handlingState} />
-            </dd></div>
-            <dl>
-              <div><dt>设备</dt><dd><strong>{detail.equipmentName}</strong></dd></div>
-              <div><dt>测点</dt><dd>{detail.sensorCode}</dd></div>
-              <div><dt>参数</dt><dd>{parameterText(detail.parameterCode, detail.parameterName)}</dd></div>
-              <div><dt>触发数值</dt><dd><strong className="ops-value-alert">{formatReading(detail.triggerValue)} {formatUnit(detail.unitCode)}</strong></dd></div>
+            <header className="alert-identity">
+              <span><Icon name="alert" size={21}/></span>
+              <div><h3>{detail.equipmentName}</h3><p>{detail.sensorCode} · {parameterText(detail.parameterCode, detail.parameterName)}</p></div>
+            </header>
+            <dl className="alert-evidence">
+              <div><dt>触发数值</dt><dd><strong>{formatReading(detail.triggerValue)}</strong> {formatUnit(detail.unitCode)}</dd></div>
               <div><dt>报警阈值</dt><dd>{thresholdText(detail.ruleSnapshot, detail.unitCode)}</dd></div>
+            </dl>
+            <dl>
+              <div><dt>当前状态</dt><dd>
+                <span className={`ops-tag ${priorityTagClass(detail.priority)}`}>优先级 {label(priorityLabels, detail.priority)}</span>
+                <Tag value={detail.eventState} map={eventStateLabels} />
+                <ProcessingTag repairState={detail.repairState} handlingState={detail.handlingState} />
+              </dd></div>
               <div><dt>触发时间</dt><dd>{formatTime(detail.triggeredAt)}</dd></div>
               <div><dt>开始 / 恢复 / 结束</dt><dd>{formatTime(detail.startedAt)} / {formatTime(detail.recoveredAt)} / {formatTime(detail.endedAt)}</dd></div>
               <div><dt>结束原因</dt><dd>{label(endReasonLabels, detail.endReason)}</dd></div>
@@ -416,49 +461,71 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
                 : <span className="missing-value">尚未报修</span>}</dd></div>
             </dl>
             <div className="ops-form-actions">
-              {onRepairRequest && <button className="button button-primary" type="button"
+              {/* 报修按钮只在「没报修过」时出现：已经在维修流程里、或已经有结案工单的事件再报一次就是重复建单。 */}
+              {onRepairRequest && detail.repairState === 'NONE' && <button className="button button-primary" type="button"
                 onClick={() => onRepairRequest({
                   sourceType: 'ALERT_EVENT', sourceId: detail.eventId, equipmentId: detail.equipmentId,
                   summary: `事件 #${detail.eventId}｜${detail.equipmentName}｜${formatReading(detail.triggerValue)}${formatUnit(detail.unitCode)}｜${formatTime(detail.triggeredAt)}`,
                 })}>
                 就此事件报修
               </button>}
-              <button className="button" type="button" onClick={() => void loadHistory(detail.eventId)}>查看处理历史</button>
+              <button className="button" type="button" onClick={() => void loadHistory(detail.eventId)}>刷新处理历史</button>
             </div>
           </div>
-          : <div className="empty-state"><div className="empty-icon"><Icon name="operations" size={30} /></div><h3>尚未选择事件</h3><p>在上方列表点击任意一行查看触发证据。</p></div>}
+          : <div className="empty-state"><div className="empty-icon"><Icon name="operations" size={30} /></div><h3>尚未选择事件</h3><p>选择异常事件卡片，查看触发数值与当时的报警阈值。</p></div>}
       </section>
 
-      <section className="panel" aria-label="人工处理">
+      {detail && <section className="panel" aria-label="人工处理">
         <div className="panel-heading"><div><h2>人工处理</h2><p>对告警表态，不改设备与工单</p></div></div>
-        {detail ? <div className="ops-form">
-          <p className="ops-form-context">事件 <strong>#{detail.eventId}</strong> · {detail.equipmentName}</p>
-          {detail.repairOrders.some(order => order.status !== 'COMPLETED' && order.status !== 'CLOSED') &&
-            <p className="ops-feedback-hint">该事件已报修，工单正在流程中。已经有人接手，这里不登记也可以；
-              只有"判断不需要修"或"确认已阅"时才用这里留痕。</p>}
-          <div className="ops-form-row">
-            <label className="select-field"><span>处理动作</span>
-              <select value={action} onChange={event => setAction(event.target.value)}>
-                <option value="ACKNOWLEDGED">已知悉</option>
-                <option value="DEFER_REPAIR">暂不报修</option>
-              </select></label>
-            <label className="select-field"><span>经办人</span>
-              <input value={operator} onChange={event => setOperator(event.target.value)} size={8} placeholder="请填写姓名" /></label>
-          </div>
-          <label className="ops-text-field"><span>处理原因（必填）</span>
-            <textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder="例如：已通知当班班组现场确认" /></label>
-          <div className="ops-form-actions">
-            <button className="button button-primary" type="button" onClick={() => void submitHandling()} disabled={submitting}>{submitting ? '提交中…' : '提交处理记录'}</button>
-          </div>
-          {feedback && <p className={feedback.kind === 'ok' ? 'ops-feedback-ok' : 'ops-feedback-error'} role={feedback.kind === 'ok' ? 'status' : 'alert'}>{feedback.text}</p>}
-          {historyFor === detail.eventId && history && <div className="ops-history">
-            <h3>处理历史（{history.length} 条{historyTotal > history.length ? `，仅显示前 ${history.length} 条` : ''}）</h3>
-            {history.length === 0 ? <p className="missing-value">该事件还没有人工处理记录。</p> : <table><thead><tr><th>动作</th><th>原因</th><th>经办人</th><th>时间</th></tr></thead>
-              <tbody>{history.map(record => <tr key={record.handlingRecordId}><td><Tag value={record.action} map={handlingStateLabels} /></td><td>{record.reason}</td><td>{record.operatorName}</td><td>{formatTime(record.recordedAt)}</td></tr>)}</tbody></table>}
+        {detail.eventState !== 'ONGOING'
+          ? <div className="ops-detail"><p className="ops-feedback-hint">
+              该事件已结束（{label(endReasonLabels, detail.endReason)}，{formatTime(detail.endedAt)}），
+              处理流程已关闭，不能再登记人工处理；处置过程见下方「处理历史」。
+            </p></div>
+          : <div className="ops-form">
+            <p className="ops-form-context">事件 <strong>#{detail.eventId}</strong> · {detail.equipmentName}</p>
+            {detail.repairOrders.some(order => order.status !== 'COMPLETED' && order.status !== 'CLOSED') &&
+              <p className="ops-feedback-hint">该事件已报修，工单正在流程中。已经有人接手，这里不登记也可以；
+                只有"判断不需要修"或"确认已阅"时才用这里留痕。</p>}
+            <div className="ops-form-row">
+              <label className="select-field"><span>处理动作</span>
+                <select value={action} onChange={event => setAction(event.target.value)}>
+                  <option value="ACKNOWLEDGED">已知悉</option>
+                  <option value="DEFER_REPAIR">暂不报修</option>
+                </select></label>
+              <label className="select-field"><span>经办人</span>
+                <input value={operator} onChange={event => setOperator(event.target.value)} size={8} placeholder="请填写姓名" /></label>
+            </div>
+            <label className="ops-text-field"><span>处理原因（必填）</span>
+              <textarea rows={3} value={reason} onChange={event => setReason(event.target.value)} placeholder="例如：已通知当班班组现场确认" /></label>
+            <div className="ops-form-actions">
+              <button className="button button-primary" type="button" onClick={() => void submitHandling()} disabled={submitting}>{submitting ? '提交中…' : '提交处理记录'}</button>
+            </div>
+            {feedback && <p className={feedback.kind === 'ok' ? 'ops-feedback-ok' : 'ops-feedback-error'} role={feedback.kind === 'ok' ? 'status' : 'alert'}>{feedback.text}</p>}
           </div>}
-        </div>
-        : <div className="empty-state"><div className="empty-icon"><Icon name="check" size={28} /></div><h3>选择事件后可处理</h3><p>在这里登记"已阅"或"暂不报修"；需要维修请用左侧「就此事件报修」。</p></div>}
-      </section>
+        {historyFor === detail.eventId && history && <div className="ops-history">
+          <h3>处理历史（工单 {historyOrders.length} 张 · 人工记录 {history.length} 条{historyTotal > history.length ? `，仅显示前 ${history.length} 条` : ''}）</h3>
+          {historyOrders.length > 0 && <div className="ops-history-orders">
+            {historyOrders.map(order => <div className="ops-history-order" key={order.repairOrderId}>
+              <div><strong>{order.orderNo}</strong> <Tag value={order.status} map={orderStatusLabels} /></div>
+              <p>
+                报修 {order.reporterName || '—'} · {order.reportedAt ? formatTime(order.reportedAt) : '—'}
+                {order.completedAt ? ` → 完成 ${formatTime(order.completedAt)}` : ' → 尚未结束'}
+              </p>
+            </div>)}
+          </div>}
+          {history.length > 0 && <div className="ops-history-orders" style={{marginTop: historyOrders.length ? 8 : 0}}>
+            {history.map(record => <div className="ops-history-order" key={record.handlingRecordId}>
+              <div><Tag value={record.action} map={handlingStateLabels} /></div>
+              <p>{record.reason}</p>
+              <p className="missing-value">{record.operatorName} · {formatTime(record.recordedAt)}</p>
+            </div>)}
+          </div>}
+          {history.length === 0 && historyOrders.length === 0 &&
+            <p className="missing-value">该事件既没有人工处理记录，也没有报修工单。</p>}
+        </div>}
+      </section>}
+    </div>
     </div>
   </>;
 }

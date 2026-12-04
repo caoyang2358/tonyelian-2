@@ -317,7 +317,7 @@ export function OrdersTab({handoff, onHandoffApplied}: {handoff?: RepairHandoff 
   const rows = detail ? snapshotRows(detail.sourceSnapshot) : [];
 
   return <>
-    <section className="panel" aria-label="新建报修工单">
+    <section id="repair-form" tabIndex={-1} className="panel" aria-label="新建报修工单">
       <div className="panel-heading"><div><h2>新建报修工单</h2><p>建单即提交，直接进入待审核</p></div></div>
       <div className="ops-form">
         <div className="ops-form-row">

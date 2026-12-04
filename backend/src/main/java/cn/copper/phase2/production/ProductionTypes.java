@@ -34,6 +34,10 @@ public final class ProductionTypes {
     public static final String SOURCE_PLANNED = "PLANNED";
     public static final String SOURCE_UNPLANNED = "UNPLANNED";
 
+    /** 任务来源：计划内任务挂在计划下，计划外任务独立存在（plan_id 为空）。 */
+    public static final String ORIGIN_PLANNED = "PLANNED";
+    public static final String ORIGIN_UNPLANNED = "UNPLANNED";
+
     public static final String EXEC_NOT_STARTED = "NOT_STARTED";
     public static final String EXEC_IN_PROGRESS = "IN_PROGRESS";
     public static final String EXEC_STOPPED = "STOPPED";

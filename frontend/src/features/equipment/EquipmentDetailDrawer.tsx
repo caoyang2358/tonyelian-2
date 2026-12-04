@@ -1,3 +1,4 @@
+import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { ChangeLogItem, EquipmentDetail, ReferenceData } from '../../lib/api';
@@ -66,20 +67,6 @@ function ProfileTab({detail, options}: {detail: EquipmentDetail; options: Refere
   const missing = detail.missingFields.map(field => FIELD_LABELS[field] ?? field);
   const alreadyStopped = profile.managementStatus === 'STOPPED' || profile.managementStatus === 'SCRAPPED';
   return <>
-    {missing.length > 0 && <div className="eq-notice">
-      <span>!</span>
-      <div><strong>档案待补充</strong><br />{missing.join('、')} 尚未填写，补齐后才能进入完整业务流程。</div>
-    </div>}
-    {!detail.deletion.allowed && detail.deletion.blockers.length > 0 && <div className="eq-notice is-blocked">
-      <span>×</span>
-      <div><strong>不能删除，仍有业务关联</strong>
-        <ul>{detail.deletion.blockers.map(blocker => <li key={blocker.type}>{blocker.message}</li>)}</ul>
-        <div>{alreadyStopped
-          ? `该设备已是「${statusName}」，历史关联按原样保留、不再参与新业务；如需彻底移除，须先清理上述关联。`
-          : '如需停用，请改用编辑档案调整管理状态。'}</div>
-      </div>
-    </div>}
-
     <section className="eq-section">
       <h3 className="eq-section-title">设备身份</h3>
       <dl className="eq-grid">
@@ -130,6 +117,20 @@ function ProfileTab({detail, options}: {detail: EquipmentDetail; options: Refere
           </tr>)}</tbody>
         </table>}
     </section>
+    {missing.length > 0 && <div className="eq-notice">
+      <span>!</span>
+      <div><strong>档案待补充</strong><br />{missing.join('、')} 尚未填写，补齐后才能进入完整业务流程。</div>
+    </div>}
+    {!detail.deletion.allowed && detail.deletion.blockers.length > 0 && <div className="eq-notice is-blocked">
+      <span>×</span>
+      <div><strong>不能删除，仍有业务关联</strong>
+        <ul>{detail.deletion.blockers.map(blocker => <li key={blocker.type}>{blocker.message}</li>)}</ul>
+        <div>{alreadyStopped
+          ? `该设备已是「${statusName}」，历史关联按原样保留、不再参与新业务；如需彻底移除，须先清理上述关联。`
+          : '如需停用，请改用编辑档案调整管理状态。'}</div>
+      </div>
+    </div>}
+
   </>;
 }
 
@@ -193,6 +194,7 @@ function ChangesTab({equipmentId, refreshToken}: {equipmentId: string; refreshTo
 }
 
 export interface DrawerProps {
+  inline?: boolean;
   equipmentId: string;
   options: ReferenceData | null;
   refreshToken: number;
@@ -202,7 +204,7 @@ export interface DrawerProps {
   onDeleted: (detail: EquipmentDetail) => void;
 }
 
-export function EquipmentDetailDrawer({equipmentId, options, refreshToken, onClose, onEdit, onDeleted}: DrawerProps) {
+export function EquipmentDetailDrawer({inline = false, equipmentId, options, refreshToken, onClose, onEdit, onDeleted}: DrawerProps) {
   const [detail, setDetail] = useState<EquipmentDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -232,6 +234,7 @@ export function EquipmentDetailDrawer({equipmentId, options, refreshToken, onClo
 
   useEffect(() => { closeRef.current?.focus(); }, []);
   useEffect(() => {
+    if (inline && !confirming) return;
     const {body, documentElement} = document;
     const previousOverflow = body.style.overflow;
     const previousPadding = body.style.paddingRight;
@@ -252,7 +255,7 @@ export function EquipmentDetailDrawer({equipmentId, options, refreshToken, onClo
       body.style.paddingRight = previousPadding;
       document.removeEventListener('keydown', onKey);
     };
-  }, [onClose, confirming, deleting]);
+  }, [onClose, confirming, deleting, inline]);
 
   const openConfirm = () => {
     setRequestId(newRequestId());
@@ -294,12 +297,14 @@ export function EquipmentDetailDrawer({equipmentId, options, refreshToken, onClo
       });
   };
 
-  return <div className="eq-overlay" role="presentation" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <aside className="eq-drawer" role="dialog" aria-modal="true" aria-labelledby="eq-drawer-title">
+  const titleId = inline ? 'asset-profile-title' : 'eq-drawer-title';
+  return <div className={inline ? 'asset-profile' : 'eq-overlay'} onClick={event => { if (!inline && event.target === event.currentTarget) onClose(); }}>
+    <aside className="eq-drawer" role={inline ? 'region' : 'dialog'} aria-modal={inline ? undefined : true} aria-labelledby={titleId}>
       <div className="eq-drawer-head">
-        <span className="eq-code">{detail?.code ?? equipmentId}</span>
-        <h2 id="eq-drawer-title">{detail?.name ?? '设备详情'}</h2>
-        <button ref={closeRef} type="button" className="eq-drawer-close" onClick={onClose} aria-label="关闭详情">×</button>
+        {inline && <span className="asset-profile-symbol"><EquipmentGlyph typeCode={detail?.profile.typeCode} size={44}/></span>}
+        <h2 id={titleId}>{detail?.name ?? '设备详情'}</h2>
+        <span className="eq-code">{detail?.code ?? equipmentId}{inline && detail && ' · ' + detail.workshopName}</span>
+        {!inline && <button ref={closeRef} type="button" className="eq-drawer-close" onClick={onClose} aria-label="关闭详情">×</button>}
         <div className="eq-tabs" role="tablist" aria-label="设备详情分栏">
           <button type="button" className="eq-tab" role="tab" aria-selected={tab === 'profile'} onClick={() => setTab('profile')}>档案信息</button>
           <button type="button" className="eq-tab" role="tab" aria-selected={tab === 'sensors'} onClick={() => setTab('sensors')}>测点</button>

@@ -11,14 +11,14 @@ import { EquipmentSelect, Tip, useWorkshopOptions } from './shared';
 const DURATION_FULL_SCALE = 2 * 60 * 60;
 
 const volumeMeta = [
-  {key: 'inspection', label: '巡检次数', color: '#6f9f8a', caliberKey: 'inspectionCount'},
+  {key: 'inspection', label: '巡检次数', color: '#2868a4', caliberKey: 'inspectionCount'},
   {key: 'alert', label: '异常事件', color: '#b5694a', caliberKey: 'alertEventCount'},
   {key: 'pending', label: '维修待办', color: '#c2a04a', caliberKey: 'pendingRepairCount'},
-  {key: 'completed', label: '完成工单', color: '#9fbd6f', caliberKey: 'completedRepairCount'},
+  {key: 'completed', label: '完成工单', color: '#527da5', caliberKey: 'completedRepairCount'},
 ] as const;
 
 const bucketMeta = [
-  {key: 'within30Minutes', label: '30 分钟以内', color: '#5b8f6f'},
+  {key: 'within30Minutes', label: '30 分钟以内', color: '#2868a4'},
   {key: 'within2Hours', label: '30 分钟~2 小时', color: '#c2a04a'},
   {key: 'over2Hours', label: '超过 2 小时', color: '#b5694a'},
 ] as const;
@@ -26,7 +26,7 @@ const bucketMeta = [
 const deadlineMeta = [
   {key: 'dueSoon', label: '临期', color: '#c2a04a'},
   {key: 'expired', label: '已超期', color: '#b5694a'},
-  {key: 'missing', label: '待补资料', color: '#9aa79a'},
+  {key: 'missing', label: '待补资料', color: '#71839a'},
 ] as const;
 
 /** 明细行最多展示几条，剩下的引导去设备档案的期限面板看全量。 */

@@ -94,7 +94,11 @@ public final class CostEngine {
      * @param allocatedTon 有效归属量（已扣除释放回公共的部分）
      */
     public record FinishedAllocationFact(long allocationId, long orderId, long materialId,
-                                         long outputId, BigDecimal allocatedTon) {
+                                         long outputId, BigDecimal allocatedTon, Long deliveryMovementId) {
+        public FinishedAllocationFact(long allocationId, long orderId, long materialId,
+                                      long outputId, BigDecimal allocatedTon) {
+            this(allocationId, orderId, materialId, outputId, allocatedTon, null);
+        }
     }
 
     /** 一次铜丝产出入库的估值结果，用于按归属重量拆成本。 */
@@ -324,7 +328,7 @@ public final class CostEngine {
 
                 // 铜丝产出入库的本次估值留一份：成品归属要按「归属重量 ÷ 本次合格量」拆它的成本。
                 if (valued.direction() == StockValuation.Direction.IN
-                        && material != null && material.kind() == Kind.WIRE) {
+                        && material != null && (material.kind() == Kind.WIRE || material.kind() == Kind.ROD)) {
                     OutputFact output = outputByMovement.get(movement.movementId());
                     if (output != null) {
                         BigDecimal receiptEnergy = wireEnergyYuan(output, handoverById,
@@ -366,10 +370,25 @@ public final class CostEngine {
                     materialComplete, result.missingItems()));
         }
 
+        Map<Long, LedgerDraft> deliveries = new java.util.HashMap<>();
+        for (var material : results) for (var row : material.ledger())
+            if (CostModels.ENTRY_DELIVERY.equals(row.entryType())) deliveries.put(row.movementId(), row);
+
         // 成品直接归属：把该次产出入库成本按归属重量比例带入订单。
         // 表上 CHECK 要求 PUBLIC_FINISHED 必须引用成本流水，所以这里存产出入库的 movementId，
         // 由写入端回填成 stock_cost_ledger_id；归属只转成本份额，不再生成实物入库。
         for (FinishedAllocationFact fact : finishedAllocations) {
+            if (fact.deliveryMovementId() != null) {
+                var row = deliveries.get(fact.deliveryMovementId());
+                if (row != null && row.quantityTon().signum() > 0) {
+                    BigDecimal amount = CostModels.amount(row.costDeltaYuan().abs()
+                            .multiply(fact.allocatedTon()).divide(row.quantityTon(), 12, RoundingMode.HALF_UP));
+                    orderDrafts.add(new OrderDraft(fact.orderId(), CostModels.ITEM_PUBLIC_FINISHED,
+                            "DELIVERY:" + fact.allocationId(), row.businessDate(),
+                            row.movementId(), null, amount, row.missingItems()));
+                }
+                continue;
+            }
             WireReceipt receipt = wireReceiptByOutput.get(fact.outputId());
             if (receipt == null || receipt.quantityTon() == null || receipt.quantityTon().signum() <= 0) {
                 // 找不到对应的产出入库估值：留给 ordersWithUncoveredDirectOutput 报缺项，
@@ -489,7 +508,7 @@ public final class CostEngine {
         return switch (movement.movementType()) {
             case "OPENING" -> inWithRegisteredCost(movement, key, quantity,
                     CostModels.CODE_OPENING_COST_MISSING);
-            case "PLATE_RECEIPT" -> inWithRegisteredCost(movement, key, quantity,
+            case "PLATE_RECEIPT", "PURCHASE_RECEIPT", "OTHER_RECEIPT" -> inWithRegisteredCost(movement, key, quantity,
                     CostModels.CODE_RECEIPT_AMOUNT_MISSING);
             case "PRODUCTION_RECEIPT" -> productionReceipt(key, quantity, movement, material, groups,
                     outputByMovement, handoverById, rodUnitCostByMovement,
@@ -680,8 +699,8 @@ public final class CostEngine {
     private static String entryType(Movement movement) {
         return switch (movement.movementType()) {
             case "OPENING" -> CostModels.ENTRY_OPENING;
-            case "PLATE_RECEIPT", "PRODUCTION_RECEIPT" -> CostModels.ENTRY_RECEIPT;
-            case "PRODUCTION_ISSUE" -> CostModels.ENTRY_ISSUE;
+            case "PLATE_RECEIPT", "PRODUCTION_RECEIPT", "PURCHASE_RECEIPT", "OTHER_RECEIPT" -> CostModels.ENTRY_RECEIPT;
+            case "PRODUCTION_ISSUE", "OTHER_ISSUE" -> CostModels.ENTRY_ISSUE;
             case "DELIVERY" -> CostModels.ENTRY_DELIVERY;
             case "CORRECTION" -> CostModels.ENTRY_CORRECTION;
             default -> CostModels.ENTRY_CORRECTION;

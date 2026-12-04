@@ -72,7 +72,7 @@ const clickText = text => evaluate(
 
 await send('Page.navigate', {url: 'http://127.0.0.1:5174/'});
 await sleep(3500);
-check('列表页已渲染出设备行', await evaluate(`document.querySelectorAll('tbody tr').length`) > 0);
+check('设备目录已显示设备', await evaluate(`document.querySelectorAll('.asset-entry').length`) > 0);
 
 await clickText('期限提醒');
 await sleep(2200);

@@ -4,6 +4,7 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
@@ -94,6 +95,18 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(ErrorCode.VALIDATION_ERROR.status())
                 .body(ApiResponse.<Object>error(ErrorCode.VALIDATION_ERROR.name(),
                         "提交内容不符合数据约束，请检查必填项与取值范围。", Map.of()));
+    }
+
+    /**
+     * 并发写入撞车（行锁等待超时或死锁回滚）不是数据库故障，不能报「服务未就绪」。
+     * 事务已回滚、数据没有写脏，告诉调用方重试即可。
+     */
+    @ExceptionHandler(CannotAcquireLockException.class)
+    public ResponseEntity<ApiResponse<Object>> concurrentWrite(CannotAcquireLockException error) {
+        LOG.warn("Concurrent write conflict; type={}", error.getClass().getSimpleName());
+        return ResponseEntity.status(ErrorCode.STATE_CONFLICT.status())
+                .body(ApiResponse.<Object>error(ErrorCode.STATE_CONFLICT.name(),
+                        "这条数据正在被其他操作修改，请稍后重试。", null));
     }
 
     @ExceptionHandler(DataAccessException.class)

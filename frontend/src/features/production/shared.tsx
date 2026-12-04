@@ -8,10 +8,7 @@ export interface SaveFeedback {
 }
 
 export function SaveFeedback({feedback}: {feedback: SaveFeedback}) {
-  return <div className={feedback.ok ? 'state-error' : 'state-error'}
-    style={feedback.ok
-      ? {borderColor: '#cfe0c6', background: '#f4f9ee', color: '#4c7034'}
-      : undefined}>
+  return <div className={feedback.ok ? 'state-success' : 'state-error'}>
     <p style={{margin: 0}}>{feedback.ok ? '✓ ' : '⚠ '}{feedback.message}</p>
     {formatFields(feedback.fields)}
   </div>;

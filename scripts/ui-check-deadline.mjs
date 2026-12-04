@@ -68,7 +68,7 @@ async function pick(selectIndex, value) {
 
 await send('Page.navigate', {url: 'http://127.0.0.1:5174/'});
 await sleep(3500);
-check('列表页已渲染出设备行', await evaluate(`document.querySelectorAll('tbody tr').length`) > 0);
+check('设备目录已显示设备', await evaluate(`document.querySelectorAll('.asset-entry').length`) > 0);
 
 const hasButton = await evaluate(
   `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '期限提醒')`);
@@ -83,7 +83,7 @@ check('点击后打开期限面板', title === '期限提醒', title);
 const rows = await evaluate(`document.querySelectorAll('.eq-dl-item').length`);
 check('面板列出期限行', rows > 0, `实际 ${rows} 行`);
 
-const headText = await evaluate(`document.querySelector('.eq-drawer-head')?.innerText ?? ''`);
+const headText = await evaluate(`document.querySelector('.eq-dl-drawer .eq-drawer-head')?.innerText ?? ''`);
 check('头部显示总条数', /共\s*\d+\s*条/.test(headText), headText.slice(0, 120));
 
 const body = await evaluate(`document.querySelector('.eq-dl-drawer .eq-drawer-body')?.innerText ?? ''`);

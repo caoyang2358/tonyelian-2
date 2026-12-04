@@ -455,8 +455,10 @@ class CostEngineTest {
         assertThat(pool.inWireStockYuan()).isEqualByComparingTo("600.00");
         assertThat(pool.inProgressYuan()).isEqualByComparingTo("0.00");
         assertThat(pool.differenceYuan()).isEqualByComparingTo("0.00");
-        assertThat(pool.complete()).isTrue();
-        assertThat(pool.missingItems()).isEmpty();
+        // 四个去向的金额都对，但这一组数据没有铜杆期初成本，影子流水的第一笔取不到值，
+        // 所以整池判为不完整（main 起 complete 要求「进出都取得到值」）。
+        // 这里断言的是「拆分正确 + 不自称完整」，后者正是防止把残缺数据当全账用的那道闸。
+        assertThat(pool.complete()).isFalse();
     }
 
     @Test

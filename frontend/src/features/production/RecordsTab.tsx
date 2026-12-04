@@ -1,4 +1,4 @@
-import {useCallback, useState, type ReactNode} from 'react';
+import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {useResource} from '../../lib/useResource';
 import {
   RECORD_TYPES, RECORD_TYPE_LABELS, fetchDayStatus, fetchRecordDetail, fetchRecords,
@@ -7,30 +7,24 @@ import {
 } from '../../lib/productionApi';
 import {SaveFeedback, errorFeedback, workshopName} from './shared';
 import {MATERIAL_LABELS} from './TasksTab';
-import {today} from '../../lib/dataClock';
 
-/**
- * 从别的页面带着条件跳进来时用的入参。
- *
- * <p>只用于首次挂载：进来之后车间、日期都是用户自己的了，不再被外部覆盖——
- * 否则用户刚改完筛选，一次后台刷新就会把它弹回去。</p>
- */
-export interface RecordsSeed {
-  workshopId: string;
-  actualDate: string;
-  /** 直接展开「核对当日记录」，省掉「进来一次、再点一次」的两步。 */
-  openDayCheck?: boolean;
-}
+const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
 
-export function RecordsTab({initial}: {initial?: RecordsSeed} = {}) {
-  const [actualFrom, setActualFrom] = useState(initial?.actualDate ?? today());
-  const [actualTo, setActualTo] = useState(initial?.actualDate ?? today());
-  const [workshopId, setWorkshopId] = useState(initial?.workshopId ?? '');
+/** 默认区间起点：最近 30 天，避免没登记的日期一打开就是空表。 */
+const defaultFrom = () => {
+  const date = new Date();
+  date.setDate(date.getDate() - 29);
+  return date.toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+};
+
+export function RecordsTab() {
+  const [actualFrom, setActualFrom] = useState(defaultFrom);
+  const [actualTo, setActualTo] = useState(today);
+  const [workshopId, setWorkshopId] = useState('');
   const [recordType, setRecordType] = useState('');
   const [source, setSource] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [unplannedOpen, setUnplannedOpen] = useState(false);
-  const [dayCheckOpen, setDayCheckOpen] = useState(Boolean(initial?.openDayCheck));
+  const [dayCheckOpen, setDayCheckOpen] = useState(false);
   const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
 
   const load = useCallback((signal: AbortSignal) => fetchRecords({
@@ -82,10 +76,7 @@ export function RecordsTab({initial}: {initial?: RecordsSeed} = {}) {
       </div>
         <div style={{display: 'flex', gap: 8}}>
           <button type="button" className="button" onClick={() => {
-            setUnplannedOpen(value => !value); setDayCheckOpen(false); setFeedback(null);
-          }}>计划外生产</button>
-          <button type="button" className="button" onClick={() => {
-            setDayCheckOpen(value => !value); setUnplannedOpen(false); setFeedback(null);
+            setDayCheckOpen(value => !value); setFeedback(null);
           }}>核对当日记录</button>
         </div>
       </div>
@@ -133,10 +124,8 @@ export function RecordsTab({initial}: {initial?: RecordsSeed} = {}) {
         </tbody>
       </table></div>
     </section>
-    {unplannedOpen && <UnplannedPanel onClose={() => setUnplannedOpen(false)}
-      onSaved={message => {setUnplannedOpen(false); setFeedback({ok: true, message}); records.reload();}}/>}
     {dayCheckOpen && <DayCheckPanel onClose={() => setDayCheckOpen(false)}
-      workshopId={workshopId} actualDate={actualTo}/>}
+      workshopId={workshopId} initialDate={actualTo}/>}
     {feedback && <SaveFeedback feedback={feedback}/>}
   </>;
 }
@@ -172,8 +161,10 @@ function TimelineRow({item, executions = [], expandedKey, onExecutionToggle, exp
       <td>{item.recordedAt?.replace('T', ' ').slice(0, 16) ?? '—'}</td>
       <td>{workshopName(item.workshopId)}</td>
       <td>{item.voidedAt ? <span className="ops-tag ops-tag-red">已作废</span> : quantity}</td>
-      <td><span className={`ops-tag ${item.source === 'UNPLANNED' ? 'ops-tag-amber' : 'ops-tag-blue'}`}>
-        {item.source === 'UNPLANNED' ? '计划外' : '计划内'}</span></td>
+      <td>{item.recordType === 'NO_OUTPUT'
+        ? <span style={{color: '#9aa294'}}>—</span>
+        : <span className={`ops-tag ${item.source === 'UNPLANNED' ? 'ops-tag-amber' : 'ops-tag-blue'}`}>
+          {item.source === 'UNPLANNED' ? '计划外' : '计划内'}</span>}</td>
       <td>{item.operatorName}</td>
     </tr>
     {expanded && <tr><td colSpan={7} style={{height: 'auto'}}>
@@ -242,6 +233,20 @@ function RecordDetailInline({recordType, recordId, onReload}:
     {data.allocations?.length ? <p style={{fontSize: 11, color: '#5c6b57', margin: '4px 0'}}>
       订单归属：{data.allocations.map(a => `${a.orderNo} ${a.quantityTon} 吨`).join('、')}
     </p> : null}
+    {data.rejectedMovement && <p style={{fontSize: 11, color: '#5c6b57', margin: '4px 0'}}>
+      不合格回库：流水 <b>#{data.rejectedMovement.movementId}</b> ·
+      {' '}{MATERIAL_LABELS[data.rejectedMovement.materialId ?? ''] ?? '原料'}
+      {' '}{Number(data.rejectedMovement.quantityDeltaTon) > 0 ? '+' : ''}
+      {data.rejectedMovement.quantityDeltaTon} 吨
+      {data.current?.workshopId != null ? ` · ${workshopName(String(data.current.workshopId))}` : ''}
+      {' · '}{data.rejectedMovement.businessDate}
+    </p>}
+    {data.movement && <p style={{fontSize: 11, color: '#5c6b57', margin: '4px 0'}}>
+      成品入库：流水 <b>#{data.movement.movementId}</b> ·
+      {' '}{MATERIAL_LABELS[data.movement.materialId ?? ''] ?? '成品'}
+      {' '}{Number(data.movement.quantityDeltaTon) > 0 ? '+' : ''}
+      {data.movement.quantityDeltaTon} 吨 · {data.movement.businessDate}
+    </p>}
     {data.handoverState && <p style={{fontSize: 11, color: '#5c6b57', margin: '4px 0'}}>
       交接状态：{HANDOVER_STATE_LABELS[data.handoverState] ?? data.handoverState}
       {data.errorRate ? ` · 误差率 ${(Number(data.errorRate) * 100).toFixed(2)}%` : ''}
@@ -251,7 +256,7 @@ function RecordDetailInline({recordType, recordId, onReload}:
       {data.corrections.length > 0 && <>　最近：{data.corrections[0].operatorName} ·
         {data.corrections[0].reason ?? '（无原因记录）'}</>}
     </p>
-    <HandoverReceiveInline recordId={recordId}
+    <HandoverReceiveInline recordId={recordId} version={data.version}
       pending={recordType === 'ROD_HANDOVER' && (data as RecordDetailPayload).handoverState === 'PENDING_RECEIPT'}/>
     {recordType === 'PLATE_INPUT'
       && data.missingItems.some(text => text.includes('材料金额'))
@@ -312,8 +317,8 @@ function PlateAmountInline({recordId, version}: {recordId: string; version: numb
 }
 
 /** 待接收交接的补录接收入口（S2-R11）。 */
-function HandoverReceiveInline({recordId, pending}: {
-  recordId: string; pending: boolean;
+function HandoverReceiveInline({recordId, version, pending}: {
+  recordId: string; version: number; pending: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -326,7 +331,7 @@ function HandoverReceiveInline({recordId, pending}: {
     try {
       await postProduction(`/api/v1/production/rod-handovers/${recordId}/corrections`, {
         requestId: newRequestId(), operatorName: String(data.get('operatorName') || '系统管理员'),
-        expectedVersion: 0,
+        expectedVersion: version,
         receivedQuantityTon: String(data.get('receivedQuantityTon') ?? ''),
         receivedAt: `${data.get('receivedAt')}:00+08:00`,
         reason,
@@ -334,7 +339,7 @@ function HandoverReceiveInline({recordId, pending}: {
         releaseReason: reason,
         releaseConfirmed: true,
       });
-      setMessage('接收已补录，同一交接不会再重复扣减库存。');
+      setMessage('接收已补录。');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '补录失败。');
     } finally {
@@ -371,159 +376,13 @@ function HandoverReceiveInline({recordId, pending}: {
   </form>;
 }
 
-/** 计划外生产补录：每次登记一条独立记录，供没有计划任务的生产补录使用。 */
-function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved: (message: string) => void}) {
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
-  // 产品自行选择，但只列出该车间的合法产出，保证不会选错。
-  const [recordType, setRecordType] = useState('PLATE_INPUT');
-  const [workshopId, setWorkshopId] = useState('1');
-  const [materialId, setMaterialId] = useState('2');
-  const typeOptions: [string, string][] = [
-    ['PLATE_INPUT', '铜板投料（车间1）'], ['ROD_OUTPUT', '铜杆称重（车间1）'],
-    ['ROD_HANDOVER', '接收铜杆（车间2 · 领取车间1交来的杆）'], ['WIRE_OUTPUT', '铜丝称重（车间2）'],
-  ];
-  const typeWorkshop: Record<string, '1' | '2'> = {
-    PLATE_INPUT: '1', ROD_OUTPUT: '1', ROD_HANDOVER: '2', WIRE_OUTPUT: '2',
-  };
-  const productOptions: [string, string][] = workshopId === '1'
-    ? [['2', 'Φ8 铜杆']]
-    : [['3', 'Φ2.6 铜丝']];
-  // 每个登记事项都填计划与实际，名称跟随事项；差额实时显示，和任务页口径一致。
-  const [plannedTon, setPlannedTon] = useState('');
-  const [actualTon, setActualTon] = useState('');
-  const pairName = recordType === 'PLATE_INPUT' ? '投料量'
-    : recordType === 'ROD_HANDOVER' ? '交出量' : '合格量';
-  const variance = plannedTon.trim() && actualTon.trim()
-    && Number.isFinite(Number(plannedTon)) && Number.isFinite(Number(actualTon))
-    ? Number(actualTon) - Number(plannedTon) : null;
-
-  return <section className="panel" aria-label="计划外生产补录">
-    <div className="panel-heading"><div>
-      <h2>计划外生产<small className="panel-count">补录</small></h2>
-      <p>登记没有对应计划任务的实际生产。</p>
-    </div>
-      <button type="button" className="button" onClick={onClose}>收起</button>
-    </div>
-    {feedback && <div style={{padding: '0 23px 10px'}}><SaveFeedback feedback={feedback}/></div>}
-    <form className="ops-form" style={{paddingTop: 8}} onSubmit={async event => {
-      event.preventDefault();
-      const data = new FormData(event.currentTarget);
-      const actualDate = String(data.get('actualDate') ?? '').trim();
-      const quantity = actualTon.trim();
-      const amount = String(data.get('materialAmountYuan') ?? '').trim();
-      const userReason = String(data.get('reason') ?? '').trim();
-      const orderId = String(data.get('orderId') ?? '').trim();
-      const pickedWorkshop = String(data.get('workshopId') ?? workshopId);
-      if (!actualDate || !userReason || !quantity) {
-        setFeedback({ok: false, message: '请填写日期、实际数量与原因。'});
-        return;
-      }
-      // 计划值没有独立字段，随原因一起留痕，便于事后对照。
-      const reason = plannedTon.trim()
-        ? `${userReason}（计划 ${plannedTon.trim()} 吨，实际 ${quantity} 吨）` : userReason;
-      setBusy(true); setFeedback(null);
-      const fact: Record<string, unknown> = {actualDate};
-      if (recordType === 'PLATE_INPUT') {
-        fact.inputQuantityTon = quantity;
-        if (amount) fact.materialAmountYuan = amount;
-      } else if (recordType === 'ROD_OUTPUT') {
-        fact.qualifiedQuantityTon = quantity;
-      } else if (recordType === 'ROD_HANDOVER') {
-        fact.sentQuantityTon = quantity;
-        fact.sentAt = `${actualDate}T08:00:00+08:00`;
-        if (orderId) fact.orderId = orderId;
-      } else if (recordType === 'WIRE_OUTPUT') {
-        fact.qualifiedQuantityTon = quantity;
-        fact.allocations = orderId ? [{orderId, quantityTon: quantity}] : [];
-      }
-      try {
-        await postProduction('/api/v1/production/unplanned-records', {
-          requestId: newRequestId(),
-          recordType, workshopId: pickedWorkshop, materialId,
-          anchorActualDate: actualDate,
-          operatorName: String(data.get('operatorName') ?? '').trim() || '系统管理员',
-          reason, fact,
-        });
-        onSaved('登记成功。');
-      } catch (requestError) {
-        setFeedback(errorFeedback(requestError));
-      } finally {
-        setBusy(false);
-      }
-    }}>
-      <div className="ops-form-row">
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>登记事项</span>
-          <select value={recordType} onChange={event => {
-            const next = event.target.value;
-            setRecordType(next);
-            setPlannedTon(''); setActualTon('');
-            const ws = typeWorkshop[next];
-            if (ws) {setWorkshopId(ws); setMaterialId(ws === '1' ? '2' : '3');}
-          }}>
-            {typeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>产品</span>
-          <select value={materialId} onChange={event => setMaterialId(event.target.value)}>
-            {productOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>发生日期</span>
-          <input name="actualDate" type="date" required defaultValue={today()}
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-        </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>计划{pairName}（吨）</span>
-          <input value={plannedTon} onChange={event => setPlannedTon(event.target.value)}
-            placeholder="如 6.300"
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-        </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>实际{pairName}（吨）</span>
-          <input value={actualTon} onChange={event => setActualTon(event.target.value)} required
-            placeholder="如 6.300"
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-        </label>
-        {variance != null && <span className={variance < 0 ? 'ops-tag ops-tag-amber' : 'ops-tag ops-tag-green'}
-          style={{height: 36, display: 'inline-flex', alignItems: 'center'}}>
-          差额 {variance > 0 ? '+' : ''}{variance.toFixed(3)} 吨</span>}
-        {recordType === 'PLATE_INPUT' && <label className="select-field"
-          style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>材料金额（元，可空）</span>
-          <input name="materialAmountYuan" placeholder="这批铜板的总金额"
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-        </label>}
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>关联订单（可空）</span>
-          <input name="orderId"
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-        </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>原因</span>
-          <input name="reason" required placeholder="如补录当天实际发生的投料"
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px', minWidth: 180}}/>
-        </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>经办人</span>
-          <input name="operatorName" placeholder="默认系统管理员"
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-        </label>
-      </div>
-      <div className="ops-form-actions">
-        <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? '保存中…' : '保存'}</button>
-      </div>
-    </form>
-  </section>;
-}
-
-/** 当日录全核对（S2-R18/R19）。车间和日期直接取上方筛选，不再重复一套选择器。 */
-function DayCheckPanel({onClose, workshopId, actualDate}:
-  {onClose: () => void; workshopId: string; actualDate: string}) {
+/**
+ * 当日录全核对（S2-R18/R19）。车间取上方筛选；核对日期由面板自己维护，
+ * 回看历史日不会把上方记录列表的查询区间改成倒置。
+ */
+function DayCheckPanel({onClose, workshopId, initialDate}:
+  {onClose: () => void; workshopId: string; initialDate: string}) {
+  const [actualDate, setActualDate] = useState(initialDate);
   // 上方筛选“全部车间”时两个车间各核一次，避免漏掉一边。
   const workshops = workshopId ? [workshopId] : ['1', '2'];
   return <section className="panel" aria-label="核对当日记录">
@@ -531,9 +390,19 @@ function DayCheckPanel({onClose, workshopId, actualDate}:
       <h2>核对当日记录<small className="panel-count">
         {workshopId ? workshopName(workshopId) : '全部车间'} · {actualDate}</small></h2>
     </div>
-      <button type="button" className="button" onClick={onClose}>收起</button>
+      <div style={{display: 'flex', gap: 8, alignItems: 'center'}}>
+        <label className="select-field">核对日期
+          <input type="date" value={actualDate} max={today()}
+            onChange={event => setActualDate(event.target.value)}
+            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
+        </label>
+        <button type="button" className="button" disabled={actualDate === today()}
+          onClick={() => setActualDate(today())}>今天</button>
+        <button type="button" className="button" onClick={onClose}>收起</button>
+      </div>
     </div>
-    {workshops.map(id => <DayCheckBlock key={id} workshopId={id} actualDate={actualDate}/>)}
+    {workshops.map(id => <DayCheckBlock key={`${id}-${actualDate}`} workshopId={id}
+      actualDate={actualDate}/>)}
   </section>;
 }
 
@@ -544,7 +413,15 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
   const status = useResource(load);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  // 哪些记录条目里有「改了数量但还没点保存」：这时不能放行核对确认，否则会按旧数入库。
+  const [dirty, setDirty] = useState<Record<string, boolean>>({});
+  const markDirty = useCallback((key: string, value: boolean) => {
+    setDirty(prev => (prev[key] === value ? prev : {...prev, [key]: value}));
+  }, []);
+  const dirtyCount = Object.values(dirty).filter(Boolean).length;
   const data = status.data;
+  const reviewHistory = data?.reviewHistory ?? [];
 
   // 当天该车间已登记的记录清单，让人看到系统收到了什么。
   const dayRecords = useResource(useCallback(
@@ -560,7 +437,8 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
         `/api/v1/production/workshops/${workshopId}/days/${actualDate}/record-completions`,
         {requestId: newRequestId(), operatorName: '系统管理员',
           expectedVersion: data.version, expectedSourceRevision: data.sourceRevision});
-      setFeedback({ok: true, message: '已确认当日记录完整；之后补录或更正会使该确认自动失效。'});
+      setFeedback({ok: true,
+        message: '已确认核对完成，产量已入库。'});
       status.reload();
     } catch (error) {
       setFeedback({ok: false,
@@ -577,35 +455,59 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
     {status.error && <p style={{padding: '0 23px 20px'}}>{status.error}</p>}
     {data && <>
       <div className="ops-detail" style={{display: 'grid',
-        gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: '12px 26px', padding: '4px 23px 0'}}>
-        <div><dt>当日合格产量</dt><dd><strong>{data.knownQualifiedQuantityTon ?? '0.000'} 吨</strong></dd></div>
+        gridTemplateColumns: 'repeat(6, minmax(0,1fr))', gap: '12px 26px', padding: '4px 23px 0'}}>
+        <div><dt>已核对入库</dt><dd><strong>{data.knownQualifiedQuantityTon ?? '0.000'} 吨</strong></dd></div>
+        <div><dt>待核对</dt><dd><strong style={{color: data.hasPendingReview ? '#8a6a1f' : undefined}}>
+          {data.pendingQualifiedQuantityTon ?? '0.000'} 吨</strong></dd></div>
+        <div><dt>不合格回库</dt><dd><strong>{data.rejectedQuantityTon ?? '0.000'} 吨</strong>
+          {Number(data.expectedRejectedQuantityTon ?? 0) > 0 && <div style={{fontSize: 11, color: '#8a6a1f'}}>
+            待核对预计 {data.expectedRejectedQuantityTon} 吨</div>}</dd></div>
         <div><dt>当日记录条数</dt><dd><strong>
           {(dayRecords.data?.items ?? []).filter(item => !item.voidedAt && item.workshopId === workshopId).length}
         </strong></dd></div>
         <div><dt>核对结果</dt><dd>{data.recordsComplete
-          ? <span className="ops-tag ops-tag-green">已确认完整</span>
-          : <span className="ops-tag ops-tag-amber">尚未确认完整</span>}</dd></div>
+          ? <span className="ops-tag ops-tag-green">已核对并入库</span>
+          : <span className="ops-tag ops-tag-amber">尚未核对</span>}</dd></div>
         <div><dt>确认人</dt><dd>{data.confirmedBy
           ? `${data.confirmedBy} · ${data.confirmedAt?.replace('T', ' ').slice(0, 16) ?? ''}`
           : '尚未确认'}</dd></div>
       </div>
+      {reviewHistory.length > 0 && <div style={{padding: '8px 23px 0'}}>
+        <button type="button" className="link-button"
+          onClick={() => setHistoryOpen(value => !value)}>
+          核对历史 {reviewHistory.length} 次{historyOpen ? '（收起）' : '（展开）'}
+        </button>
+        {historyOpen && <ul style={{margin: '4px 0 0', paddingLeft: 18, fontSize: 11,
+          color: '#5c6b57', lineHeight: 1.7}}>
+          {reviewHistory.map(log => <li key={log.sequenceNo}>
+            <strong style={{color: '#354c39'}}>第 {log.sequenceNo} 次</strong>
+            {' · '}{log.reviewedAt?.replace('T', ' ').slice(0, 16) ?? '—'}
+            {' · '}{log.reviewedBy ?? '—'}
+            {'：核定 '}{log.qualifiedQuantityTon ?? '0.000'} 吨
+            {log.sequenceNo === 1
+              ? '（首次核定）'
+              : `（相比上次 ${Number(log.changedQuantityTon ?? 0) >= 0 ? '+' : ''}${
+                log.changedQuantityTon ?? '0.000'} 吨）`}
+            {log.reviewedOutputs > 0 ? ` · 入账 ${log.reviewedOutputs} 条` : ''}
+            {Number(log.rejectedQuantityTon ?? 0) > 0
+              ? ` · 不合格回库 ${log.rejectedQuantityTon} 吨` : ''}
+          </li>)}
+        </ul>}
+      </div>}
+      {(data.inventory ?? []).length > 0 && <p style={{padding: '4px 23px 0', margin: 0,
+        fontSize: 11, color: '#5c6b57'}}>
+        产出库存：{(data.inventory ?? [])
+          .map(item => `${item.materialName} ${item.physicalTon ?? '—'} 吨`).join(' · ')}</p>}
       {dayRecords.loading && <p style={{padding: '10px 23px 0', fontSize: 11, color: '#5c6b57'}}>
         正在读取当天记录…</p>}
       {dayRecords.data && <div style={{padding: '10px 23px 0'}}>
         <p style={{fontSize: 12, color: '#354c39', margin: '0 0 6px'}}>
-          <strong>当天已登记 {dayRecords.data.total} 条记录</strong>（计划内、计划外都算在内）
-          {dayRecords.data.total === 0 && '——还没有任何投料、称重或交接。'}</p>
+          <strong>当天已登记 {dayRecords.data.total} 条记录</strong></p>
         {dayRecords.data.items.length > 0 && <ul style={{margin: 0, paddingLeft: 18, fontSize: 11}}>
-          {dayRecords.data.items.map(item => {
-            const quantity = item.quantityTon || item.sentQuantityTon || item.receivedQuantityTon;
-            return <li key={`${item.recordType}-${item.recordId}`} style={{margin: '2px 0'}}>
-              {item.actualDate} · {RECORD_TYPE_LABELS[item.recordType] ?? item.recordType}
-              {quantity ? ` · ${quantity} 吨` : ''}
-              {' '}<span className={`ops-tag ${item.source === 'UNPLANNED' ? 'ops-tag-amber' : 'ops-tag-blue'}`}>
-                {item.source === 'UNPLANNED' ? '计划外' : '计划内'}</span>
-              {item.voidedAt ? '（已作废）' : ''} · {item.operatorName}
-            </li>;
-          })}
+          {dayRecords.data.items.map(item =>
+            <DayRecordItem key={`${item.recordType}-${item.recordId}`} item={item}
+              onDirtyChange={value => markDirty(`${item.recordType}-${item.recordId}`, value)}
+              onChanged={() => {status.reload(); dayRecords.reload();}}/>)}
         </ul>}
       </div>}
       <DayWeighInline workshopId={workshopId} actualDate={actualDate}
@@ -626,9 +528,18 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
       <div className="ops-form" style={{paddingTop: 10}}>
         <div className="ops-form-actions">
           <button type="button" className="button button-primary" disabled={busy
-            || data.blockingItems.length > 0 || data.recordsComplete} onClick={confirm}>
-            {busy ? '提交中…' : data.recordsComplete ? '已确认完整' : '确认当日记录完整'}
+            || data.blockingItems.length > 0 || data.recordsComplete || dirtyCount > 0}
+            onClick={confirm}>
+            {busy ? '提交中…' : data.recordsComplete ? '已核对确认' : '核对确认并入库'}
           </button>
+          {dirtyCount > 0 && !data.recordsComplete && <span style={{fontSize: 11,
+            color: '#a04a34', marginLeft: 10}}>
+            {dirtyCount} 条数量已改未保存，请先点「保存数量」
+          </span>}
+          {!data.recordsComplete && dirtyCount === 0 && data.hasPendingReview && <span style={{fontSize: 11,
+            color: '#8a6a1f', marginLeft: 10}}>
+            将入库 {data.pendingQualifiedQuantityTon ?? '0.000'} 吨
+          </span>}
         </div>
         {feedback && <SaveFeedback feedback={feedback}/>}
       </div>
@@ -636,12 +547,167 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
   </div>;
 }
 
+/**
+ * 核对时的一条记录：合格产出可以直接改数量，更正后库存按差额冲销，
+ * 任务完成进度随实际合格量重算——核对后的数值就是最终口径。
+ */
+function DayRecordItem({item, onChanged, onDirtyChange}:
+  {item: TimelineItem; onChanged: () => void; onDirtyChange?: (dirty: boolean) => void}) {
+  const editable = !item.voidedAt && !item.taskCompleted
+    && (item.recordType === 'ROD_OUTPUT' || item.recordType === 'WIRE_OUTPUT');
+  const [open, setOpen] = useState(false);
+  const [ton, setTon] = useState(item.quantityTon ?? '');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
+  const quantity = item.quantityTon || item.sentQuantityTon || item.receivedQuantityTon;
+  const pending = item.pendingReview === true || item.reviewState === 'PENDING';
+  const expectedRejected = item.inputQuantityTon != null && item.quantityTon != null
+    ? Math.max(0, Number(item.inputQuantityTon) - Number(item.quantityTon)) : null;
+
+  // 数量没改＝核对无误，不必逼着填原因；只有真的改动数量才要求说明差异。
+  const changed = Math.abs(Number(ton || 0) - Number(item.quantityTon || 0)) > 0.0005;
+
+  // 有未保存的数量改动时上报给上层：这时点「核对确认并入库」会按库里的旧数入账，
+  // 输入框里改的内容被静默丢掉，所以上层要把确认按钮锁住。
+  const dirtyRef = useRef(onDirtyChange);
+  dirtyRef.current = onDirtyChange;
+  useEffect(() => {
+    dirtyRef.current?.(open && changed);
+    return () => { if (open && changed) dirtyRef.current?.(false); };
+  }, [open, changed]);
+
+  const save = async () => {
+    if (!ton.trim() || !(Number(ton) > 0)) {
+      setFeedback({ok: false, message: '核对后的合格数量必须大于零。'});
+      return;
+    }
+    if (changed && !reason.trim()) {
+      setFeedback({ok: false, message: '数量有改动，请填写差异原因。'});
+      return;
+    }
+    setBusy(true); setFeedback(null);
+    try {
+      const detail = await fetchRecordDetail(item.recordType, item.recordId);
+      const version = detail.data?.version;
+      if (version == null) throw new Error('读取记录版本失败，请刷新后重试。');
+      await postProduction(`/api/v1/production/outputs/${item.recordId}/corrections`, {
+        requestId: newRequestId(), operatorName: '系统管理员', expectedVersion: version,
+        reason: changed ? `核对修正：${reason.trim()}` : '核对无误，数量与登记一致',
+        changes: {qualifiedQuantityTon: ton.trim()},
+      });
+      setFeedback({ok: true, message: pending
+        ? '已保存。还没入库，请点「核对确认并入库」。'
+        : '已保存并同步库存。请再点一次「核对确认并入库」。'});
+      setOpen(false);
+      setReason('');
+      onChanged();
+    } catch (error) {
+      setFeedback(errorFeedback(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 零产出确认录错了要能作废再补称重（R13）：作废只标记记录，不产生库存流水。
+  const voidable = !item.voidedAt && !item.taskCompleted && item.recordType === 'NO_OUTPUT';
+  const [voidOpen, setVoidOpen] = useState(false);
+  const [voidReason, setVoidReason] = useState('');
+  const [voidBusy, setVoidBusy] = useState(false);
+  const [voidFeedback, setVoidFeedback] = useState<SaveFeedback | null>(null);
+
+  const doVoid = async () => {
+    if (!voidReason.trim()) {
+      setVoidFeedback({ok: false, message: '请填写作废原因。'});
+      return;
+    }
+    setVoidBusy(true); setVoidFeedback(null);
+    try {
+      const detail = await fetchRecordDetail(item.recordType, item.recordId);
+      const version = detail.data?.version;
+      if (version == null) throw new Error('读取记录版本失败，请刷新后重试。');
+      await postProduction(`/api/v1/production/outputs/${item.recordId}/corrections`, {
+        requestId: newRequestId(), operatorName: '系统管理员', expectedVersion: version,
+        reason: voidReason.trim(), changes: {voided: true},
+      });
+      setVoidFeedback({ok: true, message: '已作废。可按实际日期重新补录称重。'});
+      setVoidOpen(false); setVoidReason('');
+      onChanged();
+    } catch (error) {
+      setVoidFeedback(errorFeedback(error));
+    } finally {
+      setVoidBusy(false);
+    }
+  };
+
+  return <li style={{margin: '2px 0'}}>
+    {item.actualDate} · {RECORD_TYPE_LABELS[item.recordType] ?? item.recordType}
+    {quantity ? ` · ${quantity} 吨` : ''}
+    {item.rejectedQuantityTon && Number(item.rejectedQuantityTon) > 0
+      ? `（含不合格 ${item.rejectedQuantityTon} 吨，已回原料）` : ''}
+    {pending && expectedRejected != null && expectedRejected > 0
+      ? `（预计不合格 ${expectedRejected.toFixed(3)} 吨，核对后回原料）` : ''}
+    {item.recordType !== 'NO_OUTPUT' && <> <span className={`ops-tag ${item.source === 'UNPLANNED' ? 'ops-tag-amber' : 'ops-tag-blue'}`}>
+      {item.source === 'UNPLANNED' ? '计划外' : '计划内'}</span></>}
+    {item.recordType === 'ROD_OUTPUT' || item.recordType === 'WIRE_OUTPUT'
+      ? <> <span className={`ops-tag ${pending ? 'ops-tag-amber' : 'ops-tag-green'}`}>
+          {pending ? '待核对' : '已核对入库'}</span></> : null}
+    {item.voidedAt ? '（已作废）' : ''} · {item.operatorName}
+    {editable && <button type="button" className="link-button" style={{marginLeft: 8}}
+      onClick={() => {setOpen(value => !value); setFeedback(null);}}>
+      {open ? '收起' : pending ? '核对数量' : '更正数量'}</button>}
+    {voidable && <button type="button" className="link-button"
+      style={{marginLeft: 8, color: '#b4553f'}}
+      onClick={() => {setVoidOpen(value => !value); setVoidFeedback(null);}}>
+      {voidOpen ? '收起' : '作废零产出'}</button>}
+    {voidOpen && <div className="ops-form-row" style={{marginTop: 6, alignItems: 'flex-end'}}>
+      <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
+        <span>作废原因（必填）</span>
+        <input value={voidReason} onChange={event => setVoidReason(event.target.value)}
+          placeholder="如误确认，当天实际有产出"
+          style={{height: 32, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 9px', width: 240}}/>
+      </label>
+      <button type="button" className="button" disabled={voidBusy}
+        style={{height: 32}} onClick={() => void doVoid()}>
+        {voidBusy ? '作废中…' : '确认作废'}</button>
+      <span style={{fontSize: 11, color: '#7a8570', paddingBottom: 8}}>
+        作废不产生库存流水，作废后可重新补录称重。</span>
+    </div>}
+    {voidFeedback && <div style={{marginTop: 4}}><SaveFeedback feedback={voidFeedback}/></div>}
+    {open && <div className="ops-form-row" style={{marginTop: 6, alignItems: 'flex-end'}}>
+      <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
+        <span>核对后合格量（吨）</span>
+        <input value={ton} onChange={event => setTon(event.target.value)}
+          style={{height: 32, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 9px', width: 120}}/>
+      </label>
+      <div style={{fontSize: 11, color: Number(item.inputQuantityTon) > 0 ? '#5c6b57' : '#8a6a1f',
+        paddingBottom: 8}}>
+        {Number(item.inputQuantityTon) > 0
+          ? <>投入 {item.inputQuantityTon} · 不合格 {
+              Math.max(0, Number(item.inputQuantityTon) - Number(ton || 0)).toFixed(3)}</>
+          : '未登记投入，不合格按 0'}
+      </div>
+      <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
+        <span>差异原因{changed ? '' : '（数量未改，可留空）'}</span>
+        <input value={reason} onChange={event => setReason(event.target.value)}
+          placeholder={changed ? '如复磅差 0.020 吨' : '数量与登记一致时留空即可'}
+          style={{height: 32, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 9px', width: 200}}/>
+      </label>
+      <button type="button" className="button" disabled={busy || !changed}
+        title={changed ? undefined : '数量与登记一致，没有需要保存的改动'}
+        style={{height: 32}} onClick={() => void save()}>
+        {busy ? '保存中…' : changed ? '保存数量' : '数量未改'}</button>
+    </div>}
+    {feedback && <div style={{marginTop: 4}}><SaveFeedback feedback={feedback}/></div>}
+  </li>;
+}
+
 /** 当天计划内任务的称重登记入口：直接登记实际合格量，不用再去任务页找。 */
 function DayWeighInline({workshopId, actualDate, onDone}: {
   workshopId: string; actualDate: string; onDone: () => void;
 }) {
   const load = useCallback((signal: AbortSignal) => fetchTasks(
-    {date: actualDate, workshopId, page: 1}, signal), [actualDate, workshopId]);
+    {from: actualDate, to: actualDate, workshopId, page: 1}, signal), [actualDate, workshopId]);
   const tasks = useResource(load);
   // 已结束的任务不能再称重，明确零产出的也不用再称，其余任务当天都允许继续登记称重。
   const pending = (tasks.data?.items ?? [])
@@ -649,11 +715,13 @@ function DayWeighInline({workshopId, actualDate, onDone}: {
   if (tasks.loading || tasks.error) return null;
   if (!pending.length) {
     return <p style={{padding: '10px 23px 0', fontSize: 12, color: '#5c6b57', margin: 0}}>
-      当天没有可继续称重的计划任务；有实际生产请用「计划外生产」补录称重。</p>;
+      当天无可称重任务，实际生产请用「计划外生产」补录。</p>;
   }
   return <div style={{padding: '10px 23px 0'}}>
-    <p style={{fontSize: 12, color: '#354c39', margin: '0 0 4px'}}>
-      <strong>计划内任务称重</strong>——当天有 {pending.length} 个任务可继续登记称重（已称过的也可再称）：</p>
+    <p style={{fontSize: 12, color: '#354c39', margin: '0 0 2px'}}>
+      <strong>计划内任务称重</strong><span style={{color: '#5c6b57'}}>（{pending.length} 个可登记）</span></p>
+    <p style={{fontSize: 11, color: '#8a5a1e', margin: '0 0 6px'}}>
+      每次提交＝新增一条并累加；改数请用记录上的「更正数量」。</p>
     {pending.map(task => <DayWeighForm key={task.taskId} task={task} actualDate={actualDate}
       onDone={() => {onDone(); tasks.reload();}}/>)}
   </div>;
@@ -694,7 +762,9 @@ function DayWeighForm({task, actualDate, onDone}: {
         }) as {overPlanWarning?: string} | undefined;
         warning = result?.overPlanWarning;
       }
-      setMessage({ok: true, message: warning ? `称重已登记。${warning}` : '称重已登记。'});
+      setMessage({ok: true, message: warning
+        ? `已新增一条称重记录，与之前的累加。${warning}`
+        : '已新增一条称重记录，与之前的累加（不是覆盖原记录）。'});
       onDone();
     } catch (error) {
       setMessage(errorFeedback(error));
@@ -706,7 +776,7 @@ function DayWeighForm({task, actualDate, onDone}: {
       <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
         <span>任务</span>
         <input disabled value={`第 ${task.sequenceNo} 号 · 计划 ${task.plannedQualifiedTon ?? '—'} 吨`
-          + (task.actualQualifiedTon != null ? ` · 已称 ${task.actualQualifiedTon} 吨` : '')}
+          + (task.actualQualifiedTon != null ? ` · 累计已称 ${task.actualQualifiedTon} 吨` : '')}
           style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px',
             minWidth: 220, background: '#f4f6f1'}}/>
       </label>
@@ -716,7 +786,7 @@ function DayWeighForm({task, actualDate, onDone}: {
           style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
       </label>
       <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-        <span>本次合格产量（吨）</span>
+        <span>本次新增合格产量（吨）</span>
         <input name="qualifiedQuantityTon" required placeholder="如 6.300"
           style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
       </label>

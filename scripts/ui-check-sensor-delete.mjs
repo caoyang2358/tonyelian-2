@@ -128,6 +128,7 @@ const fillHelper = `
 
 await send('Page.navigate', {url: 'http://127.0.0.1:5174/'});
 await sleep(3500);
+await evaluate(`[...document.querySelectorAll('.asset-view-controls button')].find(button => button.textContent === '台账表格').click()`);
 await evaluate(fillHelper);
 check('列表页已渲染出设备行', (await evaluate(`document.querySelectorAll('tbody tr').length`)) > 0);
 

@@ -165,7 +165,20 @@ public class ProductionController {
         return ApiResponse.success(commands.recordUnplanned(body));
     }
 
+    // 计划外生产任务：作为独立任务建立，占车间产能
+    @PostMapping("/unplanned-tasks")
+    public ApiResponse<Map<String, Object>> createUnplannedTask(@RequestBody Map<String, Object> body) {
+        return ApiResponse.success(commands.createUnplannedTask(body));
+    }
+
     // S2-R18 查询车间日录全状态
+    // 车间当日产能占用：计划外任务创建前的预览（只读）
+    @GetMapping("/workshops/{workshopId}/days/{actualDate}/capacity")
+    public ApiResponse<Map<String, Object>> dayCapacity(@PathVariable long workshopId,
+                                                        @PathVariable String actualDate) {
+        return ApiResponse.success(queries.dayCapacity(workshopId, actualDate));
+    }
+
     @GetMapping("/workshops/{workshopId}/days/{actualDate}/record-status")
     public ApiResponse<Map<String, Object>> dayStatus(@PathVariable long workshopId,
                                                       @PathVariable String actualDate) {

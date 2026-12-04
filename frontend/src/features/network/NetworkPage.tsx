@@ -1,6 +1,8 @@
+import { PageHeading } from '../../components/PageHeading';
+import { Icon } from '../../components/Icon';
 import { useEffect, useRef, useState } from 'react';
+import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 import type { PointerEvent } from 'react';
-import type { PendingPageProps } from '../../components/PendingPage';
 import { ApiError, api, fetchApi } from '../../lib/api';
 import type { Equipment, SensorSummary } from '../../lib/api';
 
@@ -29,7 +31,7 @@ async function listEquipmentSensors(equipmentId: string, signal: AbortSignal): P
   }
 }
 
-export function NetworkPage({back}: PendingPageProps) {
+export function NetworkPage({openEquipment}: {openEquipment: (id: string) => void}) {
   const [workshops, setWorkshops] = useState<Workshop[]>([]);
   const [equipment, setEquipment] = useState<Equipment[]>([]);
   const [notice, setNotice] = useState('');
@@ -62,21 +64,18 @@ export function NetworkPage({back}: PendingPageProps) {
     return () => controller.abort();
   }, [reload]);
 
-  return <section className="panel network-panel">
-    <header className="network-toolbar">
-      <div><h2>车间示意图</h2><p>同页查看各车间的设备、测点和示意连线</p></div>
-    </header>
+  return <section className="network-panel">
+    <PageHeading title="设备组网" context="系统一 · 车间工艺" description="从工艺到设备，再到测点，查看各车间的关联关系。"/>
     {loading && <p role="status">正在读取车间资料…</p>}
     {notice && <p className="network-notice" role="status">{notice} <button className="button button-small" type="button" onClick={() => setReload(value => value + 1)}>刷新资料</button></p>}
     {workshops.map(workshop => <section className="network-workshop" key={workshop.id} aria-label={workshop.name}>
-      <h3 className="network-workshop-title">{workshop.name}</h3>
-      <WorkshopLayout workshopId={workshop.id} equipment={equipment.filter(row => row.workshopId === workshop.id)} openEquipment={back}/>
+      <WorkshopLayout workshopName={workshop.name} workshopId={workshop.id} equipment={equipment.filter(row => row.workshopId === workshop.id)} openEquipment={openEquipment}/>
     </section>)}
   </section>;
 }
 
-function WorkshopLayout({workshopId, equipment, openEquipment}: {
-  workshopId: string; equipment: Equipment[]; openEquipment: () => void;
+function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
+  workshopName: string; workshopId: string; equipment: Equipment[]; openEquipment: (id: string) => void;
 }) {
   const path = '/network-layouts/' + encodeURIComponent(workshopId);
   const [saved, setSaved] = useState<Layout>();
@@ -111,6 +110,7 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
     }).then(layout => {
       if (signal.aborted) return;
       setSaved(layout);
+      setSelected(layout.nodes.find(node => node.kind === 'EQUIPMENT'));
     }).catch(error => { if (!signal.aborted) setStatus(message(error)); });
     return () => controller.abort();
   }, [path, refresh]);
@@ -152,7 +152,7 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
     return () => controller.abort();
   }, [selected]);
   const layout = showSaved ? saved : draft ?? saved;
-  if (!layout) return <p role="status">{status || '正在加载布局…'} {status && <button onClick={() => {setStatus(''); setRefresh(value => value + 1);}}>重试</button>}</p>;
+  if (!layout) return <p role="status">{workshopName} · {status || '正在加载布局…'} {status && <button onClick={() => {setStatus(''); setRefresh(value => value + 1);}}>重试</button>}</p>;
   const equipmentById = new Map(equipment.map(row => [row.id, row]));
   const nodesById = new Map(layout.nodes.map(node => [node.nodeId, node]));
   const equipmentNodes = layout.nodes.filter(node => node.kind === 'EQUIPMENT');
@@ -285,27 +285,33 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
   };
 
   return <>
-    <div className="network-process"><strong>工艺顺序</strong>
-      {layout.processSteps.length ? <ol>{layout.processSteps.map(step => <li key={step}>{step}</li>)}</ol> : <span>暂无工艺信息</span>}
-    </div>
     <div className="network-toolbar network-map-toolbar">
-      <div><strong>车间布局</strong><p>{layout.version ? '版本 ' + layout.version : '尚未保存布局'}</p></div>
+      <div className="network-workshop-identity"><span><Icon name="network" size={20}/></span>
+        <div><h2 className="network-workshop-title">{workshopName}</h2>
+          <small>{equipmentNodeById.size} 台设备 · {layout.nodes.length - equipmentNodes.length} 个测点</small>
+        </div>
+      </div>
       <div className="network-map-actions">
-        <span className="network-count">{layout.nodes.length} 个节点 · {layout.edges.length} 条连线</span>
+        <span className="network-count">{layout.edges.length} 条连线</span>
         {draft && <span className="network-edit-badge">{showSaved ? '已保存的布局' : '正在编辑'}</span>}
         {!draft && <button type="button" className="button button-primary" onClick={() => {setDraft(layout); setStatus('');}}>编辑布局</button>}
       </div>
     </div>
+    <div className="network-process"><strong className="visually-hidden">工艺顺序</strong>
+      {layout.processSteps.length ? <ol>{layout.processSteps.map(step => <li key={step}>{step}</li>)}</ol> : <span>暂无工艺信息</span>}
+    </div>
     {status && <p className="network-notice" role="status">{status}</p>}
-    {repeatedEquipmentIds.size > 0 && <p className="network-notice" role="status">
+    {(repeatedEquipmentIds.size > 0 || orphanSensors.length > 0) && <div className="network-layout-advisory" role="status">
+    {repeatedEquipmentIds.size > 0 && <p>
       此布局有重复设备标记：{[...repeatedEquipmentIds].map(equipmentName).join('、')}。请保留每台设备的一个标记，并核对相关连线。
     </p>}
-    {orphanSensors.length > 0 && <p className="network-notice" role="status">
+    {orphanSensors.length > 0 && <p>
       待归属测点：{orphanSensors.map(node => {
         const owner = sensorOwner(node);
         return title(node) + (owner ? ' → ' + equipmentName(owner.equipmentId) : '（所属设备未找到）');
       }).join('、')}。请添加对应设备或移除这些标记。
     </p>}
+    </div>}
     <div className="network-diagram">
     <div className="network-board">
     <div className="network-legend"><span>设备</span><span>测点</span><span>示意连线</span></div>
@@ -335,7 +341,11 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
         onClick={event => {
           if (event.detail === 0 || !drag.current?.moved) setSelected(node);
           drag.current = null;
-        }}>{title(node)}</button>
+        }} aria-label={title(node)}>
+          <EquipmentGlyph typeCode={equipmentById.get(node.objectId)?.typeCode} size={38} />
+          <span>{equipmentById.get(node.objectId)?.name ?? title(node)}</span>
+          {equipmentById.has(node.objectId) && <small>{equipmentById.get(node.objectId)?.code}</small>}
+        </button>
         {sensorsByNode.has(node.nodeId) && <div className="network-device-sensors" aria-label={title(node) + '的测点'}>
           {sensorsByNode.get(node.nodeId)?.map(sensor => <button key={sensor.nodeId} type="button" className="network-node"
             data-kind="SENSOR" aria-pressed={selected?.nodeId === sensor.nodeId} onClick={() => setSelected(sensor)}>
@@ -351,11 +361,20 @@ function WorkshopLayout({workshopId, equipment, openEquipment}: {
         {selected && <button className="button button-small" type="button" onClick={() => setSelected(undefined)}>取消选择</button>}
       </div>
       {!selected ? <p>在画布中选择设备，查看资料和所属测点。</p> : <>
-      <span className="network-node-type">{selected.kind === 'SENSOR' ? '测点' : '设备'}</span>
-      <h4>{title(selected)}</h4>
-      {selectedEquipment && <p>负责人 {selectedEquipment.responsiblePerson ?? '待补充'}</p>}
+      <div className="network-selection">
+        <span className="network-selection-symbol">{selected.kind === 'SENSOR'
+          ? <Icon name="network" size={24}/> : <EquipmentGlyph typeCode={selectedEquipment?.typeCode} size={30}/>}</span>
+        <div><small>{selected.kind === 'SENSOR' ? '测点信息' : '设备信息'}</small>
+          <h4>{selectedEquipment?.name ?? title(selected)}</h4></div>
+      </div>
+      {selectedEquipment && <dl className="network-profile">
+        <div><dt>设备编号</dt><dd>{selectedEquipment.code}</dd></div>
+        <div><dt>设备类型</dt><dd>{selectedEquipment.typeName ?? '待补充'}</dd></div>
+        <div><dt>所属车间</dt><dd>{selectedEquipment.workshopName}</dd></div>
+        <div><dt>负责人</dt><dd>{selectedEquipment.responsiblePerson ?? '待补充'}</dd></div>
+      </dl>}
       {selected.kind === 'EQUIPMENT' && <>
-        <button className="button button-small" type="button" onClick={openEquipment}>进入设备管理</button>
+        <button className="button button-small" type="button" onClick={() => openEquipment(selected.objectId)}>进入设备管理</button>
         <h4>所属测点</h4>
         {!selectedSensorList ? <p role="status">正在读取测点…</p>
           : selectedSensorList.error ? <p role="status">{selectedSensorList.error}</p>

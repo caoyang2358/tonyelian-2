@@ -70,7 +70,7 @@ check('设备管理页内容高于视口（本用例的前提成立）', state.d
   `文档 ${state.docHeight} / 视口 ${state.viewHeight}`);
 check('侧栏使用粘性定位', state.position === 'sticky', state.position);
 check('侧栏高度等于视口高度', state.height === state.viewHeight, `${state.height} vs ${state.viewHeight}`);
-check('侧栏宽度为栅格声明的 250px', state.width === 250, `${state.width}px`);
+check('侧栏宽度为栅格声明的 218px', state.width === 218, `${state.width}px`);
 check('页面无横向溢出', state.overflowX <= 0, `${state.overflowX}px`);
 
 for (const offset of [200, 500, 2000]) {
@@ -90,7 +90,7 @@ await evaluate('window.scrollTo(0, 400)');
 await sleep(300);
 state = JSON.parse(await box());
 check('1100px 宽度下侧栏仍贴顶', state.top === 0, `top=${state.top}`);
-check('1100px 宽度下侧栏收窄为 215px', state.width === 215, `${state.width}px`);
+check('1100px 宽度下侧栏收窄为 185px', state.width === 185, `${state.width}px`);
 await evaluate('window.scrollTo(0, 0)');
 await sleep(250);
 
@@ -149,9 +149,17 @@ await evaluate(`(() => {
 })()`);
 await sleep(800);
 
-console.log('== 6. 抽屉打开期间侧栏不跳位 ==');
+console.log('== 6. 设备目录联动及台账抽屉 ==');
+await evaluate(`document.querySelectorAll('.asset-entry')[1]?.click()`);
+await sleep(600);
+check('设备目录切换后右侧档案对应所选设备', await evaluate(`(() => {
+  const name = document.querySelector('.asset-entry[aria-pressed=true] strong')?.textContent;
+  return Boolean(name) && name === document.getElementById('asset-profile-title')?.textContent;
+})()`));
+await evaluate(`[...document.querySelectorAll('.asset-view-controls button')].find(button => button.textContent === '台账表格').click()`);
 await evaluate('window.scrollTo(0, 400)');
 await sleep(350);
+const scrollBeforeDrawer = await evaluate('window.scrollY');
 await evaluate(`[...document.querySelectorAll('tbody tr')][0]?.querySelector('.eq-row-link, button, a')?.click()`);
 await sleep(1200);
 const opened = JSON.parse(await evaluate(`JSON.stringify({
@@ -162,7 +170,7 @@ const opened = JSON.parse(await evaluate(`JSON.stringify({
 })`));
 check('详情抽屉已打开（本用例的前提成立）', opened.drawer, `${opened.drawer}`);
 check('抽屉打开、body 锁滚动时侧栏仍贴顶', opened.sidebarTop === 0, `top=${opened.sidebarTop}, scrollY=${opened.scrollY}`);
-check('抽屉打开期间侧栏宽度未变化', opened.sidebarWidth === 250, `${opened.sidebarWidth}px`);
+check('抽屉打开期间侧栏宽度未变化', opened.sidebarWidth === 218, `${opened.sidebarWidth}px`);
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))`);
 await sleep(900);
 const closed = JSON.parse(await evaluate(`JSON.stringify({
@@ -170,7 +178,7 @@ const closed = JSON.parse(await evaluate(`JSON.stringify({
   sidebarTop: Math.round(document.querySelector('.sidebar').getBoundingClientRect().top),
   scrollY: Math.round(window.scrollY)
 })`));
-check('Esc 关闭后侧栏仍贴顶且滚动位置保持', closed.drawer === false && closed.sidebarTop === 0 && closed.scrollY === 400,
+check('Esc 关闭后侧栏仍贴顶且滚动位置保持', closed.drawer === false && closed.sidebarTop === 0 && closed.scrollY === scrollBeforeDrawer,
   `drawer=${closed.drawer}, top=${closed.sidebarTop}, scrollY=${closed.scrollY}`);
 await evaluate('window.scrollTo(0, 0)');
 await sleep(250);
@@ -184,15 +192,15 @@ check('打印媒体下侧栏不锁视口高度', state.height !== state.viewHeig
 await send('Emulation.setEmulatedMedia', {media: ''});
 await sleep(300);
 
-console.log('== 8. 手机断点（≤760）恢复普通文档流 ==');
-await setView(700, 800);
+console.log('== 8. 手机使用带可访问名称的紧凑图标导航 ==');
+await setView(390, 800);
 await sleep(450);
 await evaluate('window.scrollTo(0, 300)');
 await sleep(350);
 state = JSON.parse(await box());
-check('手机断点侧栏改为 static', state.position === 'static', state.position);
-check('手机断点侧栏不再锁视口高度', state.height < state.viewHeight, `height=${state.height}, viewHeight=${state.viewHeight}`);
-check('手机断点侧栏随页面正常上移（不再粘住）', state.top < 0, `top=${state.top}, scrollY=${state.scrollY}`);
+check('手机导航贴顶，高度跟随视口', state.position === 'sticky' && state.top === 0 && state.height === state.viewHeight);
+check('手机导航宽度为 54px', state.width === 54, `${state.width}px`);
+check('七个导航入口均有可访问名称', await evaluate(`document.querySelectorAll('.navigation-item[aria-label]').length === 7`));
 check('手机断点页面无横向溢出', state.overflowX <= 0, `${state.overflowX}px`);
 
 await fetch(`http://127.0.0.1:${PORT}/json/close/${target.id}`);
