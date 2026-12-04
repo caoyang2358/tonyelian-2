@@ -3,7 +3,7 @@ import { ApiError, api } from '../../lib/api';
 import type { EnergyAllocationShare, EnergyWorkshopDayAllocation } from '../../lib/api';
 import { formatPrice } from './energyPriceFormat';
 import {
-  confirmationText, moneyText, pendingTodo, quantityText, ruleNote, scopeLabel,
+  moneyText, pendingTodo, quantityText, ruleNote, scopeLabel,
   settlementHeadline, settlementState,
 } from './dayDetailText';
 import './energy.css';
@@ -25,13 +25,6 @@ import './energy.css';
  * </ul>
  */
 
-const COST_RUN_STATUS: Record<string, string> = {
-  COMPLETED: '已完成',
-  RUNNING: '进行中',
-  FAILED: '失败',
-  NOT_RUN: '尚未核算',
-};
-
 const ENERGY_LABELS: Record<string, string> = {
   ELECTRICITY: '电',
   WATER: '水',
@@ -50,13 +43,6 @@ function percent(ratio: string | null): string {
   if (!Number.isFinite(value)) return '—';
   return `${(value * 100).toFixed(2)}%`;
 }
-
-/** 确认状态对应的字色：正常绿、待确认灰、已失效砖红。 */
-const CONFIRM_TONE: Record<string, string> = {
-  ok: 'en-ok',
-  pending: 'en-muted',
-  invalid: 'en-missing',
-};
 
 /** `2026-11-15` → `11-15`：生效日期在单价下面只做补充，年份同一年里重复没有信息量。 */
 function shortenDate(iso: string | null | undefined): string | null {
@@ -102,9 +88,6 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
   const shares = data
     ? (data.publicShare ? [...data.allocations, data.publicShare] : data.allocations)
     : [];
-  // 确认状态三态各用一种颜色：正常、待办、失效。失效不能染成绿色，否则「曾确认」读起来像「已确认」。
-  const confirmation = confirmationText(data?.dayConfirmation
-    ?? {confirmed: false, confirmedBy: null, confirmedAt: null, invalidated: false});
   const state = settlementState(data?.status ?? '', data?.allocationBasis ?? '');
   const amount = moneyText(data?.totalAmountYuan);
   const todo = pendingTodo(data?.missingItems.map(item => item.code) ?? []);
@@ -154,33 +137,19 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                   {settlementHeadline(data.status, data.allocationBasis, amount != null)}
                 </p>
 
-                <dl className="en-summary-facts">
-                  <div>
-                    <dt>产量依据</dt>
-                    <dd>
-                      {data.denominator.quantityTon
-                        ? <>
-                            {quantityText(data.denominator.quantityTon)} 吨
-                            {!data.denominator.complete && <span className="en-fact-flag">未确认</span>}
-                          </>
-                        : <span className="en-muted">未登记</span>}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>记录确认</dt>
-                    <dd className={CONFIRM_TONE[confirmation.tone]}>{confirmation.text}</dd>
-                  </div>
-                  <div className="en-fact-wide">
-                    <dt>核算批次</dt>
-                    <dd>
-                      {data.costRun.costRunId
-                        ? `第 ${data.costRun.costRunId} 次`
-                          + (COST_RUN_STATUS[data.costRun.status ?? ''] ? ` · ${COST_RUN_STATUS[data.costRun.status ?? '']}` : '')
-                          + (data.costRun.version !== null ? ` · v${data.costRun.version}` : '')
-                        : <span className="en-muted">尚未核算</span>}
-                    </dd>
-                  </div>
-                </dl>
+                {/* 金额下面只补一件事：这笔钱是按多少产量摊的。
+                    记录确认人/时间与核算批次号是系统内部留痕（演示数据里确认人还是「开发演示」），
+                    摆在结算单上让人对着一个跟金额无关的编号核，只会稀释结论；真要追，去核算页看批次。
+                    「未确认」这个例外仍然留在产量后面，因为它改变的是「这个 6.00 吨算不算数」。 */}
+                <p className="en-summary-basis">
+                  <span>产量依据</span>
+                  {data.denominator.quantityTon
+                    ? <span className="en-basis-value">
+                        {quantityText(data.denominator.quantityTon)} 吨
+                        {!data.denominator.complete && <span className="en-fact-flag">未确认</span>}
+                      </span>
+                    : <span className="en-muted">未登记</span>}
+                </p>
               </section>
 
               <section className="en-sheet-section">

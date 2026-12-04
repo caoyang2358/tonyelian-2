@@ -726,8 +726,19 @@
 .en-summary-facts dt { flex: 0 0 58px; margin: 0; color: #8d9a93; }
 .en-summary-facts dd { margin: 0; color: #2f423a; min-width: 0; overflow-wrap: anywhere; }
 
-/* 「分摊口径」撤掉后信息块只剩三项，第三项独占左半格会留一块空白；跨两列补齐一行。 */
-.en-summary-facts > div.en-fact-wide { grid-column: 1 / -1; }
+/* 结论之下只留一行产量依据：和金额同一张卡里，用细线隔开，读作单据的落款行而不是表格。 */
+.en-summary-basis {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin: 9px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid #e6ece3;
+  color: #8d9a93;
+  font-size: 12px;
+}
+
+.en-basis-value { color: #2f423a; font-variant-numeric: tabular-nums; }
 
 .en-fact-flag {
   margin-left: 6px;

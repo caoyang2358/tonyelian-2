@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  confirmationText, methodLabel, moneyText, pendingTodo, priceSnapshotText, qualityLabel,
+  methodLabel, moneyText, pendingTodo, priceSnapshotText, qualityLabel,
   quantityText, refreshText, ruleNote, scopeLabel, settlementHeadline, settlementState,
   sourceTraceText, stampText,
 } from '../src/features/energy/dayDetailText.ts';
@@ -61,33 +61,6 @@ test('价格快照要能拿着回价格页对上同一条记录：生效日、�
     '2026-11-15 起 · 价 #16',
   );
   assert.equal(priceSnapshotText(null), null);
-});
-
-test('确认三态：已确认、未确认、确认后又被补录推翻', () => {
-  const ok = confirmationText({
-    confirmed: true, confirmedBy: '开发演示', confirmedAt: '2026-11-19T20:49:07.188+08:00', invalidated: false,
-  });
-  assert.deepEqual(ok, {text: '已确认（开发演示 · 11-19 20:49）', tone: 'ok'});
-
-  assert.deepEqual(
-    confirmationText({confirmed: false, confirmedBy: null, confirmedAt: null, invalidated: false}),
-    {text: '未确认', tone: 'pending'},
-  );
-
-  // 失效不能染成「正常」：旧确认已不是依据，处理方式也不同。
-  const invalid = confirmationText({
-    confirmed: true, confirmedBy: '开发演示', confirmedAt: '2026-11-19T20:49:07.188+08:00', invalidated: true,
-  });
-  assert.equal(invalid.tone, 'invalid');
-  assert.match(invalid.text, /已失效/);
-  assert.match(invalid.text, /开发演示/);
-});
-
-test('确认人缺失时不留空括号', () => {
-  assert.deepEqual(
-    confirmationText({confirmed: true, confirmedBy: null, confirmedAt: null, invalidated: false}),
-    {text: '已确认', tone: 'ok'},
-  );
 });
 
 test('金额带币种符号与千分位，缺值返回 null 而不是 ¥0.00', () => {

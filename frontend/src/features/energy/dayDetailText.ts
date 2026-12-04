@@ -286,36 +286,3 @@ export function pendingTodo(codes: string[]): PendingTodo | null {
   }
   return null;
 }
-
-export interface ConfirmationLike {
-  confirmed: boolean;
-  confirmedBy: string | null;
-  confirmedAt: string | null;
-  invalidated: boolean;
-}
-
-export type ConfirmationTone = 'ok' | 'pending' | 'invalid';
-
-export interface ConfirmationText {
-  text: string;
-  tone: ConfirmationTone;
-}
-
-/**
- * 确认状态。
- *
- * <p>三态分开，因为处理方式不同：没确认要去确认；确认过了但被补录推翻，要重新核对
- * （旧确认不再是依据）；只写一句「未确认」会把后者也归到前者，让人以为从没确认过。</p>
- */
-export function confirmationText(confirmation: ConfirmationLike): ConfirmationText {
-  const who = confirmation.confirmedBy;
-  const when = stampText(confirmation.confirmedAt);
-  const mark = [who, when].filter(Boolean).join(' · ');
-  if (confirmation.confirmed && confirmation.invalidated) {
-    return {text: mark ? `曾确认（${mark}），其后有补录或更正，确认已失效` : '曾确认，其后有补录或更正，确认已失效', tone: 'invalid'};
-  }
-  if (confirmation.confirmed) {
-    return {text: mark ? `已确认（${mark}）` : '已确认', tone: 'ok'};
-  }
-  return {text: '未确认', tone: 'pending'};
-}
