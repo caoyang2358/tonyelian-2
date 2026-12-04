@@ -2,9 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   methodLabel, moneyText, pendingTodo, priceSnapshotText, qualityLabel,
-  quantityText, refreshText, ruleNote, scopeLabel, settlementHeadline, settlementState,
-  sourceTraceText, stampText,
+  quantityText, reconciliationGap, refreshText, ruleNote, scopeLabel, settlementHeadline,
+  settlementState, sourceTraceText, stampText,
 } from '../src/features/energy/dayDetailText.ts';
+
+test('核对表只在真有差额时出现：全部分完不占屏，差一点也要报', () => {
+  const balanced = [
+    {difference: '0.000000', amountDifferenceYuan: '0.00'},
+    {difference: '0.000000', amountDifferenceYuan: '0.00'},
+  ];
+  assert.equal(reconciliationGap(balanced), false);
+  assert.equal(reconciliationGap([]), false);
+
+  // 差 0.02 度电也是差：这张表存在的唯一理由就是把这 0.02 找出来。
+  assert.equal(reconciliationGap([{difference: '0.020000', amountDifferenceYuan: '0.00'}]), true);
+  // 用量平、金额不平同样要报——进成本台账的是金额。
+  assert.equal(reconciliationGap([{difference: '0.000000', amountDifferenceYuan: '0.01'}]), true);
+  // null 是「算不出来」（缺产量/缺单价），结论句与待办已交代，不靠这张表喊。
+  assert.equal(reconciliationGap([{difference: null, amountDifferenceYuan: null}]), false);
+});
 
 test('质量码翻成业务话，不把 GOOD/PARTIAL 露给业务员', () => {
   assert.equal(qualityLabel('GOOD'), '数据正常');

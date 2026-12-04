@@ -3,7 +3,7 @@ import { ApiError, api } from '../../lib/api';
 import type { EnergyAllocationShare, EnergyWorkshopDayAllocation } from '../../lib/api';
 import { formatPrice } from './energyPriceFormat';
 import {
-  moneyText, pendingTodo, quantityText, ruleNote, scopeLabel,
+  moneyText, pendingTodo, quantityText, reconciliationGap, ruleNote, scopeLabel,
   settlementHeadline, settlementState,
 } from './dayDetailText';
 import './energy.css';
@@ -89,6 +89,8 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
     ? (data.publicShare ? [...data.allocations, data.publicShare] : data.allocations)
     : [];
   const state = settlementState(data?.status ?? '', data?.allocationBasis ?? '');
+  // 核对表只收真有差额的能源：都分完时整块不出现，出现时也只列没对上的那几项。
+  const gapRows = data?.reconciliation.filter(row => reconciliationGap([row])) ?? [];
   const amount = moneyText(data?.totalAmountYuan);
   const todo = pendingTodo(data?.missingItems.map(item => item.code) ?? []);
   // 待办卡片只放一条主事项，其余缺项原样列在下面：合并成「数据不完整」等于把处置办法也吞掉了。
@@ -313,7 +315,9 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                       </table>
                     </div>
 
-                    {data.reconciliation.length > 0 && (
+                    {/* 都分完了就不摆这张表：三项能源 × 两行「已分完」只证明了一件本该成立的事，
+                        却要占半屏。有差额才出现，那时它才是这张单上唯一的警报。 */}
+                    {gapRows.length > 0 && (
                       <>
                         <p className="en-sheet-subtitle">用量与金额核对</p>
                         <div className="en-table-wrap">
@@ -329,7 +333,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                               </tr>
                             </thead>
                             <tbody>
-                              {data.reconciliation.map(row => (
+                              {gapRows.map(row => (
                                 <Fragment key={row.energyType}>
                                   <tr>
                                     <td rowSpan={2} className="en-recon-energy">

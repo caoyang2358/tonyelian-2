@@ -288,3 +288,25 @@ export function pendingTodo(codes: string[]): PendingTodo | null {
   }
   return null;
 }
+
+/** 核对行只取两个差额字段，免得整个接口类型被纯函数模块吃进来。 */
+export interface ReconGapLike {
+  difference: string | null;
+  amountDifferenceYuan: string | null;
+}
+
+/**
+ * 用量与金额是否真的对不上。
+ *
+ * <p>分摊正常的日常是三项能源 × 两行「已分完」，整块表格只证明了一件本来就该成立的事：
+ * 分出去的和总量相等，读的人却为此翻掉半屏。所以这张表按「有事才出现」处理——
+ * 一项都不差时不显示，一旦有差额就整块摆出来，因为那是这张单上唯一的警报。</p>
+ *
+ * <p>null 不算差额：那是有东西没算出来（缺产量、缺单价），结论句和待办已经交代过，
+ * 再摆一行「差 —」只是噪声。</p>
+ */
+export function reconciliationGap(rows: ReconGapLike[]): boolean {
+  return rows.some(row =>
+    (row.difference !== null && Number(row.difference) !== 0)
+    || (row.amountDifferenceYuan !== null && Number(row.amountDifferenceYuan) !== 0));
+}
