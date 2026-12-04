@@ -437,8 +437,7 @@ function QuantityCard({label, quantity, showAmount = true}: {
   const groups = groupMissingItems(missing);
   const excluded = isExcludedOnly(quantity);
   // 有已知部分就写「已确认多少」，否则才写为什么是空的；两者都没有就不占这一行。
-  const hint = quantity.knownValue ? null : emptyHint(quantity);
-  return (
+  const hint = quantity.knownValue ? null : emptyHint(quantity);  return (
     <div className={`en-quantity en-quantity-${quantity.completeness.toLowerCase()}`}>
       <div className="en-quantity-head">
         <span className="en-quantity-label">{label}</span>
@@ -455,6 +454,12 @@ function QuantityCard({label, quantity, showAmount = true}: {
         {quantityText(quantity.value) ?? '—'}
         <span className="en-unit">{quantity.unit}</span>
       </p>
+      {/* 口径不计入就在卡面写完：产量只有日粒度，区间不满一天无法折算，不是缺测。
+          原先这里挂一个「为什么没有数」要点开才看到一句原因，问句还像在质问系统；
+          原因本来就一句话，摊在卡上比藏在折叠里省一次点击。 */}
+      {excluded && (
+        <p className="en-quantity-note">区间不足一整天，暂不合计</p>
+      )}
       {showAmount && (
         <p className="en-quantity-amount">
           {quantity.amountYuan
@@ -471,9 +476,10 @@ function QuantityCard({label, quantity, showAmount = true}: {
             : hint}
         </p>
       )}
-      {missing.length > 0 && (
+      {/* 口径排除时卡面已经写完原因，且那一格只有这一条缺项，不必再放一个折叠重复一遍。 */}
+      {missing.length > 0 && !excluded && (
         <details className="en-gap">
-          <summary>{excluded ? '为什么没有数' : `${missing.length} 项缺失`}</summary>
+          <summary>{`${missing.length} 项缺失`}</summary>
           <ul className="en-gap-list">
             {groups.slice(0, 8).map((group, index) => (
               <li key={`${group.code}-${group.dates[0] ?? ''}-${index}`}>

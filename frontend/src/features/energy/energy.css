@@ -437,6 +437,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 口径不计入的一句说明：数没丢，只是这段区间不满一天、产量是日粒度不折算，
+   所以用中性灰而不是「已知部分」那种警示黄——它不提示去补数据。 */
+.en-quantity-note {
+  margin: 2px 0 0;
+  color: #8d9a93;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .en-quantity-known {
   margin: 0;
   color: #8a6a2a;
