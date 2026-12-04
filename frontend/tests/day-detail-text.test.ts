@@ -108,7 +108,13 @@ test('结论句按分摊口径分岔：只有走库存成本的口径才说记�
   assert.match(settlementHeadline('ALLOCATED', 'OUTPUT_WEIGHT', true), /分摊/);
   // 车间一：能源确实随铜杆进了订单，只是没有一笔按比例分摊的记录。
   // 写成「未向订单分摊」会和订单详情里「其中：车间一能源」那一行直接打架。
-  assert.match(settlementHeadline('ALLOCATED', 'STOCK_COST', true), /不单独向订单分摊/);
+  const toStock = settlementHeadline('ALLOCATED', 'STOCK_COST', true);
+  assert.match(toStock, /不单独向订单分摊/);
+  // 落点必须是真入库对象：在库铜杆是半成品，写成「库存成品」会被读成成品库。
+  assert.match(toStock, /铜杆入库成本/);
+  assert.doesNotMatch(toStock, /库存成品/);
+  // 钱最终到订单的路径要写出来，否则「不计订单成本」读起来像这笔钱丢了。
+  assert.match(toStock, /领用或交付时，费用随成本转入订单/);
 
   // 金额算出来了但状态仍未完成：这时可以说「暂计入」，但要落在真实存在的对象上
   // ——库里只有 ROD_STOCK，没有叫「库存公共成本」的台账。
