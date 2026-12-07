@@ -575,8 +575,44 @@ class CostEngineTest {
         assertThat(origin.selfMaterialYuan()).isEqualByComparingTo("300500.00");
         assertThat(origin.selfEnergyYuan()).isEqualByComparingTo("500.00");
         assertThat(origin.purchasedYuan()).isEqualByComparingTo("400000.00");
+        assertThat(origin.otherYuan()).isEqualByComparingTo("0.00");
         // 构成之和必须回到成本项本身，否则页面会出现「分项加起来对不上合计」。
         assertThat(origin.total()).isEqualByComparingTo("701000.00");
+    }
+
+    @Test
+    @DisplayName("归属比例除不尽：分位尾差补进占比最大的项，不凭空长出「其他来源」")
+    void roundingGapFallsOnLargestShareNotOtherOrigin() {
+        // 自产 10 吨 602000（材料 600000 + 车间一/二能源 2000），外购 2 吨 120000，共 12 吨。
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(WIRE),
+                List.of(
+                        movement(20, 3, null, null, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movementWithCost(21, 3, null, null, "PURCHASE_RECEIPT", "2026-11-17",
+                                "2.000", "120000.00"),
+                        movement(22, 3, 9302L, null, "DELIVERY", "2026-11-17", "-4.000")),
+                List.of(new CostEngine.OutputFact(903, 3, 1L, "T:3:2026-11-17", DAY,
+                        new BigDecimal("10.000"), "QUALIFIED_OUTPUT", 20,
+                        List.of())),
+                List.of(),
+                List.of(),
+                List.of(new CostEngine.EnergyFact(703, 3, DAY, "ELECTRICITY", "WIRE_STOCK",
+                        null, 903L, new BigDecimal("10.000"), new BigDecimal("2000.00"))));
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs, List.of(
+                new CostEngine.FinishedAllocationFact(1, 9302, 3, 0,
+                        new BigDecimal("4.000"), 22L)));
+
+        CostEngine.OrderDraft finished = outcome.orders().stream()
+                .filter(item -> item.itemType().equals(CostModels.ITEM_PUBLIC_FINISHED))
+                .findFirst().orElseThrow();
+        CostEngine.CostOrigin origin = finished.origin();
+        assertThat(origin).isNotNull();
+
+        // 4/12 除不尽：三项各自舍入后必然差几分钱，这几分钱属于主项，不属于「其他」。
+        assertThat(origin.otherYuan()).isEqualByComparingTo("0.00");
+        assertThat(origin.purchasedYuan()).isEqualByComparingTo("40000.00");
+        assertThat(origin.total()).isEqualByComparingTo(finished.amountYuan());
     }
 
     // ---------------------------------------------------------------- 构造器

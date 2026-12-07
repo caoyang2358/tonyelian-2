@@ -187,16 +187,31 @@ public final class CostEngine {
                     .add(purchasedYuan).add(otherYuan));
         }
 
-        /** 按归属比例拆一份构成；给了 {@code expectedTotal} 时用尾差项补齐，保证分项之和等于成本项金额。 */
+        /** 按归属比例拆一份构成；给了 {@code expectedTotal} 时补齐分位尾差，保证分项之和等于成本项金额。 */
         public CostOrigin scaled(BigDecimal ratio, BigDecimal expectedTotal) {
             BigDecimal material = CostModels.amount(selfMaterialYuan.multiply(ratio));
             BigDecimal energy = selfEnergyYuan == null ? null
                     : CostModels.amount(selfEnergyYuan.multiply(ratio));
             BigDecimal purchased = CostModels.amount(purchasedYuan.multiply(ratio));
-            BigDecimal other = expectedTotal == null ? CostModels.amount(otherYuan.multiply(ratio))
-                    : expectedTotal.subtract(material)
+            BigDecimal other = CostModels.amount(otherYuan.multiply(ratio));
+            if (expectedTotal != null) {
+                // 尾差是比例缩放留下的分位余数，不是「其他来源」的钱：补到占比最大的那一项，
+                // 否则纯自产/纯外购的订单也会凭空多出一行「其他 ¥0.0x」，读起来像来历不明的成本。
+                BigDecimal gap = expectedTotal.subtract(material)
                         .subtract(energy == null ? BigDecimal.ZERO : energy)
-                        .subtract(purchased);
+                        .subtract(purchased).subtract(other);
+                if (gap.signum() != 0) {
+                    if (material.signum() > 0) {
+                        material = material.add(gap);
+                    } else if (purchased.signum() > 0) {
+                        purchased = purchased.add(gap);
+                    } else if (energy != null && energy.signum() > 0) {
+                        energy = energy.add(gap);
+                    } else {
+                        other = other.add(gap);
+                    }
+                }
+            }
             return new CostOrigin(material, energy, purchased, other, complete, missingItems);
         }
     }
