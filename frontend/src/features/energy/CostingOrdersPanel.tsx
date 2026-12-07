@@ -109,7 +109,7 @@ export function CostingOrdersPanel() {
       <p className="en-scope-banner" role="note">
         <span className="en-scope-banner-tag">盈亏口径</span>
         <span>
-          <strong>估算毛利 = 结算金额 − 材料与车间能耗费</strong>。
+          <strong>估算毛利 = 结算金额 − 材料与能源成本</strong>。
           自产按投入材料与能源计价，外购成品按采购价、不摊生产能耗；
           人工、折旧、租金未计入，<strong>不等于净利润</strong>，不能作报价或结算依据。
         </span>
@@ -117,7 +117,7 @@ export function CostingOrdersPanel() {
 
       {/* 原先这里有一条「核算记录 #31 · 已完成 · 完成于…」的横幅，已按 2026-12-03 评审撤下：
           批次与完成时间回答的是「这些数是谁算的」，属审计信息，看价的人不需要每屏读一次。
-          批次号仍在每行「核算状态」与「测算依据」抽屉里可追，重算页也能按批次查。
+          批次号仍在每行「核算状态」与「测算依据」抽屉里可追。
           仍要保留的是「没有核算」这个前提——没有它，表格里的空值会被当成 0。 */}
       {noRun && (
         <p className="en-notice">
@@ -451,8 +451,8 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                     )}
                   </div>
                   <p className="en-sheet-foot">
-                    自产按实际投入材料与能源计价；外购成品按采购价计价，不含生产能耗。
-                    车间能源作为独立项计入成本合计；人工、折旧、租金未计入。
+                    备货按领用或外购入库时的账面成本计价：自产按投入材料与能源，
+                    外购成品按采购价、不含生产能耗。车间能源作为独立项计入成本合计；人工、折旧、租金未计入。
                   </p>
                 </section>
               )}

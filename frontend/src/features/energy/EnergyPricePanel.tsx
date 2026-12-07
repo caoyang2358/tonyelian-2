@@ -3,7 +3,7 @@ import { ApiError, ENERGY_SCOPE_LABELS, ENERGY_TYPES, api } from '../../lib/api'
 import type {
   AffectedScope, CostingStatus, EnergyPricePageResult, EnergyType, WorkshopOption,
 } from '../../lib/api';
-import { formatPrice, priceError } from './energyPriceFormat';
+import { formatPrice, historicalPriceImpact, priceError } from './energyPriceFormat';
 import { today } from '../../lib/dataClock';
 import './energy.css';
 
@@ -59,17 +59,7 @@ const EMPTY_FILTERS: Filters = {
   energyType: '', scope: '', effectiveFrom: '', effectiveTo: '', includeHistory: false,
 };
 
-export interface EnergyPricePanelProps {
-  /**
-   * 把「这次改动影响到哪一段」变成可执行的动作：带着范围与原因跳到补算页。
-   *
-   * <p>价格变更不自动触发补算——重不重算由人决定（K05 的区间是显式入参）。
-   * 这里只负责把人需要的信息递过去，不替他按下执行。</p>
-   */
-  onRequestRecalc?: (range: {from: string; to: string | null}) => void;
-}
-
-export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) {
+export function EnergyPricePanel() {
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = useState(1);
   const [matchWorkshop, setMatchWorkshop] = useState('');
@@ -139,6 +129,42 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
       return workshops.find(item => item.id === id)?.name ?? `车间 ${id}`;
     },
     [workshops]);
+
+  // 补算不自动跟着改价跑：它对整段区间重算一次成本，有副作用，得由人按下按钮。
+  // 这里只是把「这次改价影响到哪一段」备好，等读者在提示条上点「重新核算该区间」。
+  const [impact, setImpact] = useState<
+    {from: string; to: string; operator: string; requestId: string} | null>(null);
+  const [recalculating, setRecalculating] = useState(false);
+  const [recalcError, setRecalcError] = useState('');
+  const impactDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (impact) impactDialog.current?.showModal();
+  }, [impact]);
+
+  const recalculate = async () => {
+    if (!impact || recalculating) return;
+    const scope = {from: impact.from, to: impact.to, workshopIds: [] as string[]};
+    setRecalculating(true);
+    setRecalcError('');
+    try {
+      const result = await api.costingRecalculate({
+        requestId: impact.requestId, operatorName: impact.operator,
+        reason: `能源价格调整（${impact.from} 至 ${impact.to}），更新完整成本台账`,
+      });
+      setImpact(null);
+      const receipt = result.data;
+      setNotice({
+        text: receipt.status === 'COMPLETED'
+          ? `能源调价补算已完成，核算运行 #${receipt.costRunId}。`
+          : `核算运行 #${receipt.costRunId} 已登记，仍有成本待核算：`
+            + receipt.missingItems.map(item => item.message).join('、'),
+        scope,
+        status: receipt.status === 'COMPLETED' ? 'COMPLETE' : 'PENDING',
+      });
+    } catch (error) {
+      setRecalcError(error instanceof Error ? error.message : '补算失败，请重试。');
+    } finally { setRecalculating(false); }
+  };
 
   const handleSaved = (message: string, scope: AffectedScope, status: CostingStatus) => {
     setDialogOpen(false);
@@ -249,9 +275,21 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
       {notice && <p className="en-notice" role="status">{notice.text}
         {/* 只有确有耗用的区间才有可补的核算。未涉及核算区间时不放这个按钮，
             否则会把人引向一次什么都不改变的空补算。 */}
-        {notice.status === 'PENDING' && onRequestRecalc && (
-          <button type="button" className="en-link"
-            onClick={() => onRequestRecalc({from: notice.scope.from, to: notice.scope.to})}>
+        {notice.status === 'PENDING' && (
+          <button type="button" className="en-link" onClick={() => {
+            const historical = historicalPriceImpact(
+              {from: notice.scope.from, to: notice.scope.to ?? null}, today());
+            if (!historical) {
+              setNotice({...notice, text: notice.text + '受影响区间尚未结束，暂无需补算。'});
+              return;
+            }
+            setRecalcError('');
+            setImpact({
+              from: historical.from, to: historical.to,
+              operator: rememberedOperator() || '未填写经办人',
+              requestId: newRequestId(),
+            });
+          }}>
             重新核算该区间
           </button>
         )}
@@ -322,6 +360,18 @@ export function EnergyPricePanel({onRequestRecalc}: EnergyPricePanelProps = {}) 
         </div>
       </div>
 
+      {impact && <dialog ref={impactDialog} className="price-impact" aria-labelledby="impact-title"
+        onCancel={event => {event.preventDefault(); if (!recalculating) setImpact(null);}}>
+        <h3 id="impact-title">按新价格重算成本</h3>
+        <p>生效区间涉及 {impact.from} 至 {impact.to} 的用能记录。现在按各日适用价格重新生成完整成本台账？</p>
+        {recalcError && <p role="alert">{recalcError}</p>}
+        <footer>
+          <button className="button" disabled={recalculating} onClick={() => setImpact(null)}>稍后处理</button>
+          <button className="button button-primary" disabled={recalculating} onClick={recalculate}>
+            {recalculating ? '正在补算…' : '确认补算'}
+          </button>
+        </footer>
+      </dialog>}
       {dialogOpen && (
         <PriceDialog workshops={workshops}
           onClose={() => setDialogOpen(false)} onSaved={handleSaved} />

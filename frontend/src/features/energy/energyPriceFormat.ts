@@ -36,5 +36,26 @@ export function priceError(raw: string): string | null {
  * 「今天」不在这里算：演示环境把数据的现在设在会议那天，按浏览器时钟会把价格生效日期
  * 卡在真实的那一天，会议那几天的价格根本录不进去。改用 {@code lib/dataClock} 里的
  * {@code today()}，全站一个来源。为了让本文件保持纯函数（可被 node --test 直接加载），
- * 不在这里引入那条依赖。
+ * 不在这里引入那条依赖——需要「今天」的函数一律由调用方传进来。
  */
+
+/**
+ * 调价后需要提示补算的历史区间。
+ *
+ * 未来生效的价格只影响未来新发生的用能，不打断当前页面。历史价格的影响区间
+ * 截止到昨天，避免把今天尚未结束的用能提前当成完整成本。
+ *
+ * @param today 由调用方传入的业务「今天」（{@code lib/dataClock} 的 {@code today()}），
+ *              不在此处读浏览器时钟。
+ */
+export function historicalPriceImpact(
+  scope: {from: string; to: string | null},
+  today: string,
+): {from: string; to: string} | null {
+  const yesterdayDate = new Date(today + 'T00:00:00Z');
+  yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+  const yesterday = yesterdayDate.toISOString().slice(0, 10);
+  if (scope.from > yesterday) return null;
+  const to = scope.to && scope.to < yesterday ? scope.to : yesterday;
+  return to < scope.from ? null : {from: scope.from, to};
+}

@@ -28,6 +28,13 @@ public final class PlanningModels {
                                String customerNames, String plannedQualifiedTon, String status,
                                long version) {}
     public record CreateResult(String id, long version) {}
+    public record ProgressTask(String taskId, String kind, String workshopName, String materialName,
+                               LocalDate plannedDate, LocalDate actualFrom, LocalDate actualTo,
+                               String plannedTon, String actualTon, String status) {}
+    public record OrderProgress(List<ProgressTask> tasks, String plannedStockRodTon) {}
+    public record OpenPlan(String planId, int taskCount) {}
+    public record PlanCancellationWrite(String requestId, String planId, long expectedOrderVersion,
+                                        String reason, String operatorName) {}
     public record MaterialWrite(String requestId, String code, String name, String specification,
                                 String operatorName) {}
     public record OrderWrite(String requestId, String orderNo, String customerName, String wireMaterialId,

@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import type { Page } from '../../components/Icon';
 import { CostingOrdersPanel } from './CostingOrdersPanel';
-import { CostingRunsPanel } from './CostingRunsPanel';
-import type { RecalcPreset } from './CostingRunsPanel';
 import { CostingStocksPanel } from './CostingStocksPanel';
 import { EnergyPricePanel } from './EnergyPricePanel';
 import { EnergyTotalsPanel } from './EnergyTotalsPanel';
@@ -11,17 +9,16 @@ import './energy.css';
 /**
  * 系统二 · 生产与能源统计。
  *
- * <p>视图划分按《页面与交互规格》第 1 节：总量统计、订单盈亏、库存价值、能源价格，
- * 外加核算运行。每日分摊不单独占页签——它是总量的详情，从某车间某日点进去看。</p>
+ * <p>视图划分按《页面与交互规格》第 1 节：总量统计、订单盈亏、库存价值、能源价格。
+ * 每日分摊不单独占页签——它是总量的详情，从某车间某日点进去看。</p>
  *
- * <p>五个视图背后都是真实接口：E01/E02 用量与日来源、E03 当日分摊、E04—E06 价格、
- * K01/K02 库存价值与成本流水、K03/K04 订单盈亏、K05/K06 补算与运行查询。</p>
- *
- * <p>补算（界面叫「成本重算」）放在独立页签而不是塞进订单盈亏：它对全区间重算一次成本，有副作用。
- * 价格页改完价会把受影响区间带过来预填，但执行仍要人在这一页确认——重不重算由人决定。</p>
+ * <p>四个视图背后都是真实接口：E01/E02 用量与日来源、E03 当日分摊、E04—E06 价格、
+ * K01/K02 库存价值与成本流水、K03/K04 订单盈亏。K05 补算不设独立页签：订单与计划模块
+ * 已有「重新核算」，两处再各摆一个入口会让人不知道点哪个才对；补算能力保留在能源调价
+ * 之后由本页就地触发，接口本身不变。</p>
  */
 
-type ViewId = 'totals' | 'costing' | 'stock' | 'price' | 'runs';
+type ViewId = 'totals' | 'costing' | 'stock' | 'price';
 
 interface View {
   id: ViewId;
@@ -52,27 +49,17 @@ const VIEWS: View[] = [
     label: '能源价格',
     hint: '通用价与车间专用价，按用能日期生效',
   },
-  {
-    id: 'runs',
-    label: '成本重算',
-    hint: '当前成本由哪次核算给出、结果如何；数据补齐或价格变更后在此重算',
-  },
 ];
 
 function renderView(
   view: ViewId,
-  recalcPreset: RecalcPreset | null,
-  onRequestRecalc: (range: {from: string; to: string | null}) => void,
-  onPresetUsed: () => void,
   onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void,
 ) {
   switch (view) {
     case 'totals': return <EnergyTotalsPanel onOpenRecords={onOpenRecords} />;
     case 'costing': return <CostingOrdersPanel />;
     case 'stock': return <CostingStocksPanel />;
-    case 'price': return <EnergyPricePanel onRequestRecalc={onRequestRecalc} />;
-    case 'runs':
-      return <CostingRunsPanel preset={recalcPreset} onPresetUsed={onPresetUsed} />;
+    case 'price': return <EnergyPricePanel />;
   }
 }
 
@@ -85,14 +72,7 @@ export interface EnergyStatisticsPageProps {
 
 export function EnergyStatisticsPage({item, onOpenRecords}: EnergyStatisticsPageProps) {
   const [view, setView] = useState<ViewId>('totals');
-  // 价格页算出的受影响区间暂存在这一层：页签之间没有别的通道。
-  const [recalcPreset, setRecalcPreset] = useState<RecalcPreset | null>(null);
   const active = VIEWS.find(entry => entry.id === view)!;
-
-  const requestRecalc = ({from, to}: {from: string; to: string | null}) => {
-    setRecalcPreset({from, to, reason: '价格变更后重算受影响区间'});
-    setView('runs');
-  };
 
   return (
     <section className="en-panel">
@@ -127,7 +107,7 @@ export function EnergyStatisticsPage({item, onOpenRecords}: EnergyStatisticsPage
               回到总量统计
             </button>
           </div>
-        : renderView(view, recalcPreset, requestRecalc, () => setRecalcPreset(null), onOpenRecords)}
+        : renderView(view, onOpenRecords)}
     </section>
   );
 }

@@ -32,9 +32,11 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
 
 /** 订单计费项类型。PUBLIC_FINISHED 的语义是「把成品成本带进这张单」，不是「未归属」。 */
 export const COST_ITEM_LABELS: Record<string, string> = {
-  ROD_ISSUE: '铜杆领用',
+  ROD_ISSUE: '领用铜杆成本',
   WORKSHOP_ENERGY: '车间能源',
-  PUBLIC_FINISHED: '成品成本带入',
+  // 与上一行同一句法（动作 + 成本）。不用「现货库存成本」：这批铜丝是成品库存，
+  // 不是现货交易，且「现货」会让人以为可以按市价重估，实际是账面成本带入。
+  PUBLIC_FINISHED: '带入成品成本',
 };
 
 export const PRODUCTION_RESULT_LABELS: Record<string, string> = {
