@@ -2,6 +2,8 @@ import {useState} from 'react';
 import {newRequestId, postProduction} from '../../lib/productionApi';
 import {SaveFeedback, errorFeedback} from './shared';
 
+import {ProductSelect} from './ProductSelect';
+
 const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
 
 /**
@@ -16,7 +18,6 @@ export function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved
   // 产品自行选择，但只列出该车间的合法产出，保证不会选错。
   const [recordType, setRecordType] = useState('PLATE_INPUT');
   const [workshopId, setWorkshopId] = useState('1');
-  const [materialId, setMaterialId] = useState('2');
   const typeOptions: [string, string][] = [
     ['PLATE_INPUT', '铜板投料（车间1）'], ['ROD_OUTPUT', '铜杆称重（车间1）'],
     ['ROD_HANDOVER', '接收铜杆（车间2 · 领取车间1交来的杆）'], ['WIRE_OUTPUT', '铜丝称重（车间2）'],
@@ -24,9 +25,6 @@ export function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved
   const typeWorkshop: Record<string, '1' | '2'> = {
     PLATE_INPUT: '1', ROD_OUTPUT: '1', ROD_HANDOVER: '2', WIRE_OUTPUT: '2',
   };
-  const productOptions: [string, string][] = workshopId === '1'
-    ? [['2', '直径 8mm 铜杆']]
-    : [['3', '直径 2.6mm 铜丝']];
   // 每个登记事项都填计划与实际，名称跟随事项；差额实时显示，和任务页口径一致。
   const [plannedTon, setPlannedTon] = useState('');
   const [actualTon, setActualTon] = useState('');
@@ -77,7 +75,7 @@ export function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved
       try {
         const result = await postProduction('/api/v1/production/unplanned-records', {
           requestId: newRequestId(),
-          recordType, workshopId: pickedWorkshop, materialId,
+          recordType, workshopId: pickedWorkshop, materialId: String(data.get('materialId')),
           anchorActualDate: actualDate,
           operatorName: String(data.get('operatorName') ?? '').trim() || '系统管理员',
           reason, fact,
@@ -105,17 +103,12 @@ export function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved
             setRecordType(next);
             setPlannedTon(''); setActualTon('');
             const ws = typeWorkshop[next];
-            if (ws) {setWorkshopId(ws); setMaterialId(ws === '1' ? '2' : '3');}
+            if (ws) setWorkshopId(ws);
           }}>
             {typeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>产品</span>
-          <select value={materialId} onChange={event => setMaterialId(event.target.value)}>
-            {productOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
+        <ProductSelect workshopId={workshopId}/>
         <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
           <span>发生日期</span>
           <input name="actualDate" type="date" required defaultValue={today()}

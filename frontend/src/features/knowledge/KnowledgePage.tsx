@@ -134,6 +134,20 @@ export function KnowledgePage({ back }: PendingPageProps) {
   const [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [reload, setReload] = useState(0);
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    setCategoryCounts({});
+    void Promise.allSettled(Object.keys(categories).map(async category => {
+      const {total} = await knowledgeApi.list({category}, 1, controller.signal, 1);
+      return [category, total] as const;
+    })).then(results => {
+      if (!controller.signal.aborted) setCategoryCounts(Object.fromEntries(
+        results.flatMap(result => result.status === "fulfilled" ? [result.value] : [])
+      ));
+    });
+    return () => controller.abort();
+  }, [reload]);
   const [equipment, setEquipment] = useState<Equipment[]>([]),
     [types, setTypes] = useState<ReferenceOption[]>([]),
     [referenceError, setReferenceError] = useState("");
@@ -455,7 +469,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
             {[{code: '', name: '全部'}, ...types].map(type => <button className="button" key={type.code}
               type="button" aria-pressed={filter.equipmentType === type.code} onClick={() => change('equipmentType', type.code)}>{type.name}</button>)}
           </div>
-          <CategoryCovers value={filter.category} onChange={value => change("category", value)}/>
+          <CategoryCovers counts={categoryCounts} value={filter.category} onChange={value => change("category", value)}/>
           </section>
           {loading ? (
             <p role="status">正在读取知识…</p>

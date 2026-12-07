@@ -29,9 +29,9 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
 
 /** 订单计费项类型。 */
 export const COST_ITEM_LABELS: Record<string, string> = {
-  ROD_ISSUE: '铜杆领用',
+  ROD_ISSUE: '领用铜杆成本',
   WORKSHOP_ENERGY: '车间能源',
-  PUBLIC_FINISHED: '公共成品带入',
+  PUBLIC_FINISHED: '现货库存成本',
 };
 
 export const PRODUCTION_RESULT_LABELS: Record<string, string> = {

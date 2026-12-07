@@ -32,9 +32,25 @@ export function priceError(raw: string): string | null {
   return null;
 }
 
-/** 本地日期 yyyy-MM-dd，不用 UTC 以免跨零点时把"今天"变成明天。 */
+/** 价格生效日期使用工厂业务时区。 */
 export function localToday(): string {
-  const now = new Date();
-  const offset = now.getTimezoneOffset() * 60000;
-  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+  return new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+}
+
+/**
+ * 调价后需要提示补算的历史区间。
+ *
+ * 未来生效的价格只影响未来新发生的用能，不打断当前页面。历史价格的影响区间
+ * 截止到昨天，避免把今天尚未结束的用能提前当成完整成本。
+ */
+export function historicalPriceImpact(
+  scope: {from: string; to: string | null},
+  today = localToday(),
+): {from: string; to: string} | null {
+  const yesterdayDate = new Date(today + 'T00:00:00Z');
+  yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+  const yesterday = yesterdayDate.toISOString().slice(0, 10);
+  if (scope.from > yesterday) return null;
+  const to = scope.to && scope.to < yesterday ? scope.to : yesterday;
+  return to < scope.from ? null : {from: scope.from, to};
 }

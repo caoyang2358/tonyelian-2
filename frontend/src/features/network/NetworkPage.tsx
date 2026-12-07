@@ -2,6 +2,14 @@ import { PageHeading } from '../../components/PageHeading';
 import { Icon } from '../../components/Icon';
 import { useEffect, useRef, useState } from 'react';
 import { EquipmentGlyph } from '../../components/EquipmentGlyph';
+
+const processGlyphs: Record<string, string> = {
+  铜板上料: 'MATERIAL_FEED', 熔化: 'MELTING_FURNACE', 保温: 'HOLDING_FURNACE',
+  结晶水冷: 'COOLING_UNIT', 牵引: 'CASTING_TRACTION', 轧制: 'ROLLING_MILL',
+  冷却清洗: 'COOLING_UNIT', 'Φ8 铜杆收卷': 'COILER', 铜杆接收: 'MATERIAL_FEED',
+  放线: 'COILER', 多道次冷拉: 'DRAWING_MACHINE', 在线测径: 'DIAMETER_GAUGE',
+  成品收卷: 'COILER', 规格检验: 'DIAMETER_GAUGE',
+};
 import type { PointerEvent } from 'react';
 import { ApiError, api, fetchApi } from '../../lib/api';
 import type { Equipment, SensorSummary } from '../../lib/api';
@@ -298,7 +306,7 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
       </div>
     </div>
     <div className="network-process"><strong className="visually-hidden">工艺顺序</strong>
-      {layout.processSteps.length ? <ol>{layout.processSteps.map(step => <li key={step}>{step}</li>)}</ol> : <span>暂无工艺信息</span>}
+      {layout.processSteps.length ? <ol>{layout.processSteps.map(step => <li key={step}><EquipmentGlyph typeCode={processGlyphs[step]} size={40}/><span>{step}</span></li>)}</ol> : <span>暂无工艺信息</span>}
     </div>
     {status && <p className="network-notice" role="status">{status}</p>}
     {(repeatedEquipmentIds.size > 0 || orphanSensors.length > 0) && <div className="network-layout-advisory" role="status">
@@ -342,7 +350,7 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
           if (event.detail === 0 || !drag.current?.moved) setSelected(node);
           drag.current = null;
         }} aria-label={title(node)}>
-          <EquipmentGlyph typeCode={equipmentById.get(node.objectId)?.typeCode} size={38} />
+          <EquipmentGlyph typeCode={equipmentById.get(node.objectId)?.typeCode} name={equipmentById.get(node.objectId)?.name} size={50} />
           <span>{equipmentById.get(node.objectId)?.name ?? title(node)}</span>
           {equipmentById.has(node.objectId) && <small>{equipmentById.get(node.objectId)?.code}</small>}
         </button>
@@ -363,7 +371,7 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
       {!selected ? <p>在画布中选择设备，查看资料和所属测点。</p> : <>
       <div className="network-selection">
         <span className="network-selection-symbol">{selected.kind === 'SENSOR'
-          ? <Icon name="network" size={24}/> : <EquipmentGlyph typeCode={selectedEquipment?.typeCode} size={30}/>}</span>
+          ? <Icon name="network" size={24}/> : <EquipmentGlyph typeCode={selectedEquipment?.typeCode} name={selectedEquipment?.name} size={42}/>}</span>
         <div><small>{selected.kind === 'SENSOR' ? '测点信息' : '设备信息'}</small>
           <h4>{selectedEquipment?.name ?? title(selected)}</h4></div>
       </div>

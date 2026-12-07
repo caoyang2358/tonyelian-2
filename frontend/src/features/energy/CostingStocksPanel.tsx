@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, COST_MATERIAL_TYPES, api } from '../../lib/api';
 import type { CostLedgerItem, CostLedgerPage, CostStockItem, CostStockPage, CostMissingItem } from '../../lib/api';
+import { planningApi } from '../planning/planningApi';
+import { useResource } from '../../lib/useResource';
 import { LEDGER_ENTRY_LABELS, RUN_STATUS_LABELS, SOURCE_TYPE_LABELS, labelOf, money, ton, unitCost } from './costingFormat';
 import './costing.css';
 import './energy.css';
@@ -27,6 +29,7 @@ export function CostingStocksPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ledger, setLedger] = useState<{materialId: string; materialName: string} | null>(null);
+  const [estimateOpen, setEstimateOpen] = useState(false);
 
   const controller = useRef<AbortController | null>(null);
 
@@ -58,6 +61,10 @@ export function CostingStocksPanel() {
 
   return (
     <div className="en-cost">
+      <details className="en-run-tools" onToggle={event => setEstimateOpen(event.currentTarget.open)}>
+        <summary>按参考铜价估算库存</summary>
+        {estimateOpen && <StockEstimate/>}
+      </details>
       <div className="en-toolbar">
         <label className="en-field">
           <span>物料类型</span>
@@ -108,7 +115,7 @@ export function CostingStocksPanel() {
               <th>可用量</th>
               <th>自由公共份额</th>
               <th>已知在库价值</th>
-              <th>总在库价值</th>
+              <th>账面在库价值</th>
               <th>均价</th>
               <th>缺项</th>
               <th>操作</th>
@@ -146,6 +153,34 @@ export function CostingStocksPanel() {
       )}
     </div>
   );
+}
+
+function StockEstimate() {
+  const inventory = useResource(planningApi.inventory);
+  const [referencePrice, setReferencePrice] = useState('');
+  const price = /^\d+(?:\.\d{1,2})?$/.test(referencePrice) ? Number(referencePrice) : 0;
+  const validPrice = Number.isFinite(price) && price > 0;
+  const rows = (inventory.data ?? []).filter(row => COST_MATERIAL_TYPES.some(type => type.code === row.type));
+  const totalTon = rows.reduce((sum, row) => sum + Number(row.physicalQuantityTon), 0);
+  const estimate = (weight: number) => validPrice ? money((weight * price).toFixed(2)) : '—';
+  return <section aria-label="参考铜价试算">
+    <div className="en-toolbar">
+      <label className="en-field">参考铜价（元/吨）
+        <input type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="输入参考价"
+          value={referencePrice} onChange={event => setReferencePrice(event.target.value)}/>
+      </label>
+      <button className="button button-small" disabled={inventory.loading} onClick={inventory.reload}>刷新库存</button>
+    </div>
+    <p className="en-hint">按各规格的实物库存重量乘以手输参考价试算。账面价值和订单盈亏沿用实际成本。</p>
+    {referencePrice && !validPrice && <p role="alert">请输入大于零的参考价，最多保留两位小数。</p>}
+    {inventory.loading ? <p role="status">正在读取库存…</p> : inventory.error ? <p role="alert">{inventory.error}</p> :
+      !rows.length ? <p>暂无铜材库存记录。</p> : <div className="en-table-wrap"><table className="en-table">
+        <thead><tr><th>物料 / 规格</th><th>实物库存（吨）</th><th>参考估值（元）</th></tr></thead>
+        <tbody>{rows.map(row => <tr key={row.materialId}><td>{row.name}<small className="en-scope-detail">{row.specification}</small></td>
+          <td>{ton(row.physicalQuantityTon)}</td><td>{estimate(Number(row.physicalQuantityTon))}</td></tr>)}</tbody>
+        <tfoot><tr><th>全部规格合计</th><td>{ton(totalTon.toFixed(3))}</td><td>{estimate(totalTon)}</td></tr></tfoot>
+      </table></div>}
+  </section>;
 }
 
 function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void}) {

@@ -3,10 +3,13 @@ import {fetchDayCapacity, newRequestId, postProduction} from '../../lib/producti
 import {useResource} from '../../lib/useResource';
 import {SaveFeedback, errorFeedback} from './shared';
 
+import {ProductSelect} from './ProductSelect';
+
 const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
 
 /** 从欠产任务一键补产时带过来的预填值。 */
 export interface UnplannedPrefill {
+  materialId: string;
   workshopId: string;
   plannedTon: string;
   reason: string;
@@ -80,7 +83,7 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
         const result = await postProduction('/api/v1/production/unplanned-tasks', {
           requestId: newRequestId(),
           workshopId,
-          materialId: workshopId === '1' ? '2' : '3',
+          materialId: String(data.get('materialId')),
           productionDate,
           plannedQualifiedTon: planned,
           reason,
@@ -104,11 +107,7 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
             <option value="2">车间2 · 铜丝</option>
           </select>
         </label>
-        <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-          <span>产品</span>
-          <input disabled value={workshopId === '1' ? '直径 8mm 铜杆' : '直径 2.6mm 铜丝'}
-            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-        </label>
+        <ProductSelect workshopId={workshopId} initialId={prefill?.materialId}/>
         <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
           <span>生产日期</span>
           <input name="productionDate" type="date" required value={productionDate}
