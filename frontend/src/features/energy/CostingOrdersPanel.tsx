@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type {
-  CostOrderCostItem, CostOrderDetail, CostOrderItem, CostOrderPage, CostMissingItem,
+  CostComposition, CostOrderCostItem, CostOrderDetail, CostOrderItem, CostOrderPage, CostMissingItem,
 } from '../../lib/api';
 import {
   ACCOUNTING_STATE_LABELS, COST_ITEM_LABELS, DELIVERY_RESULT_LABELS,
@@ -21,6 +21,9 @@ import './energy.css';
  * 不含人工、折旧、厂房租金、其他制造费用。列名取「估算毛利」而不写「利润」：毛利天然
  * 意味着期间费用尚未扣减，而「利润 / 盈利」承诺的是完整经营结果，这里的数只是结算金额
  * 减去两类成本，免得有人拿它去签合同。</p>
+ *
+ * <p>成本再按<b>实际材料来源</b>分：自行生产的按投入材料与能源，外购成品只按采购价、
+ * 不摊生产能耗。两者混在一起时，构成分开列，金额按各自来源计价，不用一个均价代替。</p>
  */
 
 const PAGE_SIZE = 20;
@@ -106,7 +109,8 @@ export function CostingOrdersPanel() {
       <p className="en-scope-banner" role="note">
         <span className="en-scope-banner-tag">盈亏口径</span>
         <span>
-          <strong>估算毛利 = 结算金额 − 材料与车间能耗费</strong>；
+          <strong>估算毛利 = 结算金额 − 材料与车间能耗费</strong>。
+          自产按投入材料与能源计价，外购成品按采购价、不摊生产能耗；
           人工、折旧、租金未计入，<strong>不等于净利润</strong>，不能作报价或结算依据。
         </span>
       </p>
@@ -259,8 +263,14 @@ function OrderRow({item, onDetail}: {item: CostOrderItem; onDetail: () => void})
   );
 }
 
-/** 抬头状态：能不能出估算毛利。tone 沿用结算单那三档，颜色含义保持一致。 */
-function orderState(row: {cancelled: boolean; profitDisplayable: boolean; profitBlockedReason: string | null} | null)
+/** 全为 0 的构成不占版面：没有成品成本或全部为零时，这一节只会写三行「¥0.00」。 */
+function hasComposition(value: CostComposition): boolean {
+  return Number(value.selfMaterialYuan ?? 0) > 0
+    || Number(value.purchasedYuan ?? 0) > 0
+    || Number(value.otherYuan ?? 0) > 0;
+}
+
+/** 抬头状态：能不能出估算毛利。tone 沿用结算单那三档，颜色含义保持一致。 */function orderState(row: {cancelled: boolean; profitDisplayable: boolean; profitBlockedReason: string | null} | null)
   : {label: string; tone: 'ok' | 'warn' | 'muted'} {
   if (!row) return {label: '读取中', tone: 'muted'};
   if (row.cancelled) return {label: '已取消', tone: 'muted'};
@@ -405,6 +415,42 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                       三层解释没地方放。数据仍在接口 restoredCost 里，需要时按 K04 查。 */}
                 </dl>
               </section>
+
+              {/* 成本构成：与上面「成本合计」是同一笔钱的两个视角。合计回答多少，
+                  构成回答来自自产还是外购。外购份额只含采购价，所以它不会出现在自产能耗里。 */}
+              {data.costComposition && hasComposition(data.costComposition) && (
+                <section className="en-sheet-section">
+                  <p className="en-sheet-subtitle">成本构成</p>
+                  <div className="en-composition">
+                    <div className="en-composition-row">
+                      <span>自产材料成本</span>
+                      <strong>{money(data.costComposition.selfMaterialYuan)}</strong>
+                    </div>
+                    {Number(data.costComposition.selfEnergyYuan ?? 0) > 0 && (
+                      <p className="en-composition-note">
+                        其中车间一能源 {money(data.costComposition.selfEnergyYuan)}，含在材料成本内
+                        {!data.costComposition.complete && '，仅含可追溯部分'}。
+                      </p>
+                    )}
+                    {Number(data.costComposition.purchasedYuan ?? 0) > 0 && (
+                      <div className="en-composition-row">
+                        <span>外购成品采购成本</span>
+                        <strong>{money(data.costComposition.purchasedYuan)}</strong>
+                      </div>
+                    )}
+                    {Number(data.costComposition.otherYuan ?? 0) > 0 && (
+                      <div className="en-composition-row">
+                        <span>期初与其他来源</span>
+                        <strong>{money(data.costComposition.otherYuan)}</strong>
+                      </div>
+                    )}
+                  </div>
+                  <p className="en-sheet-foot">
+                    自产按实际投入材料与能源计价；外购成品按采购价计价，不含生产能耗。
+                    车间能源作为独立项计入成本合计；人工、折旧、租金未计入。
+                  </p>
+                </section>
+              )}
 
               <section className="en-sheet-section">
                 {data.costItems.length === 0 ? (

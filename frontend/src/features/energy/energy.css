@@ -735,6 +735,37 @@
 .en-summary-facts dt { flex: 0 0 58px; margin: 0; color: #8d9a93; }
 .en-summary-facts dd { margin: 0; color: #2f423a; min-width: 0; overflow-wrap: anywhere; }
 
+/* 成本构成：两三行账目，不是表格。标签在左、金额在右，金额竖读对齐才便于相加。 */
+.en-composition {
+  display: grid;
+  gap: 7px;
+  margin: 8px 0 0;
+}
+
+.en-composition-row {
+  display: flex;
+  gap: 18px;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+
+.en-composition-row > span { color: #5d6d63; }
+.en-composition-row > strong {
+  color: #2f423a;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「其中」不另占一行账目：缩进在所属金额下方，灰色小字，读作脚注而不是第二个分项。 */
+.en-composition-note {
+  margin: -3px 0 0;
+  padding-left: 12px;
+  color: #8d9a93;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
 /* 结论之下只留一行产量依据：和金额同一张卡里，用细线隔开，读作单据的落款行而不是表格。 */
 .en-summary-basis {
   display: flex;

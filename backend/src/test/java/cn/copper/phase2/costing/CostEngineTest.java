@@ -497,6 +497,88 @@ class CostEngineTest {
         assertThat(CostEngine.replay(inputs).energyPool()).isNull();
     }
 
+    // ---------------------------------------------------------------- 成本来源
+
+    @Test
+    @DisplayName("外购成品直接交付：订单只承担采购价，不摊生产能耗")
+    void purchasedFinishedCarriesNoProductionEnergy() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(WIRE),
+                List.of(
+                        movementWithCost(100, 3, null, null, "PURCHASE_RECEIPT", "2026-11-17",
+                                "10.000", "800000.00"),
+                        movement(101, 3, 9302L, null, "DELIVERY", "2026-11-17", "-5.000")),
+                List.of(), List.of(), List.of(), List.of());
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs, List.of(
+                new CostEngine.FinishedAllocationFact(1, 9302, 3, 0,
+                        new BigDecimal("5.000"), 101L)));
+
+        CostEngine.OrderDraft finished = outcome.orders().stream()
+                .filter(item -> item.itemType().equals(CostModels.ITEM_PUBLIC_FINISHED))
+                .findFirst().orElseThrow();
+        // 10 吨 80 万 → 5 吨 40 万；这批没有生产过，就不该出现任何能源。
+        assertThat(finished.amountYuan()).isEqualByComparingTo("400000.00");
+        assertThat(outcome.orders())
+                .noneMatch(item -> item.itemType().equals(CostModels.ITEM_WORKSHOP_ENERGY));
+
+        CostEngine.CostOrigin origin = finished.origin();
+        assertThat(origin).isNotNull();
+        assertThat(origin.purchasedYuan()).isEqualByComparingTo("400000.00");
+        assertThat(origin.selfMaterialYuan()).isEqualByComparingTo("0.00");
+        assertThat(origin.selfEnergyYuan()).isEqualByComparingTo("0.00");
+        assertThat(origin.total()).isEqualByComparingTo("400000.00");
+    }
+
+    @Test
+    @DisplayName("自产与外购混合：按各池数量比例分别计价，外购份额不被自产能源抬高")
+    void mixedOriginSplitsByPoolAtIssue() {
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(PLATE, ROD, WIRE),
+                List.of(
+                        movement(10, 1, null, 1L, "PLATE_RECEIPT", "2026-11-17", "10.000"),
+                        movement(11, 1, null, 1L, "PRODUCTION_ISSUE", "2026-11-17", "-10.000"),
+                        movement(12, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movement(13, 2, null, 2L, "PRODUCTION_ISSUE", "2026-11-17", "-10.000"),
+                        movement(14, 3, null, 2L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movementWithCost(15, 3, null, null, "PURCHASE_RECEIPT", "2026-11-17",
+                                "10.000", "800000.00"),
+                        movement(16, 3, 9302L, null, "DELIVERY", "2026-11-17", "-10.000")),
+                List.of(
+                        output(901, 2, 1L, "T:1:2026-11-17", "10.000", 12),
+                        new CostEngine.OutputFact(902, 3, 2L, "T:2:2026-11-17", DAY,
+                                new BigDecimal("10.000"), "QUALIFIED_OUTPUT", 14,
+                                List.of(new CostEngine.RodUseRef(950, new BigDecimal("10.000"))))),
+                List.of(new CostEngine.PlateInputFact(1L, "T:1:2026-11-17", DAY,
+                        new BigDecimal("600000.00"))),
+                List.of(new CostEngine.HandoverFact(950, 13, new BigDecimal("10.000"))),
+                List.of(
+                        new CostEngine.EnergyFact(701, 1, DAY, "ELECTRICITY", "ROD_STOCK",
+                                null, 901L, new BigDecimal("10.000"), new BigDecimal("1000.00")),
+                        new CostEngine.EnergyFact(702, 2, DAY, "ELECTRICITY", "ORDER",
+                                9302L, null, new BigDecimal("10.000"), new BigDecimal("1000.00"))));
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs, List.of(
+                new CostEngine.FinishedAllocationFact(1, 9302, 3, 0,
+                        new BigDecimal("10.000"), 16L)));
+
+        // 自产 10 吨：材料 60 万 + 车间一能源 1000 + 车间二能源 1000 = 602000；
+        // 外购 10 吨：采购 80 万。两池共 20 吨、1402000。
+        CostEngine.OrderDraft finished = outcome.orders().stream()
+                .filter(item -> item.itemType().equals(CostModels.ITEM_PUBLIC_FINISHED))
+                .findFirst().orElseThrow();
+        assertThat(finished.amountYuan()).isEqualByComparingTo("701000.00");
+
+        CostEngine.CostOrigin origin = finished.origin();
+        assertThat(origin).isNotNull();
+        // 交付 10 吨，两池各出一半：自产 301000（材料 300500 + 车间一能源 500），外购 400000。
+        assertThat(origin.selfMaterialYuan()).isEqualByComparingTo("300500.00");
+        assertThat(origin.selfEnergyYuan()).isEqualByComparingTo("500.00");
+        assertThat(origin.purchasedYuan()).isEqualByComparingTo("400000.00");
+        // 构成之和必须回到成本项本身，否则页面会出现「分项加起来对不上合计」。
+        assertThat(origin.total()).isEqualByComparingTo("701000.00");
+    }
+
     // ---------------------------------------------------------------- 构造器
 
     private static CostEngine.Movement movement(long movementId, long materialId, Long orderId, Long taskId,

@@ -439,6 +439,18 @@ public class CostQueryService {
         boolean restoredSeen = false;
         boolean restoredComplete = true;
         LinkedHashSet<String> restoredMissing = new LinkedHashSet<>();
+        // 来源构成：自产材料 / 自产能源 / 外购成品 / 其他。它和成本合计是同一笔钱，
+        // 只是按来源拆开——合计由成本项求和给出，这里绝不另加一遍。
+        CostOriginSnapshot originSnapshot = run == null
+                ? new CostOriginSnapshot(Map.of(), Map.of()) : originOf(run.inputSnapshot());
+        Map<String, Map<String, Object>> originBySource = originSnapshot.bySource();
+        BigDecimal originSelfMaterial = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        BigDecimal originSelfEnergy = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        BigDecimal originPurchased = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        BigDecimal originOther = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        boolean originSeen = false;
+        boolean originComplete = true;
+        LinkedHashSet<String> originMissing = new LinkedHashSet<>();
         if (run != null) {
             List<CostRepository.OrderItemRow> rows = repo.orderItems(run.costRunId(), orderId);
             for (CostRepository.OrderItemRow row : rows) {
@@ -469,6 +481,30 @@ public class CostQueryService {
                     // 这两类成本项里本来就含车间一能源。拆不出来不等于不含，
                     // 所以标成「未能完整还原」，而不是当作 0 元写出去。
                     restoredComplete = false;
+                }
+                Map<String, Object> origin = originBySource.get(row.sourceKey());
+                if (origin != null) {
+                    originSeen = true;
+                    BigDecimal selfMaterial = decimal(origin.get("selfMaterialYuan"));
+                    BigDecimal selfEnergy = decimal(origin.get("selfEnergyYuan"));
+                    BigDecimal purchased = decimal(origin.get("purchasedYuan"));
+                    BigDecimal other = decimal(origin.get("otherYuan"));
+                    if (selfMaterial != null) {
+                        originSelfMaterial = originSelfMaterial.add(selfMaterial);
+                    }
+                    if (selfEnergy != null) {
+                        originSelfEnergy = originSelfEnergy.add(selfEnergy);
+                    }
+                    if (purchased != null) {
+                        originPurchased = originPurchased.add(purchased);
+                    }
+                    if (other != null) {
+                        originOther = originOther.add(other);
+                    }
+                    if (!Boolean.TRUE.equals(origin.get("complete")) || selfEnergy == null) {
+                        originComplete = false;
+                        originMissing.addAll(strings(origin.get("missingItems")));
+                    }
                 }
                 items.add(item);
                 if (row.amountYuan() != null) {
@@ -524,6 +560,24 @@ public class CostQueryService {
             data.put("restoredCost", restoredBlock);
         } else {
             data.put("restoredCost", null);
+        }
+        // 成本构成与成本合计是同一笔钱的两个视角：合计回答「多少」，构成回答「这笔钱
+        // 来自自产还是外购」。外购份额只含采购价，所以它永远不会出现在「自产能耗」里。
+        if (originSeen) {
+            Map<String, Object> composition = new LinkedHashMap<>();
+            composition.put("selfMaterialYuan", CostModels.money(originSelfMaterial));
+            composition.put("selfEnergyYuan", CostModels.money(originSelfEnergy));
+            composition.put("purchasedYuan", CostModels.money(originPurchased));
+            composition.put("otherYuan", CostModels.money(originOther));
+            composition.put("totalYuan", CostModels.money(originSelfMaterial.add(originSelfEnergy)
+                    .add(originPurchased).add(originOther)));
+            composition.put("hasPurchased", originPurchased.signum() > 0);
+            composition.put("complete", originComplete);
+            composition.put("rule", originSnapshot.rule());
+            composition.put("missingItems", originMissing.stream().map(CostModels::missing).toList());
+            data.put("costComposition", composition);
+        } else {
+            data.put("costComposition", null);
         }
         List<String> missingList = new ArrayList<>(missing);
         if (run == null) {
@@ -635,6 +689,29 @@ public class CostQueryService {
 
     /** 还原额按成本项来源键索引；规则单独拿出来，供页面说明「这个数怎么来的」。 */
     private record RestoredSnapshot(Map<String, Object> rule, Map<String, Map<String, Object>> bySource) {
+    }
+
+    /** 来源构成同样按成本项来源键索引，与还原额共用一副键，页面才能按行对上。 */
+    private record CostOriginSnapshot(Map<String, Object> rule, Map<String, Map<String, Object>> bySource) {
+    }
+
+    private static CostOriginSnapshot originOf(String inputSnapshot) {
+        Object parsed = parseJson(inputSnapshot);
+        if (!(parsed instanceof Map<?, ?> snapshot)
+                || !(snapshot.get("costOrigin") instanceof Map<?, ?> block)) {
+            return new CostOriginSnapshot(Map.of(), Map.of());
+        }
+        Map<String, Object> rule = block.get("rule") instanceof Map<?, ?> raw
+                ? asMap(raw) : Map.of();
+        Map<String, Map<String, Object>> bySource = new LinkedHashMap<>();
+        if (block.get("items") instanceof List<?> items) {
+            for (Object raw : items) {
+                if (raw instanceof Map<?, ?> item && item.get("sourceKey") != null) {
+                    bySource.put(String.valueOf(item.get("sourceKey")), asMap(item));
+                }
+            }
+        }
+        return new CostOriginSnapshot(rule, bySource);
     }
 
     private static RestoredSnapshot restoredOf(String inputSnapshot) {

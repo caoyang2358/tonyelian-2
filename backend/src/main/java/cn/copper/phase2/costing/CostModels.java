@@ -65,6 +65,14 @@ public final class CostModels {
     /** 还原规则版本。口径变化必须改这个值。 */
     public static final int RESTORE_RULE_VERSION = 1;
 
+    /**
+     * 订单成本按来源分账的规则名。
+     *
+     * <p>不是一个新的成本项，只是给已有金额贴来源：自产池含材料与能源，外购池只含采购价。
+     * 与还原额一样写进批次快照，避免被当成一笔费用再加一遍。</p>
+     */
+    public static final String COST_ORIGIN_RULE = "COST_BY_MATERIAL_ORIGIN";
+
     /** 缺项码。 */
     /** 核算中途失败时写入的缺项：它表达「这次没算成」，不是「数据缺失」。 */
     public static final String CODE_INTERNAL_ERROR = "INTERNAL_ERROR";

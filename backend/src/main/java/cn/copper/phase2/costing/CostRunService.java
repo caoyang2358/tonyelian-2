@@ -330,8 +330,45 @@ public class CostRunService {
         }
         snapshot.put("materials", materialSnapshot);
         snapshot.put("restoredCost", restoredCost(outcome));
+        snapshot.put("costOrigin", costOrigin(outcome));
         snapshot.put("workshop1EnergyPool", energyPool(outcome));
         return snapshot;
+    }
+
+    /**
+     * 订单成本的来源构成快照：自产材料、自产能源、外购成品、其他各承担多少。
+     *
+     * <p>与「其中：车间一能源」同样放快照而不进 {@code p2_order_cost_item}：这些数
+     * 已经包含在成本项金额里，单列成行会被当成本项再加一遍。放快照还能让口径随批次固化。</p>
+     */
+    private static Map<String, Object> costOrigin(CostEngine.Outcome outcome) {
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("code", CostModels.COST_ORIGIN_RULE);
+        rule.put("version", CostModels.RULE_VERSION);
+        rule.put("basis", "自产按投入材料与能源计价，外购成品按采购价计价、不摊生产能耗；"
+                + "混合来源按库存数量比例拆分");
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (CostEngine.OrderDraft draft : outcome.orders()) {
+            CostEngine.CostOrigin origin = draft.origin();
+            if (origin == null) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("sourceKey", draft.sourceKey());
+            item.put("orderId", draft.orderId());
+            item.put("selfMaterialYuan", CostModels.money(origin.selfMaterialYuan()));
+            item.put("selfEnergyYuan", CostModels.money(origin.selfEnergyYuan()));
+            item.put("purchasedYuan", CostModels.money(origin.purchasedYuan()));
+            item.put("otherYuan", CostModels.money(origin.otherYuan()));
+            item.put("complete", origin.complete());
+            item.put("missingItems", origin.missingItems());
+            items.add(item);
+        }
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("rule", rule);
+        block.put("items", items);
+        return block;
     }
 
     /**

@@ -1937,8 +1937,22 @@ export interface CostOrderCostItem {
   restored: CostRestoredCost | null;
 }
 
-export interface CostOrderDetail {
-  orderId: string;
+/**
+ * 订单成本按来源的构成（K04）。与成本合计是同一笔钱：合计回答「多少」，
+ * 构成回答「来自自产还是外购」。外购只含采购价，不承担生产能耗。
+ */
+export interface CostComposition {
+  selfMaterialYuan: string | null;
+  selfEnergyYuan: string | null;
+  purchasedYuan: string | null;
+  otherYuan: string | null;
+  totalYuan: string | null;
+  hasPurchased: boolean;
+  complete: boolean;
+  missingItems: CostMissingItem[];
+}
+
+export interface CostOrderDetail {  orderId: string;
   orderNo: string;
   customerName: string;
   wireMaterialId: string;
@@ -1971,6 +1985,8 @@ export interface CostOrderDetail {
     rule: EnergyAllocationRule | null;
     missingItems: CostMissingItem[];
   } | null;
+  /** 成本按来源的构成；本次核算没有来源信息时为 null（例如只有车间能源项）。 */
+  costComposition: CostComposition | null;
   missingItems: CostMissingItem[];
   /** 完整成本仍缺项时为 true：页面据此说明「补齐后重算」而不是「成本为零」。 */
   recalculationPending: boolean;
@@ -2461,6 +2477,7 @@ export function mapCostOrderDetail(value: unknown): CostOrderDetail {
       };
     }),
     restoredCost: data.restoredCost == null ? null : mapOrderRestoredCost(data.restoredCost),
+    costComposition: data.costComposition == null ? null : mapCostComposition(data.costComposition),
     missingItems: mapCostMissing(data.missingItems),
     recalculationPending: boolean(data.recalculationPending, '是否待补算'),
     calculationScope: str(data.calculationScope, '核算范围'),
@@ -2489,6 +2506,20 @@ function mapOrderRestoredCost(value: unknown) {
     amountYuan: nullableStr(row.amountYuan, '还原金额'),
     complete: boolean(row.complete, '是否完整还原'),
     rule: row.rule == null ? null : mapAllocationRule(row.rule),
+    missingItems: mapCostMissing(row.missingItems),
+  };
+}
+
+function mapCostComposition(value: unknown): CostComposition {
+  const row = record(value, '成本构成');
+  return {
+    selfMaterialYuan: nullableStr(row.selfMaterialYuan, '自产材料'),
+    selfEnergyYuan: nullableStr(row.selfEnergyYuan, '自产能源'),
+    purchasedYuan: nullableStr(row.purchasedYuan, '外购成品'),
+    otherYuan: nullableStr(row.otherYuan, '其他来源'),
+    totalYuan: nullableStr(row.totalYuan, '构成合计'),
+    hasPurchased: boolean(row.hasPurchased, '是否含外购'),
+    complete: boolean(row.complete, '构成是否完整'),
     missingItems: mapCostMissing(row.missingItems),
   };
 }
