@@ -178,7 +178,7 @@ public class PlanningRepository {
     public void insertCommitment(long planId,long sourceTaskId,long targetTaskId,long rodMaterialId,String demandKey,BigDecimal quantity){jdbc.update("INSERT INTO p2_supply_commitment(plan_id,source_task_id,target_task_id,material_id,demand_key,committed_quantity_ton,source_before_target,version) VALUES(?,?,?,?,?,?,TRUE,0)",planId,sourceTaskId,targetTaskId,rodMaterialId,demandKey,quantity);}
     public Map<String,BigDecimal> overrides(LocalDate from,LocalDate to){return jdbc.query("SELECT workshop_id,capacity_date,max_daily_output_ton FROM p2_capacity_override WHERE active=TRUE AND capacity_date BETWEEN ? AND ?",rs->{Map<String,BigDecimal>m=new java.util.HashMap<>();while(rs.next())m.put(rs.getLong(1)+"@"+rs.getObject(2,LocalDate.class),rs.getBigDecimal(3));return m;},from,to);}
     public Map<String,Long> overrideVersions(LocalDate from,LocalDate to){return jdbc.query("SELECT workshop_id,capacity_date,version FROM p2_capacity_override WHERE active=TRUE AND capacity_date BETWEEN ? AND ?",rs->{Map<String,Long>m=new java.util.HashMap<>();while(rs.next())m.put(rs.getLong(1)+"@"+rs.getObject(2,LocalDate.class),rs.getLong(3));return m;},from,to);}
-    public Map<String,BigDecimal> planned(LocalDate from,LocalDate to){return jdbc.query("SELECT workshop_id,production_date,SUM(planned_qualified_ton) qty FROM p2_plan_task WHERE superseded_by_plan_id IS NULL AND production_date BETWEEN ? AND ? GROUP BY workshop_id,production_date",rs->{Map<String,BigDecimal>m=new java.util.HashMap<>();while(rs.next())m.put(rs.getLong(1)+"@"+rs.getObject(2,LocalDate.class),rs.getBigDecimal(3));return m;},from,to);}
+    public Map<String,BigDecimal> planned(LocalDate from,LocalDate to){return jdbc.query("SELECT workshop_id,production_date,SUM(planned_qualified_ton) qty FROM p2_plan_task t JOIN p2_plan p ON p.plan_id=t.plan_id WHERE p.status='ACTIVE' AND t.status<>'CANCELLED' AND t.superseded_by_plan_id IS NULL AND production_date BETWEEN ? AND ? GROUP BY workshop_id,production_date",rs->{Map<String,BigDecimal>m=new java.util.HashMap<>();while(rs.next())m.put(rs.getLong(1)+"@"+rs.getObject(2,LocalDate.class),rs.getBigDecimal(3));return m;},from,to);}
     public List<PlanTaskItem> planTasks(LocalDate from,LocalDate to){return jdbc.query("""
             SELECT t.*,w.workshop_name,m.material_name,m.specification,
               (SELECT GROUP_CONCAT(DISTINCT o.order_no ORDER BY o.order_no SEPARATOR '、')
@@ -195,6 +195,82 @@ public class PlanningRepository {
               AND t.production_date BETWEEN ? AND ?
             ORDER BY t.production_date,w.workshop_code,t.sequence_no
             """,(rs,n)->new PlanTaskItem(String.valueOf(rs.getLong("task_id")),String.valueOf(rs.getLong("plan_id")),rs.getObject("production_date",LocalDate.class),rs.getInt("sequence_no"),String.valueOf(rs.getLong("workshop_id")),rs.getString("workshop_name"),String.valueOf(rs.getLong("material_id")),rs.getString("material_name"),rs.getString("specification"),rs.getString("order_numbers"),rs.getString("customer_names"),dec(rs.getBigDecimal("planned_qualified_ton")),rs.getString("status"),rs.getLong("version")),from,to);}
+
+    public OrderProgress productionProgress(long orderId) {
+        List<ProgressTask> tasks = jdbc.query("""
+                WITH active_tasks AS (
+                    SELECT t.task_id,t.workshop_id,t.material_id,t.production_date,t.sequence_no,t.status
+                    FROM p2_plan_task t JOIN p2_plan p ON p.plan_id=t.plan_id
+                    WHERE p.status='ACTIVE' AND t.superseded_by_plan_id IS NULL AND t.status<>'CANCELLED'
+                ), order_links AS (
+                    SELECT a.* FROM p2_task_order a JOIN active_tasks t ON t.task_id=a.task_id
+                    WHERE a.order_id=?
+                ), supply AS (
+                    SELECT c.source_task_id AS task_id, SUM(c.committed_quantity_ton) planned_ton,
+                           SUM(c.fulfilled_quantity_ton) fulfilled_ton
+                    FROM p2_supply_commitment c
+                    JOIN active_tasks src ON src.task_id=c.source_task_id
+                    JOIN active_tasks dst ON dst.task_id=c.target_task_id
+                    WHERE EXISTS(SELECT 1 FROM order_links a WHERE a.task_id=c.target_task_id AND a.demand_key=c.demand_key
+                        AND a.quantity_kind IN ('ROD_DEMAND','WIRE_OUTPUT'))
+                    GROUP BY c.source_task_id
+                ), relevant AS (
+                    SELECT a.task_id,a.quantity_kind kind,SUM(a.quantity_ton) planned_ton,NULL fulfilled_ton
+                    FROM order_links a WHERE a.quantity_kind IN ('WIRE_OUTPUT','ROD_OUTPUT')
+                    GROUP BY a.task_id,a.quantity_kind
+                    UNION ALL SELECT task_id,'ROD_SUPPLY',planned_ton,fulfilled_ton FROM supply
+                    UNION ALL
+                    SELECT a.task_id,'ROD_SUPPLY',SUM(a.quantity_ton),NULL
+                    FROM order_links a JOIN active_tasks t ON t.task_id=a.task_id
+                    JOIN dim_workshop w ON w.workshop_id=t.workshop_id AND w.workshop_code='WS-ROD'
+                    WHERE a.quantity_kind='ROD_DEMAND' AND NOT EXISTS(SELECT 1 FROM supply s WHERE s.task_id=a.task_id)
+                    GROUP BY a.task_id
+                ), facts AS (
+                    SELECT o.output_id,o.task_id,o.actual_date,o.started_at,o.stopped_at,o.record_type
+                    FROM p2_output_record o
+                    WHERE o.voided_at IS NULL AND o.task_id IN (SELECT task_id FROM relevant)
+                      AND NOT EXISTS(SELECT 1 FROM p2_output_task_share s WHERE s.output_id=o.output_id)
+                    UNION ALL
+                    SELECT o.output_id,s.task_id,o.actual_date,o.started_at,o.stopped_at,o.record_type
+                    FROM p2_output_task_share s JOIN p2_output_record o ON o.output_id=s.output_id
+                    WHERE o.voided_at IS NULL AND s.task_id IN (SELECT task_id FROM relevant)
+                ), dates AS (
+                    SELECT task_id, MIN(COALESCE(DATE(started_at),actual_date)) actual_from,
+                           MAX(COALESCE(DATE(stopped_at),actual_date)) actual_to,
+                           MAX(record_type='NO_OUTPUT') confirmed_zero
+                    FROM facts GROUP BY task_id
+                ), attributed AS (
+                    SELECT r.task_id,SUM(a.allocated_quantity_ton-a.released_quantity_ton) allocated_ton
+                    FROM p2_finished_allocation a JOIN p2_stock_reservation r ON r.reservation_id=a.reservation_id
+                    JOIN p2_output_record o ON o.output_id=a.output_id AND o.voided_at IS NULL
+                    WHERE a.order_id=? AND a.source_type='DIRECT_OUTPUT' AND r.task_id IN (SELECT task_id FROM relevant)
+                    GROUP BY r.task_id
+                )
+                SELECT t.task_id,r.kind,w.workshop_name,m.material_name,t.production_date,t.status,
+                       d.actual_from,d.actual_to,r.planned_ton,
+                       CASE WHEN r.kind='ROD_SUPPLY' THEN
+                           CASE WHEN d.actual_from IS NOT NULL OR r.fulfilled_ton>0 THEN r.fulfilled_ton END
+                       ELSE COALESCE(a.allocated_ton,CASE WHEN d.confirmed_zero=1 THEN 0 END) END AS actual_ton
+                FROM relevant r JOIN active_tasks t ON t.task_id=r.task_id
+                JOIN dim_workshop w ON w.workshop_id=t.workshop_id JOIN p2_material m ON m.material_id=t.material_id
+                LEFT JOIN dates d ON d.task_id=t.task_id LEFT JOIN attributed a ON a.task_id=t.task_id
+                ORDER BY t.production_date,w.workshop_code,t.sequence_no,t.task_id
+                """, (r,n) -> new ProgressTask(r.getString("task_id"),r.getString("kind"),
+                r.getString("workshop_name"),r.getString("material_name"),
+                r.getObject("production_date",LocalDate.class),r.getObject("actual_from",LocalDate.class),
+                r.getObject("actual_to",LocalDate.class),dec(r.getBigDecimal("planned_ton")),
+                dec(r.getBigDecimal("actual_ton")),r.getString("status")), orderId,orderId);
+        BigDecimal stockRod = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(r.reserved_quantity_ton),0)
+                FROM p2_stock_reservation r JOIN p2_plan_task t ON t.task_id=r.task_id
+                JOIN p2_plan p ON p.plan_id=t.plan_id
+                WHERE r.source_type='PLAN_ROD_STOCK' AND t.superseded_by_plan_id IS NULL AND t.status<>'CANCELLED'
+                  AND p.status='ACTIVE' AND EXISTS(SELECT 1 FROM p2_task_order a
+                    WHERE a.order_id=? AND a.task_id=t.task_id AND a.demand_key=r.demand_key
+                      AND a.quantity_kind='ROD_DEMAND')
+                """,BigDecimal.class,orderId);
+        return new OrderProgress(tasks,dec(stockRod));
+    }
 
     private long insert(String sql,Object...args){KeyHolder k=new GeneratedKeyHolder();jdbc.update(c->{PreparedStatement p=c.prepareStatement(sql,Statement.RETURN_GENERATED_KEYS);for(int i=0;i<args.length;i++)p.setObject(i+1,args[i]);return p;},k);if(k.getKey()==null)throw new IllegalStateException("新增记录未返回主键。");return k.getKey().longValue();}
     static String dec(BigDecimal v){return v==null?null:v.setScale(3).toPlainString();}
