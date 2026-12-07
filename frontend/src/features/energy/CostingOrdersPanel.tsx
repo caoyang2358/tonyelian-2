@@ -422,15 +422,20 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                 <section className="en-sheet-section">
                   <p className="en-sheet-subtitle">成本构成</p>
                   <div className="en-composition">
-                    <div className="en-composition-row">
-                      <span>自产材料成本</span>
-                      <strong>{money(data.costComposition.selfMaterialYuan)}</strong>
-                    </div>
-                    {Number(data.costComposition.selfEnergyYuan ?? 0) > 0 && (
-                      <p className="en-composition-note">
-                        其中车间一能源 {money(data.costComposition.selfEnergyYuan)}，含在材料成本内
-                        {!data.costComposition.complete && '，仅含可追溯部分'}。
-                      </p>
+                    {(Number(data.costComposition.selfMaterialYuan ?? 0) > 0
+                      || Number(data.costComposition.selfEnergyYuan ?? 0) > 0) && (
+                      <>
+                        <div className="en-composition-row">
+                          <span>自产材料成本</span>
+                          <strong>{money(data.costComposition.selfMaterialYuan)}</strong>
+                        </div>
+                        {Number(data.costComposition.selfEnergyYuan ?? 0) > 0 && (
+                          <p className="en-composition-note">
+                            其中车间一能源 {money(data.costComposition.selfEnergyYuan)}，含在材料成本内
+                            {!data.costComposition.complete && '，仅含可追溯部分'}。
+                          </p>
+                        )}
+                      </>
                     )}
                     {Number(data.costComposition.purchasedYuan ?? 0) > 0 && (
                       <div className="en-composition-row">
