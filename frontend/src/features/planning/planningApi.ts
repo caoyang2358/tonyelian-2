@@ -10,11 +10,17 @@ export type PlanTask={taskId:string;planId:string;productionDate:string;sequence
 export type PlanConfirmation={planId:string;version:number;taskIds:string[];affectedOrderIds:string[];netNewRodTon:string;plannedPlateTon:string;completionDate:string;warnings:string[]};
 export type Movement={movementId:string;materialName:string;movementType:string;businessDate:string;quantityDeltaTon:number;physicalAfterTon:number;costAmountYuan:number|null;orderNo:string|null;operatorName:string;reason:string|null};
 export type OrderCost={cost:{knownCostAmountYuan:string|null;totalCostAmountYuan:string|null};missingItems:{message?:string;code:string}[]};
+export type ProgressTask={taskId:string;kind:'WIRE_OUTPUT'|'ROD_OUTPUT'|'ROD_SUPPLY';workshopName:string;materialName:string;plannedDate:string;actualFrom:string|null;actualTo:string|null;plannedTon:string;actualTon:string|null;status:string};
+export type OrderProgress={tasks:ProgressTask[];plannedStockRodTon:string};
+export type OpenPlan={planId:string;taskCount:number};
 const pass=<T>(v:unknown)=>v as T;
 const params=(values:Record<string,string|undefined>)=>{const p=new URLSearchParams();Object.entries(values).forEach(([k,v])=>{if(v)p.set(k,v)});const s=p.toString();return s?`?${s}`:''};
 export const planningApi={
   orders:(q:Record<string,string|undefined>={},signal?:AbortSignal)=>requestApi(`/api/v1/orders${params(q)}`,pass<PageData<Order>>,{signal}),
   order:(id:string,signal?:AbortSignal)=>requestApi(`/api/v1/orders/${encodeURIComponent(id)}`,pass<Order>,{signal}),
+  productionProgress:(id:string,signal?:AbortSignal)=>requestApi(`/api/v1/orders/${encodeURIComponent(id)}/production-progress`,pass<OrderProgress>,{signal}),
+  openPlan:(id:string,signal?:AbortSignal)=>requestApi(`/api/v1/orders/${encodeURIComponent(id)}/open-plan`,pass<OpenPlan|null>,{signal}),
+  cancelPlan:(id:string,body:Record<string,unknown>)=>requestApi(`/api/v1/orders/${encodeURIComponent(id)}/plan-cancellations`,pass<OpenPlan>,{method:'POST',body}),
   createOrder:(body:Record<string,unknown>)=>requestApi('/api/v1/orders',pass<{id:string;version:number}>,{method:'POST',body}),
   materials:(signal?:AbortSignal,page=1)=>requestApi(`/api/v1/materials?pageSize=100&page=${page}`,pass<PageData<Material>>,{signal}),
   createMaterial:(body:Record<string,unknown>)=>requestApi('/api/v1/materials',pass<{id:string;version:number}>,{method:'POST',body}),

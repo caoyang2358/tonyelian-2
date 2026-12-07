@@ -29,6 +29,10 @@ public class PlanningService {
 
     public Page<OrderItem> orders(String keyword,String wireMaterialId,String dueFrom,String dueTo,Integer page,Integer pageSize){int p=page(page),s=size(pageSize);Long m=idOrNull(wireMaterialId,"wireMaterialId");LocalDate from=dateOrNull(dueFrom,"dueFrom"),to=dateOrNull(dueTo,"dueTo");if(from!=null&&to!=null&&from.isAfter(to))throw BusinessException.invalid("dueTo","截止日期不得早于开始日期。");return new Page<>(repository.orders(keyword,m,from,to,p,s),p,s,repository.orderCount(keyword,m,from,to));}
     public OrderItem order(String raw){return repository.order(id(raw,"orderId")).orElseThrow(()->BusinessException.notFound("订单不存在。"));}
+    public OrderProgress productionProgress(String raw) {
+        long orderId = id(order(raw).orderId(), "orderId");
+        return repository.productionProgress(orderId);
+    }
 
     public CreateResult createOrder(OrderWrite w){require(w.requestId(),"requestId","请求编号");require(w.orderNo(),"orderNo","订单编号");require(w.customerName(),"customerName","客户名称");require(w.operatorName(),"operatorName","经办人");long material=id(w.wireMaterialId(),"wireMaterialId");MaterialItem item=repository.material(material).orElseThrow(()->BusinessException.invalid("wireMaterialId","铜丝规格不存在。"));if(!item.enabled()||!List.of("FINISHED_WIRE","COPPER_ROD").contains(item.type()))throw BusinessException.invalid("wireMaterialId","请选择已启用的铜丝或 Φ8 铜杆。");BigDecimal qty=decimal(w.requiredQuantityTon(),"requiredQuantityTon",true,3);LocalDate due=date(w.dueDate(),"dueDate");BigDecimal rod="COPPER_ROD".equals(item.type()) ? null : decimalNullable(w.manualPlannedRodTon(),"manualPlannedRodTon",3);BigDecimal amount=decimalNullable(w.contractAmountYuan(),"contractAmountYuan",2);if(Boolean.TRUE.equals(w.amountConfirmed())&&amount==null)throw BusinessException.invalid("contractAmountYuan","确认金额时必须填写合同金额。");try{return idempotency.execute(w.requestId(),"ORDER_CREATE",w,CreateResult.class,()->{long newId=repository.insertOrder(w,material,qty,due,rod,amount);return new CreateResult(String.valueOf(newId),1);});}catch(DuplicateKeyException e){throw BusinessException.invalid("orderNo","订单编号已存在。");}}
 
@@ -66,10 +70,13 @@ public class PlanningService {
             BigDecimal wireTotal=shortage;
             BigDecimal stockRod=freeRod.min(rodTotal), netRod=rodTotal.subtract(stockRod);
             List<Scheduled> rodTasks=schedule(rodWorkshop,rodMaterial,rodStart,netRod,null);
-            LocalDate earliestWire=rodTasks.isEmpty()?requestedWireStart:rodTasks.get(rodTasks.size()-1).date().plusDays(1);List<String>warnings=new ArrayList<>();
-            LocalDate resolvedWireStart=requestedWireStart;
-            if(resolvedWireStart.isBefore(earliestWire)){resolvedWireStart=earliestWire;warnings.add("为保证车间一先供杆，车间二开始日已顺延至 "+resolvedWireStart+"。");}
-            List<Scheduled> wireTasks=schedule(wireWorkshop,Long.parseLong(order.wireMaterialId()),resolvedWireStart,wireTotal,rodTotal);
+            var wireTasks=RollingWireSchedule.arrange(requestedWireStart,wireTotal,rodTotal,stockRod,
+                    rodTasks.stream().map(t->new RollingWireSchedule.RodDay(t.date(),t.quantity())).toList(),
+                    day->repository.availableCapacity(wireWorkshop,day));
+            List<String>warnings=new ArrayList<>();
+            LocalDate firstWireDay=wireTasks.get(0).date();
+            if(firstWireDay.isAfter(requestedWireStart))
+                warnings.add("受可用铜杆或车间二剩余产能限制，首个拉丝任务安排在 "+firstWireDay+"。");
             BigDecimal plateTotal=plateFor(netRod);
             Map<String,Object> snapshot=new LinkedHashMap<>();snapshot.put("orderId",order.orderId());snapshot.put("orderVersion",order.version());snapshot.put("wireMaterialId",order.wireMaterialId());snapshot.put("requiredWireTon",order.requiredQuantityTon());snapshot.put("manualPlannedRodTon",fmt(rodTotal));snapshot.put("plannedPlateTon",fmt(plateTotal));
             String json;try{json=Json.MAPPER.writeValueAsString(snapshot);}catch(Exception e){throw new IllegalStateException("计划快照无法序列化。",e);}
@@ -77,15 +84,47 @@ public class PlanningService {
             repository.updateOrderRodDemand(orderId,order.version(),rodTotal);
             String demandKey="order-"+orderId+"-plan-"+planId;List<String> taskIds=new ArrayList<>();List<TaskAmount> sources=new ArrayList<>(),targets=new ArrayList<>();
             BigDecimal plateLeft=plateTotal;
-            for(int i=0;i<rodTasks.size();i++){Scheduled s=rodTasks.get(i);BigDecimal plate=i==rodTasks.size()-1?plateLeft:plateTotal.multiply(s.quantity()).divide(netRod,3,RoundingMode.DOWN);plateLeft=plateLeft.subtract(plate);long task=repository.insertTask(planId,rodWorkshop,rodMaterial,s.date(),s.sequence(),s.quantity(),null,plate);taskIds.add(String.valueOf(task));sources.add(new TaskAmount(task,s.quantity()));}
-            BigDecimal rodLeft=rodTotal;
-            for(int i=0;i<wireTasks.size();i++){Scheduled s=wireTasks.get(i);BigDecimal use=i==wireTasks.size()-1?rodLeft:rodTotal.multiply(s.quantity()).divide(wireTotal,3,RoundingMode.DOWN);rodLeft=rodLeft.subtract(use);long task=repository.insertTask(planId,wireWorkshop,product,s.date(),s.sequence(),s.quantity(),use,null);repository.insertTaskOrder(task,orderId,demandKey,"WIRE_OUTPUT",s.quantity());taskIds.add(String.valueOf(task));if(use.signum()>0)repository.insertTaskOrder(task,orderId,demandKey,"ROD_DEMAND",use);BigDecimal reserved=stockRod.min(use);if(reserved.signum()>0)repository.reserveTaskRod(task,planId,rodMaterial,demandKey,reserved);stockRod=stockRod.subtract(reserved);if(use.compareTo(reserved)>0)targets.add(new TaskAmount(task,use.subtract(reserved)));}
-            if(!sources.isEmpty()&&!targets.isEmpty()){
-                int si=0,ti=0;BigDecimal sr=sources.get(0).quantity(),tr=targets.get(0).quantity();while(si<sources.size()&&ti<targets.size()){BigDecimal q=sr.min(tr);repository.insertCommitment(planId,sources.get(si).taskId(),targets.get(ti).taskId(),rodMaterial,demandKey,q);sr=sr.subtract(q);tr=tr.subtract(q);if(sr.signum()==0&&++si<sources.size())sr=sources.get(si).quantity();if(tr.signum()==0&&++ti<targets.size())tr=targets.get(ti).quantity();}
+            for(int i=0;i<rodTasks.size();i++){
+                Scheduled s=rodTasks.get(i);
+                BigDecimal plate=i==rodTasks.size()-1?plateLeft:plateTotal.multiply(s.quantity()).divide(netRod,3,RoundingMode.DOWN);
+                plateLeft=plateLeft.subtract(plate);
+                long task=repository.insertTask(planId,rodWorkshop,rodMaterial,s.date(),s.sequence(),s.quantity(),null,plate);
+                taskIds.add(String.valueOf(task));sources.add(new TaskAmount(task,s.date(),s.quantity()));
             }
+            for(var s:wireTasks){
+                BigDecimal use=s.rodUse();
+                long task=repository.insertTask(planId,wireWorkshop,product,s.date(),
+                        repository.nextSequence(wireWorkshop,s.date()),s.output(),use,null);
+                repository.insertTaskOrder(task,orderId,demandKey,"WIRE_OUTPUT",s.output());
+                taskIds.add(String.valueOf(task));
+                if(use.signum()>0)repository.insertTaskOrder(task,orderId,demandKey,"ROD_DEMAND",use);
+                BigDecimal reserved=stockRod.min(use);
+                if(reserved.signum()>0)repository.reserveTaskRod(task,planId,rodMaterial,demandKey,reserved);
+                stockRod=stockRod.subtract(reserved);
+                if(use.compareTo(reserved)>0)targets.add(new TaskAmount(task,s.date(),use.subtract(reserved)));
+            }
+            linkRollingSupply(planId,rodMaterial,demandKey,sources,targets);
             LocalDate completion=wireTasks.get(wireTasks.size()-1).date();if(completion.isAfter(order.dueDate()))warnings.add("预计完成日 "+completion+" 晚于订单交期 "+order.dueDate()+"，已保留原交期并记录提醒。");
             return new PlanConfirmationResult(String.valueOf(planId),0,taskIds,List.of(order.orderId()),fmt(netRod),fmt(plateTotal),completion,warnings);
         });
+    }
+
+    private void linkRollingSupply(long plan,long material,String demandKey,List<TaskAmount> sources,List<TaskAmount> targets){
+        int sourceIndex=0;
+        BigDecimal available=sources.isEmpty()?BigDecimal.ZERO:sources.get(0).quantity();
+        for (TaskAmount target:targets) {
+            BigDecimal required=target.quantity();
+            while(required.signum()>0) {
+                if(sourceIndex>=sources.size()||!sources.get(sourceIndex).date().isBefore(target.date()))
+                    throw new IllegalStateException("拉丝计划使用了尚未到位的铜杆。");
+                TaskAmount source=sources.get(sourceIndex);
+                BigDecimal amount=available.min(required);
+                repository.insertCommitment(plan,source.taskId(),target.taskId(),material,demandKey,amount);
+                required=required.subtract(amount);available=available.subtract(amount);
+                if(available.signum()==0 && ++sourceIndex<sources.size())available=sources.get(sourceIndex).quantity();
+            }
+        }
+        if(sourceIndex<sources.size())throw new IllegalStateException("拉丝计划未完整关联计划供杆。");
     }
 
     private PlanConfirmationResult confirmRodOrder(PlanConfirmationWrite w, OrderItem order, long orderId,
@@ -116,7 +155,7 @@ public class PlanningService {
 
     private List<Scheduled> schedule(long workshop,long material,LocalDate start,BigDecimal total,BigDecimal ignored){List<Scheduled> result=new ArrayList<>();BigDecimal left=total;LocalDate day=start;int guard=0;while(left.signum()>0){if(++guard>366)throw BusinessException.invalid("rodStartDate","未来一年内没有足够产能完成该计划。");BigDecimal available=repository.availableCapacity(workshop,day);if(available.signum()>0){BigDecimal q=left.min(available).setScale(3,RoundingMode.UNNECESSARY);result.add(new Scheduled(material,day,repository.nextSequence(workshop,day),q));left=left.subtract(q);}day=day.plusDays(1);}return result;}
     private record Scheduled(long materialId,LocalDate date,int sequence,BigDecimal quantity){}
-    private record TaskAmount(long taskId,BigDecimal quantity){}
+    private record TaskAmount(long taskId,LocalDate date,BigDecimal quantity){}
 
     private static int page(Integer v){if(v==null)return 1;if(v<1)throw BusinessException.invalid("page","页码必须从 1 开始。");return v;}
     private static int size(Integer v){if(v==null)return 20;if(v<1||v>100)throw BusinessException.invalid("pageSize","每页条数必须在 1 到 100 之间。");return v;}

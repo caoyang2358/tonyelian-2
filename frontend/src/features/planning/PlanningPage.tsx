@@ -4,7 +4,8 @@ import type {IconName, Page} from '../../components/Icon';
 import {Icon} from '../../components/Icon';
 import {ApiError} from '../../lib/api';
 import {planningApi} from './planningApi';
-import type {Capacity, CapacityDay, Inventory, Material, Movement, Order, OrderCost, PlanTask} from './planningApi';
+import {OrderProductionProgress} from './OrderProductionProgress';
+import type {Capacity, CapacityDay, Inventory, Material, Movement, OpenPlan, Order, OrderCost, PlanTask} from './planningApi';
 import './planning.css';
 import './planning-plan.css';
 
@@ -31,6 +32,11 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
   const [materialModal, setMaterialModal] = useState(false);
   const [detail, setDetail] = useState<Order | null>(null);
   const [planOrder, setPlanOrder] = useState<Order | null>(null);
+  const [openPlan,setOpenPlan] = useState<OpenPlan|null>(null);
+  const [planLookup,setPlanLookup] = useState<'loading'|'ready'|'error'>('loading');
+  const [planActionBusy,setPlanActionBusy] = useState(false);
+  const [planActionError,setPlanActionError] = useState('');
+  const [cancelPlanRequestId,setCancelPlanRequestId] = useState('');
   const [keyword, setKeyword] = useState('');
   const [activeOnly, setActiveOnly] = useState(false);
   const [spec, setSpec] = useState('');
@@ -64,6 +70,15 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
     finally { setBusy(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  useEffect(()=>{
+    setOpenPlan(null);setPlanLookup('loading');setCancelPlanRequestId('');setPlanActionError('');
+    if(!planOrder)return;
+    const abort=new AbortController();
+    void planningApi.openPlan(planOrder.orderId,abort.signal).then(r=>{
+      if(!abort.signal.aborted){setOpenPlan(r.data);setPlanLookup('ready');}
+    }).catch(()=>{if(!abort.signal.aborted)setPlanLookup('error');});
+    return ()=>abort.abort();
+  },[planOrder]);
   useEffect(() => {
     const controller = new AbortController();
     setCalendarBusy(true); setCalendarError('');
@@ -123,6 +138,19 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
       setNotice(`计划 ${result.data.planId} 已生效，共生成 ${result.data.taskIds.length} 项任务，预计 ${result.data.completionDate} 完成。${warnings}`); await load();
     } catch (x) { setError(x instanceof Error ? x.message : '计划确认失败。'); }
   };
+  async function submitPlanCancellation(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if(!planOrder || !openPlan || !cancelPlanRequestId || planActionBusy)return;
+    const fields=Object.fromEntries(new FormData(e.currentTarget));
+    setPlanActionBusy(true);setPlanActionError('');
+    try {
+      const {data}=await planningApi.cancelPlan(planOrder.orderId,{...fields,requestId:cancelPlanRequestId,planId:openPlan.planId,expectedOrderVersion:planOrder.version});
+      setPlanOrder(null);setRefresh(n=>n+1);
+      setNotice(`计划 ${data.planId} 已取消，释放未使用的预留和产能，订单可重新安排。`);
+      await load();
+    } catch(e) {setPlanActionError(e instanceof Error ? e.message : '取消计划失败。');}
+    finally {setPlanActionBusy(false);}
+  }
   function openOperation(type:string, order?:Order) {
     setOperationError(''); setOperation({type,order,requestId:uuid()});
   }
@@ -150,6 +178,8 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
     const shortage = Math.max(0, Math.round((Number(o.requiredQuantityTon) - Number(o.allocatedTon)) * 1000) / 1000);
     const open = o.deliveryResult === 'PENDING' && o.productionResult !== 'CANCELLED';
     const canPlan = open && !o.unfinishedTasks && shortage > 0 && o.productionResult === 'PENDING';
+    const hasPlan = open && o.productionResult === 'PENDING'
+      && (o.unfinishedTasks || (!planned && Number(o.allocatedTon) > 0));
     const balance = inventory.find(row => row.materialId === o.wireMaterialId);
     const hasStock = balance && Number(balance.physicalQuantityTon) >= Number(o.requiredQuantityTon)
       && Number(balance.availableQuantityTon) >= shortage;
@@ -162,7 +192,7 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
       <td><div className="pl-statuses"><span>{planned ? `已排 ${o.plannedQuantityTon} t` : resultLabel(o.productionResult)}</span>
         <span>{resultLabel(o.deliveryResult)}</span><span>{resultLabel(o.accountingState)}</span></div></td>
       <td><div className="pl-row-actions">
-        <button className="pl-plan-button" disabled={!canPlan} onClick={() => setPlanOrder(o)}>{o.unfinishedTasks ? '计划已生效' : !canPlan ? '无需排产' : planned ? '确认补产' : '编制计划'}</button>
+        <button className="pl-plan-button" disabled={!canPlan && !hasPlan} onClick={() => setPlanOrder(o)}>{hasPlan ? '管理计划' : !canPlan ? '无需排产' : planned ? '确认补产' : '编制计划'}</button>
         <button className="pl-plan-button" onClick={() => setDetail(o)}>查看订单</button>
         {open && !o.unfinishedTasks && <button className="pl-plan-button" disabled={!hasStock} title={hasStock ? '使用本单已备货和可用现货办理交付' : '本单备货与可用现货不足'}
           onClick={() => openOperation('DELIVERY',o)}>交付</button>}
@@ -189,8 +219,17 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
       : <><div className="pl-note"><Icon name="calendar" size={21}/><div><strong>这里只展示已经确认生效的日计划</strong><p>任务确认后会同步出现在“生产记录”模块，实际投料和称重在生产记录中登记。</p></div></div><form className="pl-toolbar" key={range.from + range.to} onSubmit={e=>{e.preventDefault(); const f=new FormData(e.currentTarget); const from=String(f.get('from')); const to=String(f.get('to')); if (from > to) {setCalendarError('结束日期不能早于开始日期。'); return;} setRange({from,to});}}><label>开始日期 <input type="date" name="from" defaultValue={range.from} required/></label><label>结束日期 <input type="date" name="to" defaultValue={range.to} required/></label><div className="pl-row-actions"><button className="button" type="submit">查询日计划</button><button className="pl-link" type="button" onClick={()=>setRange({from:localDate(-30),to:localDate(60)})}>恢复默认范围</button></div></form>{calendarError && <p className="pl-alert error" role="alert">{calendarError}</p>}{calendarBusy ? <p>正在读取日计划…</p> : !calendarError && <Table empty="所选范围内没有已生效的生产任务。" heads={['日期 / 顺序','车间','产品规格','关联订单 / 客户','计划合格量','任务状态']} rows={taskRows}/>}</>}
     {orderModal && <Modal title="新建客户订单" onClose={() => setOrderModal(false)}><form className="pl-form" onSubmit={submitOrder}><Field label="订单编号" name="orderNo" required/><Field label="客户名称" name="customerName" required/><label>产品规格<select name="wireMaterialId" required defaultValue=""><option value="" disabled>请选择</option>{wire.map(m => <option key={m.materialId} value={m.materialId}>{m.specification} · {m.name}</option>)}</select></label><Field label="要求数量（吨）" name="requiredQuantityTon" type="number" step="0.001" min="0.001" required/><Field label="交付日期" name="dueDate" type="date" required/><Field label="人工计划用杆总需求（吨，可后补）" name="manualPlannedRodTon" type="number" step="0.001" min="0"/><Field label="合同金额（元）" required name="contractAmountYuan" type="number" step="0.01" min="0"/><label className="pl-check"><input type="checkbox" name="amountConfirmed"/> 金额已经人工确认</label><Field label="经办人" name="operatorName" required/><FormActions cancel={() => setOrderModal(false)} submit="保存订单"/></form></Modal>}
     {materialModal && <Modal title="新增成品铜丝规格" onClose={() => setMaterialModal(false)}><form className="pl-form" onSubmit={submitMaterial}><Field label="物料编码" name="code" placeholder="如 WIRE-PHI1.82" required/><Field label="物料名称" name="name" placeholder="如 Φ1.82 成品铜丝" required/><Field label="规格" name="specification" placeholder="如 Φ1.82" required/><Field label="经办人" name="operatorName" required/><p className="pl-form-note">新增规格只建立物料定义，不会自动生成期初库存。</p><FormActions cancel={() => setMaterialModal(false)} submit="保存规格"/></form></Modal>}
-    {planOrder && <Modal title={`编制计划 · ${planOrder.orderNo}`} onClose={() => setPlanOrder(null)}><form className="pl-form" onSubmit={submitPlan}><div className="pl-plan-order"><strong>{planOrder.customerName}</strong><span>{planOrder.wireSpecification} · {planOrder.requiredQuantityTon} t · 交期 {planOrder.dueDate}</span></div>{!isRodOrder(planOrder) && <Field label="人工确认本次加工用杆总需求（吨）" name="manualPlannedRodTon" type="number" step="0.001" min="0.001" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? undefined : planOrder.manualPlannedRodTon || undefined} required/>}<Field label="车间1开始日期" name="rodStartDate" type="date" min={localDate()} defaultValue={localDate(1)} required/>{!isRodOrder(planOrder) && <Field label="车间2开始日期" name="wireStartDate" type="date" min={localDate()} defaultValue={localDate(2)} required/>}<Field label="排产原因" name="reason" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? "实际合格量不足，人工确认补产" : "订单首次排产"} required/><Field label="经办人" name="operatorName" required/><p className="pl-form-note">{isRodOrder(planOrder) ? '先锁定可用铜杆现货，短缺部分排入车间一，不经过车间二。' : '先使用可用铜杆现货，再按剩余产能安排通用铜杆和关联订单的铜丝任务。预计超过交期时会提示，原交期不变。'}</p><FormActions cancel={() => setPlanOrder(null)} submit="确认生成正式计划"/></form></Modal>}
-    {detail && <Modal title={`订单 ${detail.orderNo}`} onClose={() => setDetail(null)}><dl className="pl-detail"><div><dt>客户</dt><dd>{detail.customerName}</dd></div><div><dt>铜丝规格</dt><dd>{detail.wireSpecification}</dd></div><div><dt>要求数量</dt><dd>{detail.requiredQuantityTon} t</dd></div><div><dt>交付日期</dt><dd>{detail.dueDate}</dd></div><div><dt>人工计划用杆总需求</dt><dd>{detail.manualPlannedRodTon ? `${detail.manualPlannedRodTon} t` : '待补充'}</dd></div><div><dt>合同金额</dt><dd>{detail.contractAmountYuan ? `¥ ${detail.contractAmountYuan}` : '待补充'}</dd></div><div><dt>生产结果</dt><dd>{resultLabel(detail.productionResult)}</dd></div><div><dt>交付结果</dt><dd>{resultLabel(detail.deliveryResult)}</dd></div></dl><section className="pl-cost"><h4>关联日计划</h4>
+    {planOrder && <Modal title={`编制计划 · ${planOrder.orderNo}`} onClose={() => {if(!planActionBusy)setPlanOrder(null);}}>{cancelPlanRequestId && openPlan ? <form className="pl-form" onSubmit={submitPlanCancellation}>
+      <p className="pl-form-note">确认取消计划 {openPlan.planId} 的 {openPlan.taskCount} 项任务？订单和实物库存不变，未领用预留与产能将释放。</p>
+      <Field label="取消原因" name="reason" maxLength={1000} required/><Field label="经办人" name="operatorName" maxLength={100} required/>
+      {planActionError && <p className="pl-form-note" role="alert">{planActionError}</p>}
+      <div className="pl-form-actions"><button type="button" disabled={planActionBusy} onClick={()=>{setCancelPlanRequestId('');setPlanActionError('');}}>返回</button><button type="submit" className="pl-danger" disabled={planActionBusy}>{planActionBusy ? '正在取消…' : '确认取消生产计划'}</button></div>
+    </form> : planLookup !== 'ready' || openPlan || planOrder.unfinishedTasks ? <div className="pl-form">
+      <p className="pl-form-note">{planLookup === 'loading' ? '正在读取计划…' : planLookup === 'error' ? '计划读取失败，请关闭窗口后重试。' : openPlan ? '计划已生效。尚未登记投料、领料、开停机或产出的计划可以取消。' : '暂未找到可取消的生效计划。'}</p>
+      <div className="pl-form-actions"><button type="button" onClick={()=>setPlanOrder(null)}>关闭</button>{openPlan && <button type="button" className="pl-danger" onClick={()=>{setCancelPlanRequestId(uuid());setPlanActionError('');}}>取消生产计划</button>}</div>
+    </div> : <form className="pl-form" onSubmit={submitPlan}><div className="pl-plan-order"><strong>{planOrder.customerName}</strong><span>{planOrder.wireSpecification} · {planOrder.requiredQuantityTon} t · 交期 {planOrder.dueDate}</span></div>{!isRodOrder(planOrder) && <Field label="人工确认本次加工用杆总需求（吨）" name="manualPlannedRodTon" type="number" step="0.001" min="0.001" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? undefined : planOrder.manualPlannedRodTon || undefined} required/>}<Field label="车间1开始日期" name="rodStartDate" type="date" min={localDate()} defaultValue={localDate(1)} required/>{!isRodOrder(planOrder) && <Field label="车间2开始日期" name="wireStartDate" type="date" min={localDate()} defaultValue={localDate(2)} required/>}<Field label="排产原因" name="reason" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? "实际合格量不足，人工确认补产" : "订单首次排产"} required/><Field label="经办人" name="operatorName" required/><p className="pl-form-note">{isRodOrder(planOrder) ? '先锁定可用铜杆现货，短缺部分排入车间一，不经过车间二。' : '拉丝按日接续：可先用现货铜杆，车间一计划产出的铜杆从次日起可供车间二使用。每天按可用铜杆和剩余产能排产，预计超期会提示。'}</p><FormActions cancel={() => setPlanOrder(null)} submit="确认生成正式计划"/></form>}</Modal>}
+    {detail && <Modal wide title={`订单 ${detail.orderNo}`} onClose={() => setDetail(null)}><dl className="pl-detail"><div><dt>客户</dt><dd>{detail.customerName}</dd></div><div><dt>产品规格</dt><dd>{detail.wireSpecification}</dd></div><div><dt>要求数量</dt><dd>{detail.requiredQuantityTon} t</dd></div><div><dt>交付日期</dt><dd>{detail.dueDate}</dd></div><div><dt>人工计划用杆总需求</dt><dd>{detail.manualPlannedRodTon ? `${detail.manualPlannedRodTon} t` : '待补充'}</dd></div><div><dt>合同金额</dt><dd>{detail.contractAmountYuan ? `¥ ${detail.contractAmountYuan}` : '待补充'}</dd></div><div><dt>生产结果</dt><dd>{resultLabel(detail.productionResult)}</dd></div><div><dt>交付结果</dt><dd>{resultLabel(detail.deliveryResult)}</dd></div></dl><OrderProductionProgress key={detail.orderId} orderId={detail.orderId}/>
+      <section className="pl-cost"><h4>关联日计划</h4>
         <p>{range.from} 至 {range.to}</p>
         {calendarBusy ? <p>正在读取日计划…</p> : calendarError ? <p role="alert">{calendarError}</p> :
           <Table heads={['计划日期','车间','产品','任务计划量']} empty="此区间暂无关联日计划。"
@@ -217,6 +256,6 @@ function Summary({icon,label,value,onClick,pressed}: {icon:IconName; label:strin
   return onClick ? <button type="button" className="pl-summary-card" onClick={onClick} aria-pressed={pressed}>{content}</button> : <div className="pl-summary-card">{content}</div>;
 }
 function Table({heads, rows, empty}: {heads: string[]; rows: ReactNode[]; empty: string}) { return <div className="pl-table-wrap"><table className="pl-table"><thead><tr>{heads.map(h => <th key={h}>{h}</th>)}</tr></thead><tbody>{rows.length ? rows : <tr><td className="pl-empty" colSpan={heads.length}>{empty}</td></tr>}</tbody></table></div>; }
-function Modal({title, onClose, children}: {title: string; onClose: () => void; children: ReactNode}) { return <div className="pl-modal-backdrop" onMouseDown={e => {if (e.currentTarget === e.target) onClose();}}><section className="pl-modal" role="dialog" aria-modal="true"><header><h3>{title}</h3><button onClick={onClose} aria-label="关闭">×</button></header>{children}</section></div>; }
+function Modal({title, onClose, children, wide}: {title: string; onClose: () => void; children: ReactNode; wide?: boolean}) { return <div className="pl-modal-backdrop" onMouseDown={e => {if (e.currentTarget === e.target) onClose();}}><section className={wide ? "pl-modal pl-modal-wide" : "pl-modal"} role="dialog" aria-modal="true"><header><h3>{title}</h3><button onClick={onClose} aria-label="关闭">×</button></header>{children}</section></div>; }
 function Field({label, name, ...props}: {label: string; name: string; [key: string]: unknown}) { return <label>{label}<input name={name} {...props}/></label>; }
 function FormActions({cancel, submit}: {cancel: () => void; submit: string}) { return <div className="pl-form-actions"><button type="button" onClick={cancel}>取消</button><button className="button" type="submit">{submit}</button></div>; }
