@@ -197,7 +197,7 @@ export function EnergyTotalsPanel() {
           <article className="en-total-card" key={workshop.workshopId}>
             <header className="en-total-head">
               <h4>{workshop.workshopName ?? `车间 ${workshop.workshopId}`}</h4>
-              <span className="en-section-note">编码 {workshop.workshopId}</span>
+
             </header>
             <div className="en-total-grid">
               <QuantityCard label="用电" quantity={workshop.electricity} />
@@ -220,6 +220,13 @@ export function EnergyTotalsPanel() {
           )}
         </h3>
 
+        {summary && summary.slotTotal > 0 && <div className="energy-coverage" aria-label="日来源完整性分布">
+          {([{name: '完整', count: summary.completeCount, kind: 'complete'},
+            {name: '部分已知', count: summary.partialCount, kind: 'partial'},
+            {name: '缺测', count: summary.missingCount, kind: 'missing'}]).map(part =>
+              part.count > 0 && <span key={part.kind} data-kind={part.kind}
+                style={{flexGrow: part.count}} title={part.name + ' ' + part.count + ' 项'}/>)}
+        </div>}
         <div className="en-table-wrap">
           <table className="en-table">
             <thead>

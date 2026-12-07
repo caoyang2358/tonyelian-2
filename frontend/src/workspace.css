@@ -399,3 +399,50 @@ main[data-system="2"] .en-ok { color:#285f91; }
   .network-inspector { border-left:none; border-top:1px solid var(--line); }
   .knowledge-actions { flex-wrap:wrap; }
 }
+
+/* 生产日程 */
+.schedule { container-type:inline-size; }
+.schedule .filters { padding-bottom:12px; }
+.schedule-period { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px 18px; font-size:13px; color:var(--muted); }
+.schedule-period strong { color:var(--ink); }
+.schedule-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:6px; padding:0 14px 16px; align-items:stretch; }
+.schedule-day { min-width:0; background:#f5f8fb; border:1px solid var(--line); border-radius:8px; padding:5px; }
+.schedule-day h3 { display:flex; align-items:baseline; justify-content:space-between; gap:4px; padding:8px 3px; margin:0; color:#244769; }
+.schedule-day time { font-size:16px; font-variant-numeric:tabular-nums; }
+.schedule-day small { font-size:11px; }
+.schedule-day[data-today=true] { border-color:#7198bf; }
+.schedule-day[data-today=true] h3 { color:var(--brand); }
+.schedule-empty { text-align:center; padding:15px 0; font-size:12px; color:var(--muted); }
+.schedule-task { border:1px solid var(--line); border-left:3px solid #678bad; background:white; border-radius:5px; margin:4px 0; overflow-wrap:anywhere; }
+.schedule-task[data-selected=true] { border-color:var(--brand); box-shadow:0 0 0 1px var(--brand); }
+.schedule-task>button:first-child { display:grid; width:100%; text-align:left; gap:5px; padding:8px 6px; border:0; background:transparent; font:inherit; color:var(--ink); cursor:pointer; }
+.schedule-task button:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
+.schedule-task strong { font-size:14px; }
+.schedule-task span,.schedule-task small { font-size:12px; line-height:1.5; }
+.schedule-task small { color:#325c84; }
+.schedule-task>.button { margin:0 4px 6px; min-height:26px; padding:2px 5px; }
+.schedule-progress { display:flex; gap:4px; align-items:center; color:var(--brand); }
+.schedule-progress progress { width:0; flex:1; accent-color:#346da1; height:6px; }
+@container (max-width:820px) { .schedule-days { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@container (max-width:530px) { .schedule-days { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.kb-cover-name .kb-count { display:block; margin-top:3px; color:var(--kb-tone); font-size:11px; }
+.kb-cover-name { display:block; }
+.network-process li .equipment-glyph,.network-device-group>.network-node>.equipment-glyph { flex:none; color:#315d86; background:#eaf2fa; border-radius:7px; padding:3px; }
+.network-process ol { gap:6px; }
+.network-process li { display:inline-flex; gap:4px; }
+.network-process li::before,.network-process li+li::before { display:none; }
+.en-total-head { border-left:4px solid #4879a5; padding-left:10px; }
+.en-total-grid .en-quantity { border-top:3px solid #456d99; background:linear-gradient(135deg,#eff5fa,white 72%); }
+.en-total-grid .en-quantity:nth-child(2) { border-top-color:#35819c; }
+.en-total-grid .en-quantity:nth-child(3) { border-top-color:#b78548; }
+.en-total-grid .en-quantity:nth-child(4) { border-top-color:#747399; }
+.energy-coverage { display:flex; gap:2px; height:7px; margin:8px 0 12px; border-radius:4px; overflow:hidden; }
+.energy-coverage span { background:#336991; }
+.energy-coverage [data-kind=partial] { background:#c39655; }
+.energy-coverage [data-kind=missing] { background:#bdc8d6; }
+.en-run-tools { padding:12px; margin-top:12px; border-top:1px solid var(--line); }
+.en-run-tools summary { cursor:pointer; font-weight:600; color:var(--brand); }
+.price-impact { max-width:min(420px,88vw); border:1px solid var(--line); border-radius:10px; padding:22px; color:var(--ink); }
+.price-impact::backdrop { background:#10283e66; }
+.price-impact h3 { margin:0; }
+.price-impact footer { display:flex; justify-content:flex-end; gap:8px; }

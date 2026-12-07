@@ -16,7 +16,7 @@ const coverMachines: Record<string, string> = {
   INTRODUCTION: 'MELTING_FURNACE', OPERATION_MAINTENANCE: 'ROLLING_MILL', COMMON_FAULT: 'HOLDING_FURNACE',
   TROUBLESHOOTING: 'DIAMETER_GAUGE', REPAIR_CASE: 'DRAWING_MACHINE',
 };
-export function CategoryCovers({value, onChange}: {value: string; onChange: (value: string) => void}) {
+export function CategoryCovers({value, counts, onChange}: {counts: Record<string, number>; value: string; onChange: (value: string) => void}) {
   return <section className="kb-catalog" aria-label="知识分类">
     <div className="kb-section-heading"><h3>知识分类</h3>
       <button className="button kb-all" type="button" aria-pressed={!value} onClick={() => onChange('')}>全部知识</button>
@@ -25,7 +25,7 @@ export function CategoryCovers({value, onChange}: {value: string; onChange: (val
       <button type="button" className="button kb-cover" data-category={code} aria-pressed={value === code} key={code}
         onClick={() => onChange(value === code ? '' : code)}>
         <span className="kb-cover-art"><EquipmentGlyph typeCode={coverMachines[code]} size={57}/><span className="kb-cover-seal"><Icon name={categoryIcons[code]} size={14}/></span></span>
-        <span className="kb-cover-name">{name}<Icon name={value === code ? 'check' : 'arrow'} size={14}/></span>
+        <span className="kb-cover-name">{name}<small className="kb-count">{counts[code] == null ? '—' : counts[code] + ' 篇'}</small><Icon name={value === code ? 'check' : 'arrow'} size={14}/></span>
       </button>)}</div>
   </section>;
 }

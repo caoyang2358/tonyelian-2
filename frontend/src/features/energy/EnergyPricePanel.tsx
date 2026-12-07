@@ -3,7 +3,9 @@ import { ApiError, ENERGY_SCOPE_LABELS, ENERGY_TYPES, api } from '../../lib/api'
 import type {
   EnergyPricePageResult, EnergyPriceSummary, EnergyType, WorkshopOption,
 } from '../../lib/api';
-import { formatPrice, localToday, priceError } from './energyPriceFormat';
+import { formatPrice, historicalPriceImpact, localToday, priceError } from './energyPriceFormat';
+import { CostingRunsPanel } from './CostingRunsPanel';
+import type { AffectedScope } from '../../lib/api';
 import './energy.css';
 
 /**
@@ -126,7 +128,40 @@ export function EnergyPricePanel() {
     },
     [workshops]);
 
-  const handleSaved = (message: string) => {
+  const [showRuns, setShowRuns] = useState(false);
+  const [impact, setImpact] = useState<{from: string; to: string; operator: string; requestId: string} | null>(null);
+  const [recalculating, setRecalculating] = useState(false);
+  const [recalcError, setRecalcError] = useState('');
+  const impactDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (impact) impactDialog.current?.showModal();
+  }, [impact]);
+
+  const recalculate = async () => {
+    if (!impact || recalculating) return;
+    setRecalculating(true);
+    setRecalcError('');
+    try {
+      const result = await api.costingRecalculate({
+        requestId: impact.requestId, operatorName: impact.operator, reason: `能源价格调整（${impact.from} 至 ${impact.to}），更新完整成本台账`,
+      });
+      setImpact(null);
+      const receipt = result.data;
+      setNotice(receipt.status === 'COMPLETED'
+        ? `能源调价补算已完成，核算运行 #${receipt.costRunId}。`
+        : `核算运行 #${receipt.costRunId} 已登记，仍有成本待核算。${receipt.missingItems.map(item => item.message).join('、')}`);
+    } catch (error) {
+      setRecalcError(error instanceof Error ? error.message : '补算失败，请重试。');
+    } finally { setRecalculating(false); }
+  };
+
+  const handleSaved = (message: string, scope: AffectedScope, operator: string) => {
+    const historical = historicalPriceImpact(scope);
+    if (historical) {
+      setRecalcError('');
+      setImpact({from: historical.from, to: historical.to,
+        operator, requestId: newRequestId()});
+    }
     setDialog(null);
     setNotice(message);
     setPage(1);
@@ -280,7 +315,7 @@ export function EnergyPricePanel() {
                 <td>{row.operatorName ?? '—'}</td>
                 <td className="en-reason" title={row.reason ?? undefined}>{row.reason ?? '—'}</td>
                 <td>
-                  {row.current && (
+                  {row.current && row.effectiveDate > localToday() && (
                     <button type="button" className="en-link"
                       onClick={() => setDialog({mode: 'correct', row})}>
                       更正原价格
@@ -302,7 +337,16 @@ export function EnergyPricePanel() {
         </div>
       </div>
 
-      {dialog?.mode === 'create' && (
+      <details className="en-run-tools" onToggle={e => setShowRuns(e.currentTarget.open)}><summary>成本补算与历史记录</summary>{showRuns && <CostingRunsPanel/>}</details>
+      {impact && <dialog ref={impactDialog} className="price-impact" aria-labelledby="impact-title"
+        onCancel={e => {e.preventDefault(); if (!recalculating) setImpact(null);}}>
+        <h3 id="impact-title">历史能源价格已更新</h3>
+        <p>生效区间涉及 {impact.from} 至 {impact.to} 的用能记录。现在按各日适用价格重新生成完整成本台账？</p>
+        {recalcError && <p role="alert">{recalcError}</p>}
+        <footer><button className="button" disabled={recalculating} onClick={() => setImpact(null)}>稍后处理</button>
+          <button className="button button-primary" disabled={recalculating} onClick={recalculate}>{recalculating ? '正在补算…' : '确认补算'}</button></footer>
+      </dialog>}
+      {dialog?.mode === 'create'  && (
         <PriceDialog workshops={workshops} onClose={() => setDialog(null)} onSaved={handleSaved} />
       )}
       {dialog?.mode === 'correct' && (
@@ -317,7 +361,7 @@ interface PriceDialogProps {
   workshops: WorkshopOption[];
   origin?: EnergyPriceSummary;
   onClose: () => void;
-  onSaved: (message: string) => void;
+  onSaved: (message: string, scope: AffectedScope, operator: string) => void;
 }
 
 /**
@@ -353,7 +397,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
     rememberOperator(operatorName.trim());
     const requestId = newRequestId();
 
-    const done = (message: string) => { setSaving(false); onSaved(message); };
+    const done = (message: string, scope: AffectedScope) => { setSaving(false); onSaved(message, scope, operatorName.trim()); };
     const fail = (cause: unknown) => {
       setSaving(false);
       setFailure(cause instanceof ApiError ? cause.message : '保存失败，请稍后重试。');
@@ -372,7 +416,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
           const scope = result.data.affectedScope;
           const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
           done(`已更正：原价格编号 ${result.data.previousPriceId} 退出当前有效，新价格编号 ${result.data.priceId} 自 ${range} 生效；`
-            + `核算状态 ${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`);
+            + `核算状态 ${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`, scope);
         })
         .catch(fail);
     } else {
@@ -386,7 +430,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
         .then(result => {
           const scope = result.data.affectedScope;
           const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
-          done(`已新增价格编号 ${result.data.priceId}，自 ${range} 生效。已核定的历史核算保留原价格依据。`);
+          done(`已新增价格编号 ${result.data.priceId}，自 ${range} 生效。`, scope);
         })
         .catch(fail);
     }

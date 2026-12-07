@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   ApiError, mapEnergyPriceCorrectionResult, mapEnergyPricePage, mapEnergyPriceWriteResult,
 } from '../src/lib/api.ts';
-import { formatPrice, priceError } from '../src/features/energy/energyPriceFormat.ts';
+import { formatPrice, historicalPriceImpact, priceError } from '../src/features/energy/energyPriceFormat.ts';
 
 const row = (overrides: Record<string, unknown> = {}) => ({
   priceId: 9201,
@@ -121,4 +121,19 @@ test('单价预校验与后端同口径', () => {
   assert.match(priceError('-0.5') ?? '', /不小于 0/);
   assert.match(priceError('abc') ?? '', /不小于 0/);
   assert.match(priceError('1.12345678901') ?? '', /10 位小数/);
+});
+
+test('历史调价补算区间截止到昨天，未来生效不触发提示', () => {
+  assert.deepEqual(
+    historicalPriceImpact({from: '2026-12-01', to: null}, '2026-12-07'),
+    {from: '2026-12-01', to: '2026-12-06'},
+  );
+  assert.deepEqual(
+    historicalPriceImpact({from: '2026-11-01', to: '2026-12-03'}, '2026-12-07'),
+    {from: '2026-11-01', to: '2026-12-03'},
+  );
+  assert.equal(
+    historicalPriceImpact({from: '2026-12-07', to: null}, '2026-12-07'),
+    null,
+  );
 });

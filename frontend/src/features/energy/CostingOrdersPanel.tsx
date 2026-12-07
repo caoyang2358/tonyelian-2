@@ -92,7 +92,7 @@ export function CostingOrdersPanel() {
             <span className="en-badge en-badge-current">核算运行 #{run.costRunId}</span>
             <span>{labelOf(RUN_STATUS_LABELS, run.status)}</span>
             {run.completedAt && <span className="en-muted">完成于 {run.completedAt.replace('T', ' ').slice(0, 19)}</span>}
-            <span className="en-muted">口径：材料与车间能源，不含人工、折旧、制造费用</span>
+            <span className="en-muted">估算毛利 = 适用订单金额 − 材料及能源成本</span>
           </p>
         )}
 
@@ -262,7 +262,8 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
               </section>
 
               <section className="en-detail-block">
-                <h4>成本</h4>
+                <h4>材料与能源成本</h4>
+                <p className="en-hint">备货按领用或外购入库时的账面成本计价。自产材料已归集的上游能源随库存成本带入。</p>
                 <dl className="en-detail-pairs">
                   <dt>已知成本</dt><dd>{money(data.cost.knownCostAmountYuan)}</dd>
                   <dt>完整成本</dt>
@@ -277,7 +278,7 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
               </section>
 
               <section className="en-detail-block">
-                <h4>计费项（{data.costItems.length}）</h4>
+                <h4>成本来源（{data.costItems.length}）</h4>
                 {data.costItems.length === 0
                   ? <p className="en-hint">本次核算未为该订单生成计费项：尚无可核算的领料或能源归属，不代表成本为零。</p>
                   : (
