@@ -31,14 +31,15 @@ public class MaterialPriceController {
         this.service = service;
     }
 
-    /** 价格列表，同时给出当日各含铜物料实际采用的价（含回落关系）。 */
+    /** 价格列表，同时给出当日各件物料实际采用的价（含回落关系）。 */
     @GetMapping
     public ApiResponse<PricePage> prices(
             @RequestParam(required = false) String materialType,
+            @RequestParam(required = false) Long materialId,
             @RequestParam(required = false) Boolean includeHistory,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer pageSize) {
-        return ApiResponse.success(service.search(materialType, includeHistory, page, pageSize));
+        return ApiResponse.success(service.search(materialType, materialId, includeHistory, page, pageSize));
     }
 
     /**

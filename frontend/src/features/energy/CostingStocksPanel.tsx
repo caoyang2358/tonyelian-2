@@ -11,21 +11,25 @@ import './energy.css';
 /**
  * 「库存价值」视图：S2-K01 物料价值 + S2-K02 价值明细。
  *
- * <p>表格只留六格：物料、库存数量、订单占用、可用数量、库存总价值、按铜价估值，外加成本流水入口。
- * 平均单价、已归集价值、未归属订单价值、缺失项四列已撤：均价是总价值除数量得来的派生数，
- * 三处金额并列时读者要先判断哪个是准的，而缺项信息本就在表格上方统一列一次。</p>
+ * <p>表格七格：物料、库存数量、订单占用、可用数量、账面在库价值、按物料价估值、
+ * 按铜价估值，外加价值明细入口。平均单价、已归集价值、未归属订单价值、缺失项四列已撤：
+ * 均价是总价值除数量得来的派生数，三处金额并列时读者要先判断哪个是准的，
+ * 而缺项信息本就在表格上方统一列一次。</p>
  *
- * <p>两列金额都是「数量 × 维护价」，只差乘的是哪个价：库存总价值乘该物料自己的价（含加工），
- * 按铜价估值乘铜原材料基准价（纯铜），两者之差是加工增值。实际投入的账面金额不在表里，
- * 放进成本流水抽屉抬头——它回答的是另一个问题，混在一起会让人拿估值当成本。</p>
+ * <p><b>账面与估值必须同时在场</b>。账面在库价值是成本流水累计的历史投入（材料 + 车间能源），
+ * 按物料价估值是「数量 × 维护单价」，按铜价估值是「数量 × 纯铜基准价」。
+ * 只留估值会让读者把今天值多少当成花了多少；只留账面则看不到与市价的偏离。
+ * 2026-12-07 之前账面只在抽屉里，因为当时维护价恰好等于账面单价，两个数看着一样；
+ * 一旦维护价改成真实市场价，这个巧合就没了，混在一起会直接算出错的结论。</p>
  *
  * <p>三件事必须分开说清楚，否则这一页会误导人：</p>
  * <ul>
  *   <li><b>数量和金额不是一回事</b>。实物量来自库存余额，金额来自维护价；没有维护价时
  *       数量照常显示，金额留空——不能给「0 元库存」。</li>
- *   <li><b>未单独定价不等于没有价</b>。物料没自己的价时借用铜原材料价，行内标「借用铜原材料价」，
- *       不能让人以为这就是它自己的市价。</li>
- *   <li><b>两个估算都不能当盈亏</b>。一个含加工、一个只算纯铜，都不是实际投入，也不是会计利润。</li>
+ *   <li><b>未单独定价不等于没有价</b>。物料没自己的价时借用纯铜基准价，行内标「借用铜原材料价」，
+ *       不能让人以为这就是它自己的市价。价格按物料维护，不同规格的铜丝各有各的价。</li>
+ *   <li><b>三个金额口径不同，不能相减当盈亏</b>。账面是投入，两个估值一个含加工、一个只算纯铜，
+ *       都不是会计利润。</li>
  * </ul>
  */
 
@@ -70,18 +74,21 @@ export function CostingStocksPanel() {
   const noRun = !run || run.costRunId == null;
 
 
-  // 按铜价估值那一列乘的是全库同一个铜原材料价，与行数据分开发，这里取一份传给行。
-  const rawPrice = data?.copperPrices?.find(price => price.materialType === 'COPPER_RAW')?.unitPriceYuanPerTon ?? null;
+  // 按铜价估值那一列乘的是全库同一个纯铜基准价（不对应任何物料），与行数据分开发，这里取一份传给行。
+  const rawPrice = data?.copperPrices?.find(price => price.materialId == null)?.unitPriceYuanPerTon ?? null;
 
   // 本页合计：这一页最常被问的就是「仓库总共值多少」，原来得自己拿计算器加三行。
   // 与订单页同一规矩：有一行算不出来就退成「2/3 项可算」，不拿 0 顶。
   const pageTotal = (() => {
     let value = 0; let n = 0; let qty = 0;
+    let book = 0; let bookN = 0;
     items.forEach(item => {
       qty += Number(item.physicalQuantityTon);
       if (item.estimatedTotalValueYuan != null) { value += Number(item.estimatedTotalValueYuan); n += 1; }
+      // 账面与估值分开累加：两者口径不同，混在一起加出来的数没有含义。
+      if (item.totalValueYuan != null) { book += Number(item.totalValueYuan); bookN += 1; }
     });
-    return {value, n, qty};
+    return {value, n, qty, book, bookN};
   })();
   const fmtSum = (v: number) => `¥${v.toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
   return (
@@ -125,8 +132,9 @@ export function CostingStocksPanel() {
       )}
 
       <p className="en-hint en-stock-relation">
-        库存数量 = 已占用 + 可用；库存总价值 = 数量 × 该物料单价（含加工），
-        按铜价估值 = 数量 × 铜原材料单价（纯铜）。两者之差是加工增值，不能相减当盈亏。
+        三个金额口径不同，不能相减当盈亏：账面在库价值是成本流水累计的投入（含材料与车间能源）；
+        按物料价估值 = 数量 × 该物料维护单价；按铜价估值 = 数量 × 纯铜基准价。
+        后两者之差是加工增值。
       </p>
 
       <div className="en-table-wrap">
@@ -137,15 +145,21 @@ export function CostingStocksPanel() {
               <th>库存数量</th>
               <th title="已被订单占用、不可再分配的数量">订单占用</th>
               <th title="库存数量扣除订单占用">可用数量</th>
-              <th className="en-col-money" title="库存数量 × 该物料维护单价；未维护时不给数值，也不记为 0">库存总价值</th>
-              <th className="en-col-money" title="库存数量 × 铜原材料单价；未维护时不给数值">按铜价估值</th>
+              <th className="en-col-money"
+                  title="成本流水累计的实际投入，含材料与车间能源。这是历史成本，不是当前市价；未完成核算时为空。">
+                账面在库价值
+              </th>
+              <th className="en-col-money" title="库存数量 × 该物料维护单价；未维护时不给数值，也不记为 0">
+                按物料价估值
+              </th>
+              <th className="en-col-money" title="库存数量 × 铜原材料基准价；未维护时不给数值">按铜价估值</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
-            {loading && !data && <tr><td className="en-empty" colSpan={7}>读取中…</td></tr>}
+            {loading && !data && <tr><td className="en-empty" colSpan={8}>读取中…</td></tr>}
             {data && items.length === 0 && (
-              <tr><td className="en-empty" colSpan={7}>无匹配物料。</td></tr>
+              <tr><td className="en-empty" colSpan={8}>无匹配物料。</td></tr>
             )}
             {items.map(item => (
               <StockRow key={item.materialId} item={item} rawPriceYuanPerTon={rawPrice}
@@ -155,10 +169,15 @@ export function CostingStocksPanel() {
           {items.length > 1 && (
             <tfoot>
               <tr className="en-sum-row">
-                {/* 同订单页：空 <td /> 会塌宽，导致合计金额落不到「库存总价值」那一列上。 */}
+                {/* 同订单页：空 <td /> 会塌宽，导致合计金额落不到对应那一列上。 */}
                 <td>合计（{items.length} 项）</td>
                 <td className="en-mono en-col-money">{pageTotal.qty.toFixed(3)}</td>
                 <td colSpan={2} />
+                <td className="en-mono en-col-money">
+                  {pageTotal.bookN === items.length
+                    ? fmtSum(pageTotal.book)
+                    : <span className="en-muted">{pageTotal.bookN}/{items.length} 项已核算</span>}
+                </td>
                 <td className="en-mono en-col-money">
                   {pageTotal.n === items.length
                     ? fmtSum(pageTotal.value)
@@ -261,6 +280,20 @@ function StockRow({item, rawPriceYuanPerTon, onLedger}: {
       <td className="en-mono">{ton(item.physicalQuantityTon)}<span className="en-unit">吨</span></td>
       <td className="en-mono">{ton(item.reservedQuantityTon)}</td>
       <td className="en-mono">{ton(item.availableQuantityTon)}</td>
+      {/* 账面价值来自成本流水，是历史投入；它与右边两列估值各算各的，不会被价格改动带偏。
+          不完整时不给部分金额当总额——那会把「还有缺项」读成「就值这么多」。 */}
+      <td className="en-mono">
+        {item.totalValueYuan != null
+          ? <span title="成本流水累计：材料 + 车间能源">{money(item.totalValueYuan)}</span>
+          : (
+            <span className="en-muted"
+                  title={item.costRunId == null
+                    ? '尚无核算记录，账面金额待核算'
+                    : `本次核算仍有缺项；已计入 ${money(item.knownValueYuan)}，不等于完整成本`}>
+              未完成核算
+            </span>
+          )}
+      </td>
       <td className="en-mono">
         {item.estimatedTotalValueYuan != null
           ? (
@@ -308,7 +341,7 @@ function MissingList({items}: {items: CostMissingItem[]}) {
  * <p>原先这个抽屉叫「成本流水」，抬头写「账面金额（铜料 + 车间能源）」，第一句是
  * 「这是实际发生的投入」——那是成本视角。但这一页的问题是价值，所以改成三层：</p>
  * <ol>
- *   <li><strong>值多少</strong>：库存总价值 = 数量 × 该物料维护价，下面拆成「已占用」与「可用」；</li>
+ *   <li><strong>值多少</strong>：按物料价估值 = 数量 × 该物料维护价，下面拆成「已占用」与「可用」；</li>
  *   <li><strong>单价哪来的</strong>：维护价、生效日、是否借用铜原材料价，一句话说清；</li>
  *   <li><strong>凭什么这么算</strong>：逐笔流水——每一笔进了多少吨、按什么单价计、给谁。</li>
  * </ol>
@@ -380,7 +413,7 @@ function StockValueDrawer({item, onClose}: {item: CostStockItem; onClose: () => 
           {firstLoad && <p className="en-hint">读取中…</p>}
 
           <section className="en-summary">
-            <p className="en-summary-label">库存总价值</p>
+            <p className="en-summary-label">按物料价估值</p>
             <p className={`en-summary-amount${item.estimatedTotalValueYuan != null ? '' : ' en-summary-amount-na'}`}>
               {item.estimatedTotalValueYuan != null
                 ? <><span className="en-cur">¥</span>{money(item.estimatedTotalValueYuan).slice(1)}</>

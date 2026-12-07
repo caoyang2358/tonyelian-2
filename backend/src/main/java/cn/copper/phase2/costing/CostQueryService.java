@@ -59,14 +59,18 @@ public class CostQueryService {
         // 铜价估值只是「数量 × 当日铜价」。两者并列给出，谁也不覆盖谁。
         LocalDate asOf = clock.today();
         List<MaterialPriceModels.CurrentPrice> copperPrices = prices.currentPrices(asOf);
-        Map<String, MaterialPriceModels.CurrentPrice> priceByType = new LinkedHashMap<>();
+        // 价格按物料（含规格）取，不按类型：铜丝不同规格各有各的价，
+        // 用类型匹配会让 Φ2.0 拿到 Φ2.6 的数。
+        Map<Long, MaterialPriceModels.CurrentPrice> priceByMaterial = new LinkedHashMap<>();
         copperPrices.forEach(price -> {
-            if (price.unitPriceYuanPerTon() != null) {
-                priceByType.put(price.materialType(), price);
+            if (price.materialId() != null && price.unitPriceYuanPerTon() != null) {
+                priceByMaterial.put(price.materialId(), price);
             }
         });
         // 纯铜基准价：每行的「按铜价估值」都乘它，与各物料自己的价分开。
-        MaterialPriceModels.CurrentPrice rawPrice = priceByType.get(MaterialPriceModels.BASE_TYPE);
+        MaterialPriceModels.CurrentPrice rawPrice = copperPrices.stream()
+                .filter(price -> price.materialId() == null)
+                .findFirst().orElse(null);
 
         List<Map<String, Object>> items = new ArrayList<>();
         int matched = 0;
@@ -84,7 +88,7 @@ public class CostQueryService {
             }
             items.add(stockItem(material, balances.get(material.materialId()), reservations,
                     values.get(material.materialId()), snapshot.get(material.materialId()), run,
-                    priceByType.get(material.type()), rawPrice));
+                    priceByMaterial.get(material.materialId()), rawPrice));
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
@@ -96,7 +100,7 @@ public class CostQueryService {
         envelope.put("unitCostBasis", "MOVING_WEIGHTED_AVERAGE");
         envelope.put("asOfDate", asOf.toString());
         envelope.put("copperPrices", copperPrices);
-        envelope.put("copperPriceMaintained", !priceByType.isEmpty());
+        envelope.put("copperPriceMaintained", rawPrice != null && rawPrice.unitPriceYuanPerTon() != null);
         envelope.put("missingItems", run == null
                 ? List.of(CostModels.missing(CODE_COST_RUN_MISSING_TEXT))
                 : List.of());

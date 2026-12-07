@@ -1771,14 +1771,27 @@ export interface CostStockItem {
 }
 
 /** 当日某个含铜物料实际采用的铜价，以及它是不是借来的。 */
+/**
+ * 某件物料当日采用的价，或纯铜基准价本身。
+ *
+ * <p>{@code materialId} 为 null 表示这是「铜原材料（纯铜基准）」——它不是物料，
+ * 只用来给没有单独定价的物料估值。有 materialId 的才是具体物料，规格单列，
+ * 因为同类型不同规格各有各的价。</p>
+ */
 export interface CostCopperPrice {
+  materialId: string | null;
+  materialCode: string | null;
+  materialName: string | null;
   materialType: string;
   materialTypeLabel: string;
+  specification: string | null;
   unitPriceYuanPerTon: string | null;
   effectiveDate: string | null;
   sourceMaterialType: string | null;
   sourceMaterialTypeLabel: string | null;
   inherited: boolean;
+  /** 借用时指向被借用的那条价，用于在抽屉里追到来源。 */
+  inheritedFromPriceId: string | null;
 }
 
 export interface CostStockPage extends PageResult<CostStockItem> {
@@ -1802,8 +1815,12 @@ export interface CostStockQuery { materialId?: string; materialType?: string; pa
  */
 export interface MaterialPriceItem {
   priceId: string;
+  materialId: string | null;
+  /** 物料名称；纯铜基准价没有物料，这里是 null。 */
+  materialName: string | null;
   materialType: string;
   materialTypeLabel: string;
+  specification: string | null;
   effectiveDate: string;
   unitPriceYuanPerTon: string;
   current: boolean;
@@ -1823,19 +1840,31 @@ export interface MaterialPricePage extends PageResult<MaterialPriceItem> {
 }
 
 export interface MaterialPriceQuery {
-  materialType?: string; includeHistory?: boolean; page?: number; pageSize?: number;
+  materialType?: string; materialId?: string; includeHistory?: boolean;
+  page?: number; pageSize?: number;
 }
 
+/**
+ * 登记一条价。
+ *
+ * <p>定价主体是物料：{@code materialId} 必须给（铜板、铜杆、某规格铜丝各是一件）。
+ * 只有纯铜基准价不选物料，此时 {@code materialId} 缺省、{@code materialType} 为
+ * {@code COPPER_RAW}。</p>
+ */
 export interface MaterialPriceWriteValues {
-  materialType: string; effectiveDate: string; unitPriceYuanPerTon: number; reason?: string;
+  materialId?: string;
+  materialType?: string;
+  effectiveDate: string; unitPriceYuanPerTon: number; reason?: string;
 }
 
-/** 更正只能改单价与生效日；改物料类型等于另起一条价，不允许。 */
+/** 更正只能改单价与生效日；改物料等于另起一条价，不允许。 */
 export interface MaterialPriceChanges { unitPriceYuanPerTon?: number; effectiveDate?: string }
 
 export interface MaterialPriceWriteResult {
   priceId: string;
   version: number;
+  materialId: string | null;
+  materialName: string | null;
   materialType: string;
   materialTypeLabel: string;
   effectiveDate: string;
@@ -2274,14 +2303,21 @@ export function mapCostStockPage(value: unknown): CostStockPage {
 function mapCostCopperPrice(value: unknown): CostCopperPrice {
   const row = record(value, '铜价');
   return {
+    // 纯铜基准价不对应物料，materialId 为 null；有值时才是具体物料。
+    materialId: row.materialId == null ? null : id(row.materialId, '物料编号'),
+    materialCode: optional(row.materialCode, '物料编码'),
+    materialName: optional(row.materialName, '物料名称'),
     materialType: str(row.materialType, '物料类型'),
     materialTypeLabel: str(row.materialTypeLabel, '物料类型名称'),
+    specification: optional(row.specification, '规格'),
     // 没维护过铜价时单价为空——这是「不知道」，不是 0 元/吨。
     unitPriceYuanPerTon: nullableDecimalStr(row.unitPriceYuanPerTon, '铜价'),
     effectiveDate: nullableStr(row.effectiveDate, '生效日'),
     sourceMaterialType: nullableStr(row.sourceMaterialType, '铜价来源'),
     sourceMaterialTypeLabel: nullableStr(row.sourceMaterialTypeLabel, '铜价来源名称'),
     inherited: row.inherited == null ? false : boolean(row.inherited, '是否借用铜价'),
+    inheritedFromPriceId: row.inheritedFromPriceId == null
+      ? null : id(row.inheritedFromPriceId, '被借用的价格编号'),
   };
 }
 
@@ -2293,8 +2329,11 @@ export function mapMaterialPricePage(value: unknown): MaterialPricePage {
       const row = record(entry, '铜价记录');
       return {
         priceId: id(row.priceId, '铜价编号'),
+        materialId: row.materialId == null ? null : id(row.materialId, '物料编号'),
+        materialName: optional(row.materialName, '物料名称'),
         materialType: str(row.materialType, '物料类型'),
         materialTypeLabel: str(row.materialTypeLabel, '物料类型名称'),
+        specification: optional(row.specification, '规格'),
         effectiveDate: str(row.effectiveDate, '生效日'),
         unitPriceYuanPerTon: decimalStr(row.unitPriceYuanPerTon, '铜价'),
         current: boolean(row.current, '是否当前有效'),
@@ -2321,6 +2360,8 @@ export function mapMaterialPriceWriteResult(value: unknown): MaterialPriceWriteR
   return {
     priceId: id(row.priceId, '铜价编号'),
     version: integer(row.version, '版本'),
+    materialId: row.materialId == null ? null : id(row.materialId, '物料编号'),
+    materialName: optional(row.materialName, '物料名称'),
     materialType: str(row.materialType, '物料类型'),
     materialTypeLabel: str(row.materialTypeLabel, '物料类型名称'),
     effectiveDate: str(row.effectiveDate, '生效日'),

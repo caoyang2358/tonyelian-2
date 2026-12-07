@@ -9,6 +9,7 @@ import cn.copper.phase2.common.IdempotencyService;
 import cn.copper.phase2.costing.MaterialPriceModels.CurrentPrice;
 import cn.copper.phase2.costing.MaterialPriceModels.PriceItem;
 import cn.copper.phase2.costing.MaterialPriceModels.PricePage;
+import cn.copper.phase2.costing.MaterialPriceModels.PriceTarget;
 import cn.copper.phase2.costing.MaterialPriceModels.PriceWriteResult;
 import cn.copper.phase2.costing.MaterialPriceRepository.Row;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -35,12 +36,13 @@ import java.util.Optional;
  *   <li><b>不自动补算</b>。价格变了不等于账要重算，要不要重跑核算由人决定，这里不伪造运行号。</li>
  * </ul>
  *
- * <p>回落规则：铜板、铜杆、铜丝若未单独定价，按铜原材料（{@code COPPER_RAW}）的价估算，
- * 并在返回里标明 {@code inherited=true}。这是估值口径，不是结算口径——铜杆铜丝含加工费，
- * 用纯铜价估必然偏低，页面必须把这层差异说出来，不能让人以为库存缩水了。</p>
+ * <p><b>按物料定价，不按类型定价</b>。铜丝有多个规格，Φ2.0 与 Φ2.6 是两件物料，
+ * 一条类型级的价会让新增规格直接拿到别家的价。铜市场参考价（纯铜基准）不是物料，
+ * 用 {@code materialId = null} 表示，只作估值基准。</p>
  *
- * <p>铜原材料价自 V22 起单列，不再借用铜板价：铜板自己的价可能含加工或升贴水，而按铜价
- * 估值要的是纯铜的价，混成一条之后「按物料价」与「按铜价」的差额就不再是加工增值。</p>
+ * <p>回落规则：某件含铜物料未单独定价时，按纯铜基准价估算，并在返回里标明
+ * {@code inherited=true}。这是估值口径，不是结算口径——铜杆铜丝含加工费，用纯铜价估
+ * 必然偏低，页面必须把这层差异说出来，不能让人以为库存缩水了。</p>
  */
 @Service
 public class MaterialPriceService {
@@ -72,63 +74,78 @@ public class MaterialPriceService {
 
     // ---------------------------------------------------------------- 查询
 
-    public PricePage search(String materialType, Boolean includeHistory, Integer page, Integer pageSize) {
+    public PricePage search(String materialType, Long materialId, Boolean includeHistory,
+                            Integer page, Integer pageSize) {
         int resolvedPage = page == null || page < 1 ? 1 : page;
         int resolvedSize = pageSize == null || pageSize < 1 ? DEFAULT_PAGE_SIZE
                 : Math.min(pageSize, MAX_PAGE_SIZE);
         String resolvedType = normalizeType(materialType, true);
         boolean history = Boolean.TRUE.equals(includeHistory);
 
-        List<Row> rows = repository.search(resolvedType, history, (resolvedPage - 1) * resolvedSize,
-                resolvedSize);
-        long total = repository.count(resolvedType, history);
+        List<Row> rows = repository.search(resolvedType, materialId, history,
+                (resolvedPage - 1) * resolvedSize, resolvedSize);
+        long total = repository.count(resolvedType, materialId, history);
         LocalDate asOf = clock.today();
         List<CurrentPrice> currents = currentPrices(asOf);
 
         return new PricePage(rows.stream().map(MaterialPriceService::toItem).toList(),
                 resolvedPage, resolvedSize, total, asOf.toString(), currents,
                 // 「有没有维护过铜价」看的是单价是否有值，而不是看有没有回落关系——
-                // 一条价都没有时三种物料都不是 inherited，用它判断会得出「已维护」。
+                // 一条价都没有时所有物料都不是 inherited，用它判断会得出「已维护」。
                 currents.stream().anyMatch(price -> price.unitPriceYuanPerTon() != null));
     }
 
     /**
-     * 当日各物料与铜原材料基准价，共四条。
+     * 当日各件物料的实际采用价，外加一条纯铜基准价。
      *
-     * <p>顺序固定为铜板、铜杆、铜丝、铜原材料，前端按这个顺序渲染，不需要再排一次。</p>
+     * <p>顺序按物料编号，基准价固定排在最后：页面先列实物、再列估值基准，
+     * 与库存表的阅读顺序一致。前端不重排。</p>
      */
     public List<CurrentPrice> currentPrices(LocalDate asOf) {
         LocalDate on = asOf == null ? clock.today() : asOf;
-        Optional<Row> base = repository.currentAsOf(MaterialPriceModels.BASE_TYPE, on);
+        Optional<Row> base = repository.currentAsOf(MaterialPriceRepository.BASE_SCOPE, on);
         List<CurrentPrice> result = new ArrayList<>();
-        for (String type : MaterialPriceModels.PRICEABLE_TYPES) {
-            Optional<Row> own = MaterialPriceModels.BASE_TYPE.equals(type)
-                    ? base : repository.currentAsOf(type, on);
+
+        for (PriceTarget target : repository.priceTargets()) {
+            Optional<Row> own = repository.currentAsOf(target.materialId(), on);
             if (own.isPresent()) {
-                Row row = own.get();
-                result.add(new CurrentPrice(type, MaterialPriceModels.labelOf(type),
-                        row.unitPriceYuanPerTon(), row.effectiveDate().toString(),
-                        row.materialType(), MaterialPriceModels.labelOf(row.materialType()), false));
+                result.add(toCurrent(target, own.get(), false, null));
             } else if (base.isPresent()) {
                 Row row = base.get();
-                result.add(new CurrentPrice(type, MaterialPriceModels.labelOf(type),
-                        row.unitPriceYuanPerTon(), row.effectiveDate().toString(),
-                        row.materialType(), MaterialPriceModels.labelOf(row.materialType()), true));
+                result.add(toCurrent(target, row, true, String.valueOf(row.priceId())));
             } else {
-                // 一种价都没有：不给 0，也不给"沿用上次"，如实说没有。
-                result.add(new CurrentPrice(type, MaterialPriceModels.labelOf(type), null, null,
-                        null, null, false));
+                // 一种价都没有：不给 0，也不给「沿用上次」，如实说没有。
+                result.add(new CurrentPrice(target.materialId(), target.materialCode(),
+                        target.materialName(), target.materialType(), target.materialTypeLabel(),
+                        target.specification(), null, null, null, null, false, null));
             }
         }
+
+        result.add(base
+                .map(row -> new CurrentPrice(null, "COPPER_RAW", "铜原材料（纯铜基准）",
+                        MaterialPriceModels.BASE_TYPE, MaterialPriceModels.labelOf(MaterialPriceModels.BASE_TYPE),
+                        null, row.unitPriceYuanPerTon(), row.effectiveDate().toString(),
+                        row.materialType(), MaterialPriceModels.labelOf(row.materialType()), false, null))
+                .orElseGet(() -> new CurrentPrice(null, "COPPER_RAW", "铜原材料（纯铜基准）",
+                        MaterialPriceModels.BASE_TYPE, MaterialPriceModels.labelOf(MaterialPriceModels.BASE_TYPE),
+                        null, null, null, null, null, false, null)));
         return result;
     }
 
-    /** 某个物料当日采用的价；没有维护过就是空。 */
-    public Optional<CurrentPrice> currentPriceOf(String materialType, LocalDate asOf) {
+    /** 某件物料当日采用的价；没有维护过就是空。 */
+    public Optional<CurrentPrice> currentPriceOf(long materialId, LocalDate asOf) {
         return currentPrices(asOf).stream()
-                .filter(price -> price.materialType().equals(materialType))
-                .filter(price -> price.unitPriceYuanPerTon() != null)
+                .filter(price -> price.materialId() != null && price.materialId() == materialId)
                 .findFirst();
+    }
+
+    private static CurrentPrice toCurrent(PriceTarget target, Row row, boolean inherited,
+                                          String inheritedFromPriceId) {
+        return new CurrentPrice(target.materialId(), target.materialCode(), target.materialName(),
+                target.materialType(), target.materialTypeLabel(), target.specification(),
+                row.unitPriceYuanPerTon(), row.effectiveDate().toString(),
+                row.materialType(), MaterialPriceModels.labelOf(row.materialType()),
+                inherited, inheritedFromPriceId);
     }
 
     // ---------------------------------------------------------------- 写入
@@ -147,28 +164,34 @@ public class MaterialPriceService {
     }
 
     private PriceWriteResult doCreate(CreateRequest request) {
-        // 同一天同物料再录一次：以新录的为准，旧行退出当前有效集合。
+        long scope = request.materialId() == null
+                ? MaterialPriceRepository.BASE_SCOPE : request.materialId();
+
+        // 同一天同主体再录一次：以新录的为准，旧行退出当前有效集合。
         // 「更正原价」停用后这是修录入错误的唯一路径（见控制器里的说明）。
         // 旧行整体保留，并把它的主键记到新行的 supersedes_price_id 上，价格沿革不断。
-        Long replacedId = repository.existsCurrent(request.materialType(), request.effectiveDate(), null)
-                ? repository.currentAt(request.materialType(), request.effectiveDate())
-                    .map(MaterialPriceRepository.Row::priceId).orElse(null)
+        Long replacedId = repository.existsCurrent(scope, request.effectiveDate(), null)
+                ? repository.currentAt(scope, request.effectiveDate())
+                    .map(Row::priceId).orElse(null)
                 : null;
         if (replacedId != null) {
             repository.deactivate(replacedId);
         }
 
-        long priceId = repository.insert(request.materialType(), request.effectiveDate(),
-                request.unitPrice(), replacedId, request.reason(), request.operatorName());
+        long priceId = repository.insert(request.materialId(), request.materialType(),
+                request.effectiveDate(), request.unitPrice(), replacedId, request.reason(),
+                request.operatorName());
 
         Map<String, Object> after = new LinkedHashMap<>();
+        after.put("materialId", request.materialId() == null ? null : String.valueOf(request.materialId()));
         after.put("materialType", request.materialType());
         after.put("effectiveDate", request.effectiveDate().toString());
         after.put("unitPriceYuanPerTon", request.unitPrice());
         changeLog.insert(new ChangeLogWrite(OBJECT_TYPE, String.valueOf(priceId), "CREATE",
                 null, after, request.reason(), request.operatorName(), 0, 0, request.requestId()));
 
-        return result(priceId, request.materialType(), request.effectiveDate(), request.unitPrice(), null);
+        return result(priceId, request.materialId(), request.materialType(),
+                request.effectiveDate(), request.unitPrice(), null);
     }
 
     private PriceWriteResult doCorrect(long priceId, CorrectionRequest request) {
@@ -176,7 +199,7 @@ public class MaterialPriceService {
                 .orElseThrow(() -> BusinessException.notFound("该价格不存在。"));
 
         // 已被更正替换的行不能再更正：对它操作只会插入一条同键行，被唯一键挡回来，
-        // 报出"同一天已有价格"，那句话会把人引向错误的方向。
+        // 报出「同一天已有价格」，那句话会把人引向错误的方向。
         if (!current.current()) {
             throw new BusinessException(ErrorCode.VERSION_CONFLICT,
                     "该价格已被更正替换，不能再更正。请对当前有效的价格操作。");
@@ -193,12 +216,14 @@ public class MaterialPriceService {
         if (request.effectiveDate() == null && request.unitPrice() == null) {
             throw BusinessException.invalid("changes", "没有需要更正的改动：单价与生效日都未变化。");
         }
+        long scope = current.materialId() == null
+                ? MaterialPriceRepository.BASE_SCOPE : current.materialId();
         // 排除自身：只改单价不改日期时，新值与旧值同键，这时不能判成重复。
-        assertNoDuplicate(current.materialType(), effectiveDate, priceId);
+        assertNoDuplicate(scope, effectiveDate, priceId);
 
         repository.deactivate(priceId);
-        long newPriceId = repository.insert(current.materialType(), effectiveDate, unitPrice,
-                priceId, request.reason(), request.operatorName());
+        long newPriceId = repository.insert(current.materialId(), current.materialType(),
+                effectiveDate, unitPrice, priceId, request.reason(), request.operatorName());
 
         Map<String, Object> before = new LinkedHashMap<>();
         before.put("effectiveDate", current.effectiveDate().toString());
@@ -211,30 +236,37 @@ public class MaterialPriceService {
                 before, after, request.reason(), request.operatorName(),
                 (int) current.version(), 0, request.requestId()));
 
-        return result(newPriceId, current.materialType(), effectiveDate, unitPrice, String.valueOf(priceId));
+        return result(newPriceId, current.materialId(), current.materialType(), effectiveDate,
+                unitPrice, String.valueOf(priceId));
     }
 
-    private PriceWriteResult result(long priceId, String materialType, LocalDate effectiveDate,
-                                    BigDecimal unitPrice, String supersedesPriceId) {
-        LocalDate to = repository.nextEffectiveDate(materialType, effectiveDate, priceId)
+    private PriceWriteResult result(long priceId, Long materialId, String materialType,
+                                    LocalDate effectiveDate, BigDecimal unitPrice,
+                                    String supersedesPriceId) {
+        long scope = materialId == null ? MaterialPriceRepository.BASE_SCOPE : materialId;
+        LocalDate to = repository.nextEffectiveDate(scope, effectiveDate, priceId)
                 .map(next -> next.minusDays(1)).orElse(null);
-        return new PriceWriteResult(String.valueOf(priceId), 0, materialType,
-                MaterialPriceModels.labelOf(materialType), effectiveDate.toString(), unitPrice,
-                effectiveDate.toString(), to == null ? null : to.toString(), supersedesPriceId);
+        String materialName = materialId == null ? "铜原材料（纯铜基准）"
+                : repository.priceTarget(materialId).map(PriceTarget::materialName).orElse(null);
+        return new PriceWriteResult(String.valueOf(priceId), 0, materialId, materialName,
+                materialType, MaterialPriceModels.labelOf(materialType), effectiveDate.toString(),
+                unitPrice, effectiveDate.toString(), to == null ? null : to.toString(),
+                supersedesPriceId);
     }
 
-    /** 同物料同生效日只能有一条当前有效价；冲突时指向原价让用户去核对。 */
-    private void assertNoDuplicate(String materialType, LocalDate effectiveDate, Long excludePriceId) {
-        if (repository.existsCurrent(materialType, effectiveDate, excludePriceId)) {
+    /** 同主体同生效日只能有一条当前有效价；冲突时指向原价让用户去核对。 */
+    private void assertNoDuplicate(long scopeKey, LocalDate effectiveDate, Long excludePriceId) {
+        if (repository.existsCurrent(scopeKey, effectiveDate, excludePriceId)) {
             throw new BusinessException(ErrorCode.DUPLICATE_CODE,
-                    "该物料在同一天已有生效价格。要改动请打开原价格使用「更正」，并填写原因。");
+                    "该物料在同一天已有生效价格。要改动请重新录入同一天的价，并填写原因。");
         }
     }
 
     // ---------------------------------------------------------------- 解析
 
-    private record CreateRequest(String requestId, String materialType, LocalDate effectiveDate,
-                                 BigDecimal unitPrice, String operatorName, String reason) {
+    private record CreateRequest(String requestId, Long materialId, String materialType,
+                                 LocalDate effectiveDate, BigDecimal unitPrice,
+                                 String operatorName, String reason) {
     }
 
     private record CorrectionRequest(String requestId, int expectedVersion, String reason,
@@ -242,15 +274,37 @@ public class MaterialPriceService {
                                      BigDecimal unitPrice) {
     }
 
-    private static CreateRequest parseCreate(JsonNode body) {
+    private CreateRequest parseCreate(JsonNode body) {
         requireKeys(body, CREATE_REQUIRED);
         Map<String, Object> errors = new LinkedHashMap<>();
         String requestId = text(body.get("requestId"));
-        String materialType = normalizeType(text(body.get("materialType")), false);
+        Long materialId = optionalLong(body.get("materialId"));
         LocalDate effectiveDate = date(body.get("effectiveDate"), "effectiveDate", errors);
         BigDecimal unitPrice = price(body.get("unitPriceYuanPerTon"), errors);
         String operatorName = text(body.get("operatorName"));
         String reason = text(body.get("reason"));
+
+        // 传了 materialId 就按物料定价，类型以物料本身为准——请求里再带一个类型
+        // 只会产生「物料是铜丝、类型写铜板」这种自相矛盾的数据。
+        String materialType = null;
+        if (materialId != null) {
+            PriceTarget target = repository.priceTarget(materialId).orElse(null);
+            if (target == null) {
+                errors.put("materialId", "该物料不存在或已停用，无法为其维护单价。");
+            } else {
+                materialType = target.materialType();
+            }
+        } else {
+            String requested = normalizeType(text(body.get("materialType")), true);
+            if (requested == null) {
+                errors.put("materialId", "请选择要定价的物料；只估纯铜基准价时选「铜原材料」。");
+            } else if (!MaterialPriceModels.BASE_TYPE.equals(requested)) {
+                errors.put("materialId", "铜板、铜杆、铜丝是具体物料，必须指明是哪一件；"
+                        + "只有「铜原材料」这个估值基准价可以不选物料。");
+            } else {
+                materialType = MaterialPriceModels.BASE_TYPE;
+            }
+        }
 
         if (requestId == null) {
             errors.put("requestId", "缺少请求标识。");
@@ -267,7 +321,8 @@ public class MaterialPriceService {
         if (!errors.isEmpty()) {
             throw BusinessException.invalid(errors);
         }
-        return new CreateRequest(requestId, materialType, effectiveDate, unitPrice, operatorName, reason);
+        return new CreateRequest(requestId, materialId, materialType, effectiveDate, unitPrice,
+                operatorName, reason);
     }
 
     private static CorrectionRequest parseCorrection(JsonNode body) {
@@ -378,6 +433,24 @@ public class MaterialPriceService {
         return node.isNumber() ? node.asInt() : null;
     }
 
+    private static Long optionalLong(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isNumber()) {
+            return node.asLong();
+        }
+        String value = text(node);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException cause) {
+            throw BusinessException.invalid("materialId", "物料编号必须是数字。");
+        }
+    }
+
     private static LocalDate date(JsonNode node, String field, Map<String, Object> errors) {
         String value = text(node);
         if (value == null) {
@@ -414,9 +487,10 @@ public class MaterialPriceService {
     }
 
     private static PriceItem toItem(Row row) {
-        return new PriceItem(String.valueOf(row.priceId()), row.materialType(),
-                MaterialPriceModels.labelOf(row.materialType()), row.effectiveDate().toString(),
-                row.unitPriceYuanPerTon(), row.current(),
+        return new PriceItem(String.valueOf(row.priceId()), row.materialId(), row.materialName(),
+                row.materialType(), MaterialPriceModels.labelOf(row.materialType()),
+                row.specification(), row.effectiveDate().toString(), row.unitPriceYuanPerTon(),
+                row.current(),
                 row.supersedesPriceId() == null ? null : String.valueOf(row.supersedesPriceId()),
                 row.reason(), row.operatorName(),
                 row.recordedAt() == null ? null : row.recordedAt().toString(), row.version());
