@@ -4,6 +4,7 @@ import cn.copper.phase2.energy.EnergyAllocationModels.AllocationShare;
 import cn.copper.phase2.energy.EnergyAllocationModels.EnergyDaySource;
 import cn.copper.phase2.energy.EnergyAllocationModels.ShareEnergy;
 import cn.copper.phase2.energy.EnergyAllocationModels.WorkshopDayAllocation;
+import cn.copper.phase2.energy.EnergyStatModels;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -85,7 +86,13 @@ public class EnergyAllocationPublisher {
         return rows;
     }
 
-    private List<EnergyAllocationRepository.Draft> drafts(WorkshopDayAllocation allocation) {
+    /**
+     * 把一天的车间分摊拆成待落库的行。
+     *
+     * <p>包内可见是为了让测试能直接检查「哪些列被写成了什么」——这条链路上的错法（比如把
+     * 分摊量整列漏成 {@code null}）不会让任何金额变错，只会让台账少一列依据，走接口测不出来。</p>
+     */
+    List<EnergyAllocationRepository.Draft> drafts(WorkshopDayAllocation allocation) {
         List<EnergyAllocationRepository.Draft> drafts = new ArrayList<>();
         long workshopId = Long.parseLong(allocation.workshopId());
         LocalDate date = allocation.actualDate();
@@ -95,7 +102,9 @@ public class EnergyAllocationPublisher {
             for (EnergyDaySource source : allocation.sources()) {
                 drafts.add(row(allocation, workshopId, date, source,
                         EnergyAllocationModels.TARGET_NO_OUTPUT, "DAY", null, null,
-                        "0.000", "0.000", BigDecimal.ZERO, source.amountYuan(), List.of()));
+                        "0.000", "0.000", BigDecimal.ZERO,
+                        EnergyUsageResolver.format(BigDecimal.ZERO, EnergyStatModels.CONSUMPTION_SCALE),
+                        source.amountYuan(), List.of()));
             }
             return drafts;
         }
@@ -124,7 +133,7 @@ public class EnergyAllocationPublisher {
                         storedTargetType(share.targetType()), share.targetKey(), orderId, outputId,
                         share.qualifiedQuantityTon(), allocation.denominator().quantityTon(),
                         share.ratio() == null ? null : new BigDecimal(share.ratio()),
-                        energy.amountYuan(), missingCodes));
+                        energy.allocatedConsumption(), energy.amountYuan(), missingCodes));
             }
         }
         return drafts;
@@ -145,6 +154,7 @@ public class EnergyAllocationPublisher {
                                                  String targetType, String targetKey, Long orderId,
                                                  Long outputId, String qualifiedQuantityTon,
                                                  String denominatorQuantityTon, BigDecimal ratio,
+                                                 String allocatedConsumption,
                                                  String amountYuan, List<String> missingCodes) {
         String meterKey = source.meter() == null
                 ? "WORKSHOP:" + workshopId + ":" + source.energyType()
@@ -164,7 +174,8 @@ public class EnergyAllocationPublisher {
                 source.price() == null ? null : new BigDecimal(source.price().unitPriceYuanPerUnit()),
                 targetType, targetKey, orderId, outputId,
                 qualified, denominator, ratio,
-                null,
+                allocatedConsumption == null || allocatedConsumption.isBlank()
+                        ? null : new BigDecimal(allocatedConsumption),
                 amountYuan == null ? null : new BigDecimal(amountYuan),
                 missingCodes);
     }
