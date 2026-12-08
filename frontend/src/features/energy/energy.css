@@ -182,6 +182,36 @@
 .en-notice { background: #eef6f1; border: 1px solid #cfe4d7; color: #245a43; }
 .en-error { background: #fdf0ee; border: 1px solid #f0cdc6; color: #9c3a2c; }
 
+/*
+ * 待补算常驻待办。与普通提示区分开：它比「刚才做了什么」多一层结构（标题 + 说明 + 逐项），
+ * 所以改成纵向，并用琥珀色提示「有事没做」，而不是绿色「已完成」。
+ */
+.en-notice.en-pending {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  background: #fdf6e9;
+  border-color: #ecd9b4;
+  color: #6b4a17;
+}
+
+.en-pending-lede { font-size: 12px; }
+
+.en-pending-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.en-pending-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .en-link {
   padding: 0;
   border: 0;

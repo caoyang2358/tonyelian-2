@@ -136,6 +136,35 @@ public final class EnergyModels {
      * @param status          核算状态：影响区间内有耗用为 {@code PENDING}（待补算），
      *                        区间内无耗用为 {@code NOT_APPLICABLE}（未涉及核算区间）
      */
+    /**
+     * 一条待补算：某能源在某段已核算的区间里，用的价与当日应适用的价不一致。
+     *
+     * @param staleDays 有多少天的已核算耗用用错了价
+     * @param oldUnitPrice 已核算时用的单价（最新那一天）；当时没价则为 null
+     * @param newUnitPrice 按当前价目应适用的单价
+     * @param estimatedDeltaYuan 按当日用量估算的金额差；旧价缺失或用量缺失时为 null，不编数
+     * @param costRunId 这笔待办落在哪次已发布运行上
+     * @param workshopIds 涉及哪些车间，补算时按这些车间限定范围
+     */
+    public record PendingRecalc(
+            String energyType,
+            String energyTypeName,
+            String from,
+            String to,
+            int staleDays,
+            String unitCode,
+            String oldUnitPrice,
+            String newUnitPrice,
+            String estimatedDeltaYuan,
+            String costRunId,
+            List<String> workshopIds) {}
+
+    /** 待补算清单。{@code costRunId} 为空表示还没有任何核算，谈不上重算。 */
+    public record PendingRecalcPage(
+            List<PendingRecalc> items,
+            String costRunId,
+            String asOfDate) {}
+
     public record PriceCorrectionResult(
             String previousPriceId,
             String priceId,

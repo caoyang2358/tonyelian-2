@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, ENERGY_SCOPE_LABELS, ENERGY_TYPES, api } from '../../lib/api';
 import type {
-  AffectedScope, CostingStatus, EnergyPricePageResult, EnergyType, WorkshopOption,
+  AffectedScope, CostingStatus, EnergyPricePageResult, EnergyType, PendingRecalc,
+  PendingRecalcPage, WorkshopOption,
 } from '../../lib/api';
 import { formatPrice, historicalPriceImpact, priceError } from './energyPriceFormat';
+import { money } from './costingFormat';
 import { today } from '../../lib/dataClock';
 import './energy.css';
 
@@ -27,7 +29,7 @@ const OPERATOR_STORAGE_KEY = 'en-operator-name';
 const CORRECTION_STATUS_LABELS: Record<string, string> = {
   PENDING: '该区间需重新核算',
   COMPLETE: '该区间已核算',
-  NOT_APPLICABLE: '该区间无能源消耗记录',
+  NOT_APPLICABLE: '该区间无需补算',
 };
 
 function newRequestId(): string {
@@ -113,6 +115,17 @@ export function EnergyPricePanel() {
 
   useEffect(() => { reload(page); }, [reload, page]);
 
+  // 常驻待办：价目与已核算的账对不对得上，不能只靠「刚保存过」那一条提示。
+  // 提示条可以关掉，待办不能——它什么时候消失由数据决定，不由人点关闭。
+  const [pending, setPending] = useState<PendingRecalcPage | null>(null);
+  const loadPending = useCallback(() => {
+    api.pendingRecalculations()
+      .then(result => setPending(result.data))
+      // 读不到待办不该把整页挡掉：价格列表本身还能看能录。
+      .catch(() => setPending(null));
+  }, []);
+  useEffect(() => { loadPending(); }, [loadPending]);
+
   useEffect(() => () => controller.current?.abort(), []);
 
   const matched = data?.matchedPrice ?? null;
@@ -133,7 +146,7 @@ export function EnergyPricePanel() {
   // 补算不自动跟着改价跑：它对整段区间重算一次成本，有副作用，得由人按下按钮。
   // 这里只是把「这次改价影响到哪一段」备好，等读者在提示条上点「重新核算该区间」。
   const [impact, setImpact] = useState<
-    {from: string; to: string; operator: string; requestId: string} | null>(null);
+    {from: string; to: string; operator: string; requestId: string; workshopIds: string[]} | null>(null);
   const [recalculating, setRecalculating] = useState(false);
   const [recalcError, setRecalcError] = useState('');
   const impactDialog = useRef<HTMLDialogElement>(null);
@@ -143,7 +156,8 @@ export function EnergyPricePanel() {
 
   const recalculate = async () => {
     if (!impact || recalculating) return;
-    const scope = {from: impact.from, to: impact.to, workshopIds: [] as string[]};
+    // 待办里带了涉及哪些车间：按它们限定范围，不顺手把全库重算一遍。
+    const scope = {from: impact.from, to: impact.to, workshopIds: impact.workshopIds};
     setRecalculating(true);
     setRecalcError('');
     try {
@@ -161,9 +175,22 @@ export function EnergyPricePanel() {
         scope,
         status: receipt.status === 'COMPLETED' ? 'COMPLETE' : 'PENDING',
       });
+      // 补算完成后待办应当自愈消失；重新拉一次，让页面说的是账上的事实而不是本地推断。
+      loadPending();
     } catch (error) {
       setRecalcError(error instanceof Error ? error.message : '补算失败，请重试。');
     } finally { setRecalculating(false); }
+  };
+
+  /** 从常驻待办直接发起补算：区间与车间都由待办给出，不用人再填。 */
+  const startRecalc = (item: PendingRecalc) => {
+    setRecalcError('');
+    setImpact({
+      from: item.from, to: item.to,
+      operator: rememberedOperator() || '未填写经办人',
+      requestId: newRequestId(),
+      workshopIds: item.workshopIds,
+    });
   };
 
   const handleSaved = (message: string, scope: AffectedScope, status: CostingStatus) => {
@@ -171,6 +198,8 @@ export function EnergyPricePanel() {
     setNotice({text: message, scope, status});
     setPage(1);
     reload(1);
+    // 刚改完价，待办可能刚长出来（或刚被同价重录消掉），立刻按账上的事实重算一遍。
+    loadPending();
   };
 
   // 「更正原价格」已停用（2026-12-03）：已算过的账不会因改价而变，改价只会让查价页
@@ -272,6 +301,34 @@ export function EnergyPricePanel() {
         )}
       </details>
 
+      {/* 常驻待办：价改过、账还没跟着算的区间。它和下面那条 notice 回答的不是同一个问题——
+          notice 说「刚才做了什么」，这条说「还有什么没做」。后者不能靠点关闭消掉：
+          什么时候消失由账决定，不由人决定。 */}
+      {pending && pending.items.length > 0 && (
+        <div className="en-notice en-pending" role="status">
+          <strong>待补算 {pending.items.length} 项</strong>
+          <span className="en-pending-lede">
+            价目已改，但已核算的账仍按旧价。补算完成后本条自动消失。
+          </span>
+          <ul className="en-pending-list">
+            {pending.items.map(item => (
+              <li key={item.energyType}>
+                <span>
+                  {item.energyTypeName}：{item.from}
+                  {item.to !== item.from && ` 至 ${item.to}`}，共 {item.staleDays} 天
+                  {item.oldUnitPrice != null && item.newUnitPrice != null
+                    && `；单价 ${formatPrice(item.oldUnitPrice)} → ${formatPrice(item.newUnitPrice)} 元/${item.unitCode ?? ''}`}
+                  {item.estimatedDeltaYuan != null && `；预计差额 ${money(item.estimatedDeltaYuan)}`}
+                </span>
+                <button type="button" className="en-link" onClick={() => startRecalc(item)}>
+                  补算该区间
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {notice && <p className="en-notice" role="status">{notice.text}
         {/* 只有确有耗用的区间才有可补的核算。未涉及核算区间时不放这个按钮，
             否则会把人引向一次什么都不改变的空补算。 */}
@@ -288,6 +345,7 @@ export function EnergyPricePanel() {
               from: historical.from, to: historical.to,
               operator: rememberedOperator() || '未填写经办人',
               requestId: newRequestId(),
+              workshopIds: [],
             });
           }}>
             重新核算该区间

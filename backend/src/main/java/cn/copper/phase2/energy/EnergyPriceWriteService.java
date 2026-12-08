@@ -29,8 +29,9 @@ import java.util.Optional;
  *
  * <p>{@code costRunId} 恒为 null：价格变更不自动触发补算，K05 的区间是显式入参，
  * 要不要重算由人决定，这里不伪造运行号。{@code status} 回答的是「有没有待办」——
- * 影响区间内确有该能源耗用标 {@code PENDING}（待补算），一天耗用都没有则标
- * {@code NOT_APPLICABLE}（未涉及核算区间）。</p>
+ * 影响区间内已核算的耗用里，只要有哪一天用的价与当日应适用价不一致，就标
+ * {@code PENDING}（待补算）；价没变、或那段时间还没核算过，则标
+ * {@code NOT_APPLICABLE}（无需补算）。判据见 {@link EnergyRecalcScanService}。</p>
  */
 @Service
 public class EnergyPriceWriteService {
@@ -51,16 +52,26 @@ public class EnergyPriceWriteService {
     private static final BigDecimal MAX_PRICE = new BigDecimal("100000000000000");
 
     private final EnergyRepository repository;
-    private final EnergySourceRepository sourceRepository;
     private final ChangeLogRepository changeLog;
     private final IdempotencyService idempotency;
+    private final EnergyRecalcScanService recalcScan;
 
-    public EnergyPriceWriteService(EnergyRepository repository, EnergySourceRepository sourceRepository,
-                                   ChangeLogRepository changeLog, IdempotencyService idempotency) {
+    public EnergyPriceWriteService(EnergyRepository repository, ChangeLogRepository changeLog,
+                                   IdempotencyService idempotency, EnergyRecalcScanService recalcScan) {
         this.repository = repository;
-        this.sourceRepository = sourceRepository;
         this.changeLog = changeLog;
         this.idempotency = idempotency;
+        this.recalcScan = recalcScan;
+    }
+
+    /**
+     * 当前待补算清单：只读，不改任何成本。
+     *
+     * <p>页面用它做常驻待办——提示条可以关掉，待办不能：只要价目与已核算的账还对不上，
+     * 这条就一直挂在那儿，补算完成后自动消失。</p>
+     */
+    public EnergyModels.PendingRecalcPage pendingRecalculations() {
+        return recalcScan.page();
     }
 
     /** E05 新增一条生效价格。 */
@@ -164,17 +175,24 @@ public class EnergyPriceWriteService {
     }
 
     /**
-     * 这次价格变更的核算状态。
+     * 这次价格变更有没有留下待补算。
      *
-     * <p>价格变更不自动触发补算（K05 的区间是显式入参，要不要重算由人决定），所以这里
-     * 只回答「有没有待办」：影响区间内确有该能源耗用，就标 {@code PENDING} 等人补算；
-     * 一天耗用都没有（例如价格自未来某日生效、或该车间根本没装表），则如实标
-     * {@code NOT_APPLICABLE}，不让人去找一个不存在的待办。</p>
+     * <p>判据 2026-12-08 收紧：原来是「影响区间内有没有耗用」，现在改成「区间内已核算的
+     * 耗用里，用的价跟当日应适用价是否不一致」。两个理由——</p>
+     *
+     * <ul>
+     *   <li><b>原来会误报</b>：某天有耗用但从没核算过，那是首次核算，不是重算；提示「需重新
+     *       核算」会把人引向一次重复劳动。</li>
+     *   <li><b>原来会漏报</b>：价改回同一个数（同日重录）也有耗用，重算结果一个字都不会变。</li>
+     * </ul>
+     *
+     * <p>这个判据是自愈的：补算一完成，两边立刻一致，待办消失，不需要「已处理」标记。
+     * 生效日在未来时直接判定无需补算——它还影响不到任何已发生的耗用。</p>
      */
     private String statusOf(String energyType, AffectedScope scope) {
         Long workshopId = scope.workshopIds().isEmpty()
                 ? null : Long.valueOf(scope.workshopIds().get(0));
-        return sourceRepository.hasConsumption(energyType, workshopId, scope.from(), scope.to())
+        return recalcScan.pendingOf(energyType, workshopId, scope.from(), scope.to()).isPresent()
                 ? EnergyModels.COSTING_STATUS_PENDING
                 : EnergyModels.COSTING_STATUS_NOT_APPLICABLE;
     }

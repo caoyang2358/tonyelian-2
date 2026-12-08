@@ -66,8 +66,14 @@ function materialLabel(name: string | null, specification: string | null): strin
   return specification ? `${name}（${specification}）` : name;
 }
 
-/** 纯铜基准价不是物料，用固定文案，避免它看起来像一件库存。 */
-const RAW_LABEL = '铜原材料（纯铜基准价）';
+/**
+ * 纯铜基准价不是物料，用固定文案，避免它看起来像一件库存。
+ *
+ * <p>2026-12-08 会议第 4 条：铜板、铜杆、各规格铜丝是实际物料，铜市场参考价只是
+ * 用于估值的价格信息，<b>不应作为额外库存物料</b>。库里的铜原料只有铜板，
+ * 这一条不进库存表、不占库存数量，只回答「这些铜还原成纯铜值多少」。</p>
+ */
+const RAW_LABEL = '铜原材料（估值基准，非库存物料）';
 
 export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
   asOfDate: string | null; onClose: () => void; onSaved: () => void;
@@ -217,9 +223,10 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
               </tbody>
             </table>
             <p className="en-hint">
-              各物料自己的价用来算「按物料价估值」；铜原材料价是纯铜基准，用来算「按铜价估值」，
-              两者之差是加工增值。价格按物料维护——同一类型的不同规格是两件物料，各有各的价，
-              不会互相套用。没单独定价的物料会借用基准价，并在来源列标出。
+              库里的铜原料只有铜板一件；铜原材料是「估值基准」，只用来回答「这些铜还原成纯铜值多少」，
+              它不出现在库存表里，也不占库存数量。各物料自己的价算「按物料价估值」，基准价算「按铜价估值」，
+              两者之差是加工增值。价格按物料维护——同一类型的不同规格是两件物料，各有各的价，不会互相套用。
+              没单独定价的物料会借用基准价，并在来源列标出。
             </p>
           </section>
 

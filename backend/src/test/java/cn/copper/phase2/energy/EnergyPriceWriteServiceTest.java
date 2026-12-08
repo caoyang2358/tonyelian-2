@@ -16,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -85,16 +86,23 @@ class EnergyPriceWriteServiceTest {
 
     private static EnergyPriceWriteService service(EnergyRepository repository,
                                                    ChangeLogRepository changeLog) {
-        // 默认「影响区间内有耗用」，保持需要 PENDING 语义的用例；无耗用场景单独构造。
-        EnergySourceRepository source = mock(EnergySourceRepository.class);
-        when(source.hasConsumption(anyString(), any(), any(), any())).thenReturn(true);
-        return service(repository, source, changeLog);
+        // 默认「已核算的价与当日应适用价不一致」，保持需要 PENDING 语义的用例；
+        // 无需补算的场景单独构造（见「影响区间内没有价差」）。
+        EnergyRecalcScanService scan = mock(EnergyRecalcScanService.class);
+        when(scan.pendingOf(anyString(), any(), any(), any())).thenReturn(Optional.of(pending()));
+        return service(repository, scan, changeLog);
     }
 
     private static EnergyPriceWriteService service(EnergyRepository repository,
-                                                   EnergySourceRepository source,
+                                                   EnergyRecalcScanService scan,
                                                    ChangeLogRepository changeLog) {
-        return new EnergyPriceWriteService(repository, source, changeLog, passThrough());
+        return new EnergyPriceWriteService(repository, changeLog, passThrough(), scan);
+    }
+
+    /** 一条待补算：判定本身在 EnergyRecalcScanServiceTest 里测，这里只验证状态怎么取。 */
+    private static EnergyModels.PendingRecalc pending() {
+        return new EnergyModels.PendingRecalc("ELECTRICITY", "电", "2026-11-19", "2026-11-19", 1,
+                "kWh", "0.8500000000", "0.9000000000", "51.00", "5", List.of("1"));
     }
 
     @Test
@@ -277,9 +285,9 @@ class EnergyPriceWriteServiceTest {
     }
 
     @Test
-    void 影响区间内一天耗用都没有时状态为未涉及核算区间() {
+    void 影响区间内没有价差时状态为无需补算() {
         EnergyRepository repository = mock(EnergyRepository.class);
-        EnergySourceRepository source = mock(EnergySourceRepository.class);
+        EnergyRecalcScanService scan = mock(EnergyRecalcScanService.class);
         ChangeLogRepository changeLog = mock(ChangeLogRepository.class);
         when(repository.lockRow(9201L)).thenReturn(Optional.of(
                 row(9201L, "ELECTRICITY", 2L, "2027-01-01", "1.0000000000", 0)));
@@ -290,10 +298,10 @@ class EnergyPriceWriteServiceTest {
         when(repository.nextEffectiveDate(anyString(), any(), any(), eq(9203L)))
                 .thenReturn(Optional.of(LocalDate.parse("2027-02-01")));
         when(changeLog.insert(any())).thenReturn(9602L);
-        // 未来生效的协议价：区间内还没有任何读数，不存在待补算的核算。
-        when(source.hasConsumption(anyString(), any(), any(), any())).thenReturn(false);
+        // 未来生效的协议价：区间内还没有已核算的耗用，不存在待补算的账。
+        when(scan.pendingOf(anyString(), any(), any(), any())).thenReturn(Optional.empty());
 
-        PriceCorrectionResult result = service(repository, source, changeLog).correct("9201", json("""
+        PriceCorrectionResult result = service(repository, scan, changeLog).correct("9201", json("""
                 {
                   "requestId": "30000000-0000-4000-8000-000000000003",
                   "expectedVersion": 0,
@@ -303,7 +311,7 @@ class EnergyPriceWriteServiceTest {
                 }
                 """));
 
-        // 报「待补算」会让人去找一个不存在的待办，这里必须如实说未涉及核算区间。
+        // 报「待补算」会让人去找一个不存在的待办，这里必须如实说无需补算。
         assertEquals("NOT_APPLICABLE", result.status());
     }
 

@@ -2,6 +2,7 @@ package cn.copper.phase2.energy;
 
 import cn.copper.phase2.common.ApiResponse;
 import cn.copper.phase2.energy.EnergyModels.EnergyPricePage;
+import cn.copper.phase2.energy.EnergyModels.PendingRecalcPage;
 import cn.copper.phase2.energy.EnergyModels.PriceWriteResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -46,6 +47,17 @@ public class EnergyPriceController {
             @RequestParam(required = false) Integer pageSize) {
         return ApiResponse.success(service.search(energyType, workshopId, scope, effectiveFrom,
                 effectiveTo, actualDate, includeHistory, page, pageSize));
+    }
+
+    /**
+     * 待补算清单：价目与已核算的账对不上的区间。
+     *
+     * <p>只读，不改任何成本。判据是「已核算用的价 ≠ 当日应适用价」，所以它是自愈的：
+     * 补算完成后这条自然消失，不需要人点「已处理」。</p>
+     */
+    @GetMapping("/pending-recalculations")
+    public ApiResponse<PendingRecalcPage> pendingRecalculations() {
+        return ApiResponse.success(writeService.pendingRecalculations());
     }
 
     /** E05：新增生效价，返回新价格与受影响范围。 */

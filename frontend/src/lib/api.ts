@@ -1171,13 +1171,69 @@ export function mapEnergyPriceWriteResult(value: unknown): EnergyPriceWriteResul
 
 /** 价格变更后的核算状态。三态之外的值一律视为接口契约被破坏。 */
 export type CostingStatus = 'PENDING' | 'COMPLETE' | 'NOT_APPLICABLE';
-
 function costingStatusOf(value: unknown): CostingStatus {
   const status = str(value, '核算状态');
   if (status !== 'PENDING' && status !== 'COMPLETE' && status !== 'NOT_APPLICABLE') {
     throw new ApiError(`核算状态「${status}」不在约定范围内。`, 'INVALID_RESPONSE');
   }
   return status;
+}
+
+/**
+ * 一条待补算：某能源在某段已核算的区间里，用的价与当日应适用的价不一致。
+ *
+ * <p>这个判据是自愈的：补算完成后两边一致，待办自动消失，不需要「已处理」标记。</p>
+ */
+export interface PendingRecalc {
+  energyType: EnergyType;
+  energyTypeName: string;
+  from: string;
+  to: string;
+  /** 有多少天的已核算耗用用错了价。 */
+  staleDays: number;
+  unitCode: string | null;
+  /** 已核算时用的单价；当时没价则为 null。 */
+  oldUnitPrice: string | null;
+  /** 按当前价目应适用的单价。 */
+  newUnitPrice: string | null;
+  /** 按当日用量估算的金额差；旧价或用量缺失时为 null，不编数。 */
+  estimatedDeltaYuan: string | null;
+  costRunId: string;
+  workshopIds: string[];
+}
+
+/** 待补算清单。costRunId 为空表示还没有任何核算，谈不上重算。 */
+export interface PendingRecalcPage {
+  items: PendingRecalc[];
+  costRunId: string | null;
+  asOfDate: string;
+}
+
+export function mapPendingRecalcPage(value: unknown): PendingRecalcPage {
+  const data = record(value, '待补算清单');
+  return {
+    items: Array.isArray(data.items)
+      ? data.items.map(item => {
+        const row = record(item, '待补算项');
+        return {
+          energyType: energyTypeOf(row.energyType),
+          energyTypeName: optional(row.energyTypeName, '能源名称') ?? '',
+          from: str(row.from, '起始日'),
+          to: str(row.to, '截止日'),
+          staleDays: count(row.staleDays, '待补算天数') ?? 0,
+          unitCode: optional(row.unitCode, '单位'),
+          oldUnitPrice: nullableDecimalStr(row.oldUnitPrice, '原单价'),
+          newUnitPrice: nullableDecimalStr(row.newUnitPrice, '应适用单价'),
+          estimatedDeltaYuan: nullableDecimalStr(row.estimatedDeltaYuan, '估算差额'),
+          costRunId: id(row.costRunId, '核算运行ID'),
+          workshopIds: Array.isArray(row.workshopIds)
+            ? row.workshopIds.map(workshop => id(workshop, '车间ID')) : [],
+        };
+      })
+      : [],
+    costRunId: data.costRunId == null ? null : id(data.costRunId, '核算运行ID'),
+    asOfDate: str(data.asOfDate, '数据日期'),
+  };
 }
 
 export function mapEnergyPriceCorrectionResult(value: unknown): EnergyPriceCorrectionResult {
@@ -2749,6 +2805,14 @@ export const api = {
   createEnergyPrice: (values: EnergyPriceWriteValues, meta: {requestId: string; operatorName: string}) =>
     requestApi('/api/v1/energy/prices', mapEnergyPriceWriteResult,
       {method: 'POST', body: {...meta, ...values}}),
+  /**
+   * 待补算清单：价目与已核算的账对不上的区间。
+   *
+   * <p>只读，不改任何成本。判据是「已核算用的价 ≠ 当日应适用价」，所以补算完成后
+   * 这条自然消失——页面把它做成常驻待办，不随提示条关闭而丢。</p>
+   */
+  pendingRecalculations: (signal?: AbortSignal) =>
+    requestApi('/api/v1/energy/prices/pending-recalculations', mapPendingRecalcPage, {signal}),
   /** S2-E06 更正原价格：原行保留并退出当前有效，新行经 supersedesPriceId 指向它，必须填原因。 */
   // correctEnergyPrice 已于 2026-12-03 撤下：后端 /corrections 接口停用。
   // 详见 EnergyPriceController 里的说明——已算过的账不会因改价而变，

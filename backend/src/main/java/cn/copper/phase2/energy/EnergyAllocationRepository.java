@@ -178,6 +178,59 @@ public class EnergyAllocationRepository {
                             BigDecimal allocationRatio, BigDecimal allocatedConsumption,
                             BigDecimal amountYuan) {}
 
+    /** 当前账面运行：最新一条已提交结果的运行。执行中与失败的候选不作为当前账面。 */
+    public Optional<Long> latestPublishedRun() {
+        return jdbc.query("""
+                SELECT cost_run_id FROM p2_cost_run
+                 WHERE status IN ('COMPLETED', 'INCOMPLETE')
+                 ORDER BY cost_run_id DESC LIMIT 1
+                """, (rs, rowNum) -> rs.getLong("cost_run_id")).stream().findFirst();
+    }
+
+    /**
+     * 已核算的「车间 × 日期」耗用，带上当时采用的单价。
+     *
+     * <p>同一车间同一天可能有多行（按订单、按产量拆分），所以按车间与日期聚合：用量取当日
+     * 总量，单价各目标行本就相同。聚合后每一行回答一件事——那天算成本用的是哪个价。</p>
+     *
+     * @param workshopId 为 null 表示不限车间
+     * @param from / to 为 null 表示不限日期
+     */
+    public List<AllocatedDay> allocatedDays(long costRunId, String energyType, Long workshopId,
+                                            LocalDate from, LocalDate to) {
+        long scope = workshopId == null ? -1L : workshopId;
+        return jdbc.query("""
+                SELECT workshop_id, actual_date,
+                       MAX(daily_consumption) AS daily_consumption,
+                       MAX(effective_unit_price) AS applied_price,
+                       MAX(unit_code) AS unit_code
+                  FROM p2_energy_allocation
+                 WHERE cost_run_id = ?
+                   AND energy_type = ?
+                   AND (workshop_id = ? OR ? = -1)
+                   AND (actual_date >= COALESCE(CAST(? AS DATE), actual_date))
+                   AND (actual_date <= COALESCE(CAST(? AS DATE), actual_date))
+                 GROUP BY workshop_id, actual_date
+                 ORDER BY actual_date, workshop_id
+                """, (rs, rowNum) -> new AllocatedDay(
+                        rs.getLong("workshop_id"),
+                        rs.getDate("actual_date").toLocalDate(),
+                        rs.getBigDecimal("daily_consumption"),
+                        rs.getBigDecimal("applied_price"),
+                        rs.getString("unit_code")),
+                costRunId, energyType, scope, scope,
+                from == null ? null : from.toString(),
+                to == null ? null : to.toString());
+    }
+
+    /**
+     * 某天某项能源的已核算耗用。
+     *
+     * @param appliedPrice 当时采用的单价；那时还没有价时为 null（费用算不出来，不是 0 元）
+     */
+    public record AllocatedDay(long workshopId, LocalDate actualDate, BigDecimal dailyConsumption,
+                               BigDecimal appliedPrice, String unitCode) {}
+
     public List<Draft> draftsByRun(long costRunId) {
         return jdbc.query("""
                 SELECT workshop_id, actual_date, energy_type, target_type, target_key, order_id,
