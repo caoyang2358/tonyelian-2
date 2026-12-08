@@ -162,7 +162,8 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
     }, {requestId, operatorName})
       .then(result => done(
         `已登记 ${result.data.materialName ?? result.data.materialTypeLabel} `
-        + `${result.data.effectiveDate} 起 ${money(result.data.unitPriceYuanPerTon)} 元/吨。`))
+        + `${result.data.effectiveDate} 起 ${money(result.data.unitPriceYuanPerTon)} 元/吨。`
+        + '库存页的估值列按新价重算；已核算的成本不受影响——材料价只用于估值，不参与核算。'))
       .catch(fail);
   };
 
