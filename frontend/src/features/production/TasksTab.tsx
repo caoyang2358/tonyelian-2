@@ -1,101 +1,264 @@
-import {useCallback, useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {useResource} from '../../lib/useResource';
 import {ApiError} from '../../lib/api';
 import {
-  EXECUTION_STATE_LABELS, WEIGHING_STATE_LABELS,
-  fetchTaskDetail, fetchTasks, newRequestId, postProduction,
-  type TaskSummary,
+  EXECUTION_STATE_LABELS, RECORD_TYPE_LABELS,
+  fetchRecords, fetchTaskDetail, fetchTasks, newRequestId, postProduction,
+  type RecordType, type TaskSummary,
 } from '../../lib/productionApi';
 import {FormRow, SaveFeedback, workshopName} from './shared';
-
-import type {UnplannedPrefill} from './UnplannedTaskPanel';
+import {Dialog} from './Dialog';
+import {TaskCalendar, workshopColumns} from './TaskCalendar';
+import {
+  CALENDAR_PAGE_DAYS, TASK_STATE_OPTIONS, dayCount, paginateRange, shiftDate,
+} from './calendarUtils';
+import {UnplannedPanel} from './UnplannedPanel';
+import {UnplannedTaskPanel, type UnplannedPrefill} from './UnplannedTaskPanel';
 
 const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
 
-function shiftDay(day: string, offset: number) {
-  const date = new Date(day + 'T00:00:00Z');
-  date.setUTCDate(date.getUTCDate() + offset);
-  return date.toISOString().slice(0, 10);
-}
+/** 快捷区间：按钮点一下就切换，免去每次手填起止日期。入参是本次渲染的「今天」。 */
+const QUICK_RANGES: {key: string; label: string; from: (today: string) => string;
+  to: (today: string) => string}[] = [
+  {key: 'next7', label: '未来 7 天', from: date => date, to: date => shiftDate(date, 6)},
+  {key: 'today', label: '只看今天', from: date => date, to: date => date},
+  {key: 'last7', label: '近 7 天', from: date => shiftDate(date, -6), to: date => date},
+  {key: 'next14', label: '未来 14 天', from: date => date, to: date => shiftDate(date, 13)},
+];
 
-export function TasksTab({onShortfall}: {onShortfall: (prefill: UnplannedPrefill) => void}) {
-  const [from, setFrom] = useState(today);
-  const [to, setTo] = useState(() => shiftDay(today(), 6));
-  const [offset, setOffset] = useState(0);
+/** 固定展示的两个车间：即使某天某车间没排产，列也保留，避免看起来像"车间消失"。 */
+const WORKSHOPS = [
+  {id: '1', label: '车间1 · 铜杆'},
+  {id: '2', label: '车间2 · 铜丝'},
+];
+
+export function TasksTab() {
+  // 本次渲染的「今天」只取一次：多次调用 today() 在跨零点瞬间可能得到不同日期，
+  // 会让默认区间、快捷按钮高亮、日历高亮互相对不上。
+  const todayDate = today();
+  const [from, setFrom] = useState(todayDate);
+  const [to, setTo] = useState(() => shiftDate(todayDate, 6));
   const [workshopId, setWorkshopId] = useState('');
   const [executionState, setExecutionState] = useState('');
+  const [taskState, setTaskState] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-  const valid = Boolean(from && to && from <= to);
-  const start = valid ? shiftDay(from, offset) : '';
-  const days: string[] = [];
-  if (valid) {
-    for (let index = 0; index < 7; index++) {
-      const day = shiftDay(start, index);
-      if (day > to) break;
-      days.push(day);
-    }
-  }
-  const end = days.at(-1) ?? '';
-  const load = useCallback(async (signal: AbortSignal) => {
-    if (!start || !end) return {data: {items: [], total: 0, shortfall: null}, timestamp: ''};
-    const query = {from: start, to: end, workshopId, executionState};
-    const first = await fetchTasks(query, signal);
-    const items = [...first.data.items];
-    for (let page = 2; (page - 1) * 20 < first.data.total; page++) {
-      items.push(...(await fetchTasks({...query, page}, signal)).data.items);
-    }
-    return {...first, data: {...first.data, items}};
-  }, [start, end, workshopId, executionState]);
+  // 长区间的日历页码：区间超过一周时按周分页，页码从 1 开始。
+  const [weekPage, setWeekPage] = useState(1);
+  const [unplannedOpen, setUnplannedOpen] = useState(false);
+  const [unplannedTaskOpen, setUnplannedTaskOpen] = useState(false);
+  // 从欠产任务点「补产」时带过来的预填值；key 用来强制重建表单，避免残留上一条的输入。
+  const [prefill, setPrefill] = useState<{data: UnplannedPrefill; key: number} | null>(null);
+
+  /** 区间兜底：起止填反了自动对调，避免查出空日历让人以为没数据。 */
+  const rangeFrom = from && to && from > to ? to : from;
+  const rangeTo = from && to && from > to ? from : to;
+
+  // 日历页：区间 ≤7 天只有一页；超过 7 天按周切分，翻页可看全区间，不会静默丢数据。
+  const pages = paginateRange(rangeFrom, rangeTo);
+  const totalDays = dayCount(rangeFrom, rangeTo);
+  const safePage = Math.min(Math.max(1, weekPage), Math.max(1, pages.length));
+  const visibleDates = pages[safePage - 1] ?? [];
+  // 区间一变就回到第 1 页。长区间如果自动跳到「含今天的周」，用户会以为前面的日期丢了；
+  // 想看今天用「只看今天」快捷按钮更直接。
+  useEffect(() => { setWeekPage(1); }, [rangeFrom, rangeTo]);
+
+  // 日历一次取当区间全部任务（上限 100），区间内翻周页不改请求，避免反复打接口。
+  const load = useCallback((signal: AbortSignal) => fetchTasks(
+    {from: rangeFrom || undefined, to: rangeTo || undefined,
+      workshopId: workshopId || undefined, executionState: executionState || undefined,
+      taskState: taskState || undefined, pageSize: 100}, signal),
+  [rangeFrom, rangeTo, workshopId, executionState, taskState]);
   const tasks = useResource(load);
-  const changeRange = (first: string, last: string) => {
-    setSelected(null); setOffset(0); setFrom(first); setTo(last);
+
+  const total = tasks.data?.total ?? 0;
+
+  /** 计划外生产：与计划任务同一区间、同一车间筛选，来源固定标「计划外」。 */
+  const loadUnplanned = useCallback((signal: AbortSignal) => fetchRecords({
+    actualFrom: rangeFrom || undefined, actualTo: rangeTo || undefined,
+    workshopId: workshopId || undefined, source: 'UNPLANNED', pageSize: 100,
+  }, signal), [rangeFrom, rangeTo, workshopId]);
+  const unplanned = useResource(loadUnplanned);
+
+  const list = tasks.data?.items ?? [];
+  const shortfall = tasks.data?.shortfall ?? null;
+  // 选了某个车间就只画那一行；「全部车间」时才并列两行（另一车间出现新车间也自动补列）。
+  const baseColumns = workshopId
+    ? WORKSHOPS.filter(item => item.id === workshopId) : WORKSHOPS;
+  const columns = workshopColumns(list, baseColumns);
+  // 用同一个 todayDate 算高亮，避免与日历里的「今天」判定不一致。
+  const activeQuick = QUICK_RANGES.find(item =>
+    item.from(todayDate) === rangeFrom && item.to(todayDate) === rangeTo)?.key ?? null;
+
+  /** 欠产任务一键补产：把车间和缺口带到计划外任务表单，补哪天由排产人定。 */
+  const startShortfallMaking = (task: TaskSummary) => {
+    const shortage = Math.abs(Number(task.varianceTon ?? 0)).toFixed(3);
+    const label = task.origin === 'UNPLANNED' ? '计划外任务' : `第${task.sequenceNo}号任务`;
+    const day = task.plannedDate?.slice(5) ?? '';
+    setPrefill({key: Date.now(), data: {
+      // 计划外任务的产品由车间决定：车间1 产铜杆，车间2 产铜丝。
+      materialId: task.materialId || (task.workshopId === '1' ? '2' : '3'),
+      workshopId: task.workshopId,
+      plannedTon: shortage,
+      reason: `补 ${day} ${label}欠产`,
+      hint: `${day} ${label}（${task.materialName ?? '—'}）欠产 ${shortage} 吨`,
+    }});
+    setSelected(null);
+    setUnplannedOpen(false);
+    setUnplannedTaskOpen(true);
   };
-  const openMakeup = (task: TaskSummary) => {
-    const short = Math.abs(Number(task.varianceTon)).toFixed(3);
-    const hint = task.plannedDate + ' · ' + (task.materialName ?? workshopName(task.workshopId)) + '欠产 ' + short + ' 吨';
-    onShortfall({materialId: task.materialId, workshopId: task.workshopId, plannedTon: short, reason: hint, hint});
-  };
+
   return <>
-    <section className="panel schedule" aria-label="生产任务日程">
-      <header className="panel-heading"><h2>生产任务日程</h2>
-        <button className="button" onClick={() => changeRange(today(), shiftDay(today(), 6))}>未来七天</button>
-      </header>
-      <div className="filters">
-        <label className="select-field">计划起始日<input type="date" value={from} max={to || undefined} onChange={e => changeRange(e.target.value, to)}/></label>
-        <label className="select-field">计划截止日<input type="date" value={to} min={from || undefined} onChange={e => changeRange(from, e.target.value)}/></label>
-        <label className="select-field">车间<select value={workshopId} onChange={e => {setSelected(null); setWorkshopId(e.target.value);}}>
-          <option value="">全部车间</option><option value="1">车间一 · 铜杆</option><option value="2">车间二 · 铜丝</option></select></label>
-        <label className="select-field">执行状态<select value={executionState} onChange={e => {setSelected(null); setExecutionState(e.target.value);}}>
-          <option value="">全部状态</option>{Object.entries(EXECUTION_STATE_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
+    <section className="panel" aria-label="生产任务日历">
+      <div className="panel-heading"><div>
+        <h2>生产任务<small className="panel-count">
+          {rangeFrom === rangeTo ? rangeFrom : `${rangeFrom} ~ ${rangeTo}`}
+          {` · ${totalDays} 天 · ${total} 个任务`}</small></h2>
       </div>
-      {!valid ? <p role="alert">请选择有效的起止日期。</p> : tasks.loading ? <p role="status">正在读取日程…</p> : tasks.error ?
-        <p role="alert">{tasks.error} <button className="button" onClick={tasks.reload}>重试</button></p> : <>
-        <div className="schedule-period"><strong>{start} 至 {end}</strong><span>{tasks.data?.total} 项任务</span>
-          {Boolean(tasks.data?.shortfall?.shortfallTaskCount) && <span>欠产 {tasks.data?.shortfall?.shortfallTon} 吨</span>}
-          {offset > 0 && <button className="button" onClick={() => {setSelected(null); setOffset(offset - 7);}}>上七天</button>}
-          {end < to && <button className="button" onClick={() => {setSelected(null); setOffset(offset + 7);}}>下七天</button>}
+      </div>
+      <div className="filters" style={{paddingBottom: 10}}>
+        <div className="cal-quick">
+          {QUICK_RANGES.map(item => <button key={item.key} type="button"
+            className={`button ${activeQuick === item.key ? 'is-active' : ''}`}
+            onClick={() => {setFrom(item.from(todayDate)); setTo(item.to(todayDate));}}>{item.label}</button>)}
         </div>
-        <div className="schedule-days">{days.map(day => {
-          const entries = tasks.data?.items.filter(task => task.plannedDate === day) ?? [];
-          return <section className="schedule-day" data-today={day === today()} key={day}>
-            <h3><time dateTime={day}>{day.slice(5)}</time><small>{day === today() ? '今天' : new Intl.DateTimeFormat('zh-CN', {weekday:'short',timeZone:'UTC'}).format(new Date(day))}</small></h3>
-            {entries.length === 0 && <p className="schedule-empty">无匹配任务</p>}
-            {entries.map(task => <article className="schedule-task" key={task.taskId} data-selected={selected === task.taskId}>
-              <button type="button" aria-pressed={selected === task.taskId} onClick={() => setSelected(task.taskId)}>
-                <small>{workshopName(task.workshopId)} · {task.origin === 'UNPLANNED' ? '计划外' : '计划内'}</small>
-                <strong>{task.materialName || '产品待补充'} {task.materialSpec}</strong>
-                <span>{(task.orderNos?.length ? task.orderNos : task.orderIds).join('、') || '无关联订单'}</span>
-                <span>计划 {task.plannedQualifiedTon ?? '—'} 吨</span><span>实际 {task.actualQualifiedTon == null ? '待统计' : task.actualQualifiedTon + ' 吨'}</span>
-                {task.hasPendingReview && <span>待入库 {task.pendingQualifiedTon} 吨</span>}
-                <span>{EXECUTION_STATE_LABELS[task.executionState]} · {WEIGHING_STATE_LABELS[task.weighingState]}</span>
-                {task.completedPercent != null && <span className="schedule-progress"><progress max="100" value={Number(task.completedPercent)} aria-label="完成进度"/>{task.completedPercent}%</span>}
-              </button>
-              {!task.hasPendingReview && Number(task.varianceTon) < 0 && <button className="button" onClick={() => openMakeup(task)}>补产 {Math.abs(Number(task.varianceTon))} 吨</button>}
-            </article>)}
-          </section>;
-        })}</div></>}
+        <label className="select-field">起始日
+          <input type="date" value={from} onChange={event => setFrom(event.target.value)}
+            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
+        </label>
+        <label className="select-field">截止日
+          <input type="date" value={to} onChange={event => setTo(event.target.value)}
+            style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
+        </label>
+        <label className="select-field">车间
+          <select value={workshopId} onChange={event => setWorkshopId(event.target.value)}>
+            <option value="">全部车间</option>
+            {WORKSHOPS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="select-field">执行状态
+          <select value={executionState} onChange={event => setExecutionState(event.target.value)}>
+            <option value="">全部状态</option>
+            {Object.entries(EXECUTION_STATE_LABELS).map(([value, label]) =>
+              <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <label className="select-field">产量状态
+          <select value={taskState} onChange={event => setTaskState(event.target.value)}>
+            <option value="">全部产量状态</option>
+            {TASK_STATE_OPTIONS.map(item => <option key={item.value} value={item.value}>
+              {item.label}</option>)}
+          </select>
+        </label>
+        <button type="button" className="reset-filter" onClick={() => {
+          setFrom(todayDate); setTo(shiftDate(todayDate, 6));
+          setWorkshopId(''); setExecutionState(''); setTaskState('');
+        }}>清除筛选</button>
+      </div>
+      {shortfall && (shortfall.shortfallTaskCount > 0 || shortfall.pendingTaskCount > 0)
+        && <div style={{margin: '0 0 10px', padding: '8px 12px', borderRadius: 5,
+          background: '#fdf6ec', border: '1px solid #f0dfc0', fontSize: 12, color: '#8a5a1f',
+          display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'baseline'}}>
+          {shortfall.shortfallTaskCount > 0 && <>
+            <span>本区间 <b style={{fontVariantNumeric: 'tabular-nums'}}>
+              {shortfall.shortfallTaskCount}</b> 个任务欠产，合计{' '}
+              <b style={{fontVariantNumeric: 'tabular-nums'}}>{shortfall.shortfallTon}</b> 吨</span>
+            <span style={{color: '#a08050'}}>可在欠产卡片点「补产」，按缺口新建计划外任务</span>
+          </>}
+          {shortfall.pendingTaskCount > 0 && <span style={{color: '#5c6b57'}}>
+            {shortfall.shortfallTaskCount > 0 ? '另有 ' : ''}{shortfall.pendingTaskCount}
+            {' '}个任务待统计（尚未核对产量）</span>}
+        </div>}
+      <div className="cal-legend">
+        <span><i style={{background: '#b3bcae'}}/>待统计</span>
+        <span><i style={{background: '#4a86c8'}}/>进行中</span>
+        <span><i style={{background: '#d99a34'}}/>待核对</span>
+        <span><i style={{background: '#3f8a56'}}/>已达成</span>
+        <span><i style={{background: '#c25b46'}}/>欠产</span>
+        <span style={{marginLeft: 'auto', color: '#a6afa1'}}>点卡片查看详情与登记入口</span>
+      </div>
+      {tasks.loading && <p style={{padding: '10px 23px 20px'}}>读取中…</p>}
+      {tasks.error && <p style={{padding: '10px 23px 20px'}}>{tasks.error}</p>}
+      {!tasks.loading && !tasks.error && visibleDates.length === 0
+        && <p style={{padding: '10px 23px 20px', color: '#8a9684'}}>请先选择起始日与截止日。</p>}
+      {!tasks.loading && !tasks.error && visibleDates.length > 0 && <div style={{padding: '0 23px 18px'}}>
+        <TaskCalendar tasks={list} dates={visibleDates} today={todayDate} workshops={columns}
+          onSelect={taskId => setSelected(taskId)} onReplenish={startShortfallMaking}/>
+        {/* 周翻页紧贴日历下方：翻页是「看日历」的动作，放在日历边上才找得到。 */}
+        {totalDays > CALENDAR_PAGE_DAYS && <div className="cal-week-bar">
+          <div className="cal-week-seg">
+            <button type="button" className="cal-week-btn" disabled={safePage <= 1}
+              aria-label="上一周" onClick={() => setWeekPage(safePage - 1)}>
+              <span aria-hidden="true">‹</span></button>
+            <span className="cal-week-label">
+              <b>{visibleDates[0]?.slice(5)} – {visibleDates[visibleDates.length - 1]?.slice(5)}</b>
+              <i>第 {safePage} 周 / 共 {pages.length} 周</i>
+            </span>
+            <button type="button" className="cal-week-btn" disabled={safePage >= pages.length}
+              aria-label="下一周" onClick={() => setWeekPage(safePage + 1)}>
+              <span aria-hidden="true">›</span></button>
+          </div>
+        </div>}
+        {totalDays > CALENDAR_PAGE_DAYS && <p className="cal-week-hint">
+          所选区间共 {totalDays} 天，日历按周显示；上方欠产汇总与任务数仍按整区间统计。
+        </p>}
+      </div>}
     </section>
-    {selected && <TaskDetailPanel key={selected} taskId={selected} onClose={() => setSelected(null)} onChanged={tasks.reload}/>}
+    <section className="panel" aria-label="计划外生产">
+      <div className="panel-heading"><div>
+        <h2>计划外生产<small className="panel-count">{unplanned.data?.total ?? 0} 条历史补录</small></h2>
+      </div>
+        <div style={{display: 'flex', gap: 8}}>
+          <button type="button" className="button button-primary"
+            onClick={() => {setUnplannedTaskOpen(true); setUnplannedOpen(false); setPrefill(null);}}>
+            ＋ 新建计划外任务</button>
+          <button type="button" className="button"
+            onClick={() => {setUnplannedOpen(true); setUnplannedTaskOpen(false);}}>
+            历史补录</button>
+        </div>
+      </div>
+      <div className="table-region"><table>
+        <thead><tr>
+          <th>类型</th><th>实际日</th><th>车间</th><th>数量</th><th>不合格量</th><th>核对状态</th><th>来源</th><th>经办人</th>
+        </tr></thead>
+        <tbody>
+          {unplanned.loading && <tr><td colSpan={8}>读取中…</td></tr>}
+          {unplanned.error && <tr><td colSpan={8}>{unplanned.error}</td></tr>}
+          {!unplanned.loading && !unplanned.error && (unplanned.data?.items ?? []).map(item =>
+            <tr key={`${item.recordType}-${item.recordId}`}>
+              <td>{RECORD_TYPE_LABELS[item.recordType as RecordType] ?? item.recordType}</td>
+              <td>{item.actualDate}</td>
+              <td>{workshopName(item.workshopId)}</td>
+              <td>{item.quantityTon
+                ? `${item.quantityTon} 吨`
+                : <span className="missing-value">—</span>}</td>
+              <td>{item.rejectedQuantityTon && Number(item.rejectedQuantityTon) > 0
+                ? <span className="ops-tag ops-tag-amber">{item.rejectedQuantityTon} 吨</span>
+                : <span className="missing-value">—</span>}</td>
+              <td>{item.reviewState == null
+                ? <span className="missing-value">—</span>
+                : <span className={`ops-tag ${item.pendingReview ? 'ops-tag-amber' : 'ops-tag-green'}`}>
+                    {item.pendingReview ? '待核对' : '已核对入库'}</span>}</td>
+              <td><span className="ops-tag ops-tag-amber">计划外</span></td>
+              <td>{item.operatorName || '—'}</td>
+            </tr>)}
+          {!unplanned.loading && !unplanned.error && !(unplanned.data?.items ?? []).length &&
+            <tr><td colSpan={8}>该区间没有计划外生产记录。</td></tr>}
+        </tbody>
+      </table></div>
+      {/* 这一块是任务页的辅助清单，只展示最近 20 条；完整记录到「实际记录」页按来源=计划外查。 */}
+      {(unplanned.data?.total ?? 0) > (unplanned.data?.items ?? []).length
+        && <p style={{margin: '8px 0 0', padding: '0 23px 16px', fontSize: 11, color: '#8a9684'}}>
+          共 {unplanned.data?.total} 条，此处显示最近 {(unplanned.data?.items ?? []).length} 条；
+          完整记录请到「实际记录」页按来源筛「计划外」查看。
+        </p>}
+    </section>
+    {unplannedTaskOpen && <UnplannedTaskPanel key={prefill?.key ?? 'manual'} prefill={prefill?.data}
+      onClose={() => {setUnplannedTaskOpen(false); setPrefill(null);}}
+      onSaved={() => {unplanned.reload(); tasks.reload();}}/>}
+    {unplannedOpen && <UnplannedPanel onClose={() => setUnplannedOpen(false)}
+      onSaved={() => {setUnplannedOpen(false); unplanned.reload(); tasks.reload();}}/>}
+    {selected && <TaskDetailPanel taskId={selected}
+      onClose={() => setSelected(null)} onChanged={() => tasks.reload()}/>}
   </>;
 }
 
@@ -139,19 +302,16 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
     }
   }, [detail, onChanged]);
 
-  return <section className="panel" aria-label="任务详情">
-    <div className="panel-heading"><div>
-      <h2>任务详情<small className="panel-count">{task?.plannedDate}</small></h2>
-    </div>
-      <button type="button" className="button" onClick={onClose}>收起</button>
-    </div>
+  return <Dialog title="任务详情" width={1040} onClose={onClose}
+    subtitle={task ? `${task.plannedDate} · ${task.origin === 'UNPLANNED'
+      ? '计划外任务' : `当日第 ${task.sequenceNo} 号`} · ${workshopName(task.workshopId)}` : null}>
     {detail.loading && <p style={{padding: '0 23px 20px'}}>读取中…</p>}
     {detail.error && <p style={{padding: '0 23px 20px'}}>{detail.error}</p>}
     {task && <>
       <div className="ops-detail ops-detail-padded" style={{display: 'grid',
         gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: '12px 26px'}}>
         <div><dt>任务顺序</dt><dd>{task.origin === 'UNPLANNED'
-          ? '计划外任务（不计入计划序列）' : `当日第 ${task.sequenceNo} 号`}</dd></div>
+          ? '计划外任务' : `当日第 ${task.sequenceNo} 号`}</dd></div>
         <div><dt>车间 / 产品</dt><dd>{workshopName(task.workshopId).split(' · ')[0]} ·
           {(task.materialName ?? '').startsWith('Φ')
             ? (task.materialName as string).replace(/^Φ([\d.]+)/, '直径 $1mm ')
@@ -207,7 +367,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
           {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
           {name: 'qualifiedQuantityTon', label: '本次合格产量（吨）', required: true},
           {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
-        ]} hint="按磅单填，可多次累加。登记后为「待核对」：核对确认后才入库存，并按「投入 − 合格」自动算不合格量回炉。"
+        ]} hint="按磅单填，可多次累加。登记后为待核对，核对确认才入库；投入与合格量的差额自动回原料库。"
           busy={busy} onSubmit={values => submit(`/api/v1/production/tasks/${taskId}/rod-outputs`, {...values, expectedVersion: task.version})}/>}
         {openForm === 'ROD_HANDOVER' && !isRodWorkshop && <FormRow fields={[
           {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
@@ -234,7 +394,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
           {name: 'allocationsText', label: '订单归属（订单编号:吨数，逗号分隔，可空）',
             placeholder: '9001:3.000'},
           {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
-        ]} hint="按磅单填，可多次累加。登记后为「待核对」：核对确认后才入库存，并按「投入 − 合格」自动算不合格量回炉。"
+        ]} hint="按磅单填，可多次累加。登记后为待核对，核对确认才入库；投入与合格量的差额自动回原料库。"
           busy={busy} onSubmit={values => submit('/api/v1/production/wire-outputs', {
             taskIds: [taskId], expectedVersions: {tasks: [{id: taskId, version: task.version}]},
             materialId: values.materialId, actualDate: values.actualDate,
@@ -290,7 +450,6 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
             <button type="button" className="link-button"
               onClick={() => {setOpenForm(openForm === 'EXECUTION_RECORD' ? null : 'EXECUTION_RECORD');
                 setFeedback(null);}}>登记开工/停工时间</button>
-            <span style={{marginLeft: 4}}>（不影响产量）</span>
           </p>
           {openForm === 'EXECUTION_RECORD' && <FormRow fields={[
             {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
@@ -320,7 +479,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
         </table></div>
       </div>}
     </>}
-  </section>;
+  </Dialog>;
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -329,9 +488,7 @@ const ACTION_LABELS: Record<string, string> = {
   TASK_COMPLETION: '结束本任务',
 };
 
-export const MATERIAL_LABELS: Record<string, string> = {
-  '1': '铜板', '2': '直径 8mm 铜杆', '3': '直径 2.6mm 铜丝',
-};
+// MATERIAL_LABELS 已移到 shared.tsx：避免 RecordsTab 与 TasksTab 相互引用。
 
 function parseAllocations(text: string | undefined): {orderId: string; quantityTon: string}[] {
   if (!text?.trim()) return [];

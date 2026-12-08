@@ -1,0 +1,247 @@
+/* 生产任务日历：横轴日期、纵轴车间。只定义结构与状态色，视觉细节由美化同学统一调整。
+   列宽用 minmax 自适应：窗口够宽时 7 列同时可见，窗口窄时整表横向滚动，卡片本身不压缩变形。 */
+.cal-scroll { overflow-x: auto; padding-bottom: 6px; }
+.cal-table {
+  border-collapse: separate;
+  border-spacing: 6px;
+  table-layout: fixed;
+  width: 100%;
+  min-width: 1080px;
+}
+.cal-table th, .cal-table td { vertical-align: top; }
+
+.cal-corner, .cal-workshop-head {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  color: #63778b;
+  text-align: left;
+  white-space: nowrap;
+  padding: 10px 8px;
+  width: 92px;
+  min-width: 92px;
+}
+.cal-workshop-head { padding-top: 14px; }
+
+.cal-day-head {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #f5f8f4;
+  text-align: left;
+  font-weight: 500;
+}
+.cal-day-head.is-today { background: #e8f1fa; }
+.cal-day-date { display: block; font-size: 13px; color: #354c39; font-variant-numeric: tabular-nums; }
+.cal-day-week { display: block; font-size: 10px; color: #8a9684; margin-top: 1px; }
+.cal-day-head.is-today .cal-day-date { color: #21598c; }
+.cal-day-head.is-today .cal-day-week { color: #4a7ba8; }
+
+.cal-cell {
+  padding: 6px;
+  border-radius: 7px;
+  background: #fafbf9;
+  border: 1px solid #eff2ec;
+}
+.cal-cell.is-today { background: #f3f8fd; border-color: #dde9f5; }
+/* 空态不画大块白框：只用一道极淡的短横线示意「这天这个车间没排产」，视觉上不抢任务卡片。 */
+.cal-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 46px;
+  font-size: 10px;
+  color: #c8d0c4;
+  letter-spacing: .3px;
+  user-select: none;
+}
+.cal-cell:has(.cal-empty) { background: transparent; border-style: dashed; border-color: #f0f2ee; }
+
+.cal-task {
+  position: relative;
+  padding: 8px 8px 8px 11px;
+  margin-bottom: 6px;
+  background: #fff;
+  border: 1px solid #e4e9e0;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s;
+}
+.cal-task:last-child { margin-bottom: 0; }
+.cal-task:hover, .cal-task:focus-visible {
+  border-color: #b9cdba;
+  box-shadow: 0 2px 8px rgba(36, 64, 45, .08);
+  outline: none;
+}
+/* 左侧色条就是状态，扫一眼就知道哪天有欠产。 */
+.cal-task::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 6px; bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+}
+.cal-task.tone-pending::before { background: #b3bcae; }
+.cal-task.tone-running::before { background: #4a86c8; }
+.cal-task.tone-review::before  { background: #d99a34; }
+.cal-task.tone-done::before    { background: #3f8a56; }
+.cal-task.tone-short::before   { background: #c25b46; }
+.cal-task.tone-zero::before    { background: #b3bcae; }
+
+.cal-task-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.cal-task-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #2f4a35;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cal-task-state {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+.cal-task-state.tone-pending { background: #f1f3ee; color: #7c877a; }
+.cal-task-state.tone-running { background: #e8f1fa; color: #285f91; }
+.cal-task-state.tone-review  { background: #f9f1de; color: #8a6a1f; }
+.cal-task-state.tone-done    { background: #e7f3ea; color: #2f6b3a; }
+.cal-task-state.tone-short   { background: #f9e9e4; color: #a04a34; }
+.cal-task-state.tone-zero    { background: #f1f3ee; color: #7c877a; }
+
+.cal-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 3px;
+  font-size: 10px;
+  color: #8a9684;
+}
+.cal-task-seq { color: #7c877a; }
+.cal-task-nums {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-top: 5px;
+  font-size: 10px;
+  color: #6c7a68;
+  font-variant-numeric: tabular-nums;
+}
+.cal-task-nums b { color: #354b63; font-weight: 600; }
+.cal-task-warn { margin-top: 3px; font-size: 10px; color: #8a6a1f; }
+
+.cal-task-progress { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.cal-task-bar {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: #eef1ea;
+  overflow: hidden;
+}
+.cal-task-bar > i { display: block; height: 100%; background: #7fa383; border-radius: 2px; }
+.cal-task-percent {
+  flex: none;
+  font-size: 10px;
+  color: #63778b;
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-task-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 5px; }
+.cal-task-order {
+  font-size: 10px;
+  color: #8a9684;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cal-task-replenish {
+  flex: none;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 10px;
+  color: #a04a34;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.cal-task-tip { margin-top: 4px; font-size: 10px; color: #a6afa1; }
+
+/* 快捷区间按钮组 */
+.cal-quick { display: flex; gap: 6px; flex-wrap: wrap; }
+.cal-quick .button { min-height: 32px; padding: 6px 11px; font-size: 11px; }
+.cal-quick .button.is-active { border-color: #2868a4; color: #21598c; background: #eef5fb; }
+
+/* 状态图例 */
+.cal-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 10px; color: #7c877a; padding: 0 23px 8px; }
+.cal-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.cal-legend i { width: 10px; height: 3px; border-radius: 2px; }
+
+/* 长区间的周翻页：日历下方居中，做成一个紧凑的分段控件，而不是三个散开的按钮。 */
+.cal-week-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 14px auto 2px;
+  width: fit-content;
+}
+.cal-week-seg {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid #e2e8ec;
+  border-radius: 7px;
+  background: #fff;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(36, 58, 76, .04);
+}
+.cal-week-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  border: 0;
+  background: transparent;
+  color: #5c7186;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.cal-week-btn:hover:not(:disabled) { background: #f2f6fa; color: #2868a4; }
+.cal-week-btn:disabled { color: #ccd5dc; cursor: not-allowed; }
+.cal-week-label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 128px;
+  padding: 5px 12px;
+  border-inline: 1px solid #eef2f5;
+  line-height: 1.35;
+}
+.cal-week-label b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #354b63;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .2px;
+}
+.cal-week-label i {
+  font-style: normal;
+  font-size: 9.5px;
+  color: #97a4ae;
+  font-variant-numeric: tabular-nums;
+}
+.cal-week-hint {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 10px;
+  color: #b0b9bf;
+  letter-spacing: .2px;
+}
