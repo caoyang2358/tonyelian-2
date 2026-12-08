@@ -97,3 +97,8 @@ export function errorFeedback(error: unknown): SaveFeedback {
   }
   return {ok: false, message: error instanceof Error ? error.message : '保存失败，请稍后重试。'};
 }
+
+/** 物料名称：生产模块多处共用，放在 shared 里避免 RecordsTab 与 TasksTab 相互引用形成环。 */
+export const MATERIAL_LABELS: Record<string, string> = {
+  '1': '铜板', '2': '直径 8mm 铜杆', '3': '直径 2.6mm 铜丝',
+};

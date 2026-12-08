@@ -168,7 +168,7 @@ export interface TaskShortfall {
 }
 
 export async function fetchTasks(query: {from?: string; to?: string; workshopId?: string;
-  executionState?: string; page?: number}, signal?: AbortSignal):
+  executionState?: string; taskState?: string; page?: number; pageSize?: number}, signal?: AbortSignal):
   Promise<ApiResult<{items: TaskSummary[]; total: number; shortfall: TaskShortfall | null}>> {
   const params = new URLSearchParams();
   // 起止区间：只给一端时按单日处理，两期都空则不限制日期。
@@ -176,8 +176,9 @@ export async function fetchTasks(query: {from?: string; to?: string; workshopId?
   if (query.to) params.set('plannedTo', query.to);
   if (query.workshopId) params.set('workshopId', query.workshopId);
   if (query.executionState) params.set('executionState', query.executionState);
+  if (query.taskState) params.set('taskState', query.taskState);
   params.set('page', String(query.page ?? 1));
-  params.set('pageSize', '20');
+  params.set('pageSize', String(query.pageSize ?? 20));
   return requestApi(`/api/v1/production/tasks?${params}`, value => {
     const data = (value ?? {}) as Record<string, unknown>;
     const rawItems = Array.isArray(data.items) ? data.items : [];
@@ -259,7 +260,8 @@ function mapTimeline(value: Record<string, unknown>): TimelineItem {
 }
 
 export async function fetchRecords(query: {actualFrom?: string; actualTo?: string; workshopId?: string;
-  recordType?: string; source?: string; taskId?: string; productionGroupId?: string; page?: number},
+  recordType?: string; source?: string; taskId?: string; productionGroupId?: string; page?: number;
+  pageSize?: number},
   signal?: AbortSignal): Promise<ApiResult<{items: TimelineItem[]; total: number}>> {
   const params = new URLSearchParams();
   if (query.actualFrom) params.set('actualFrom', query.actualFrom);
@@ -270,7 +272,7 @@ export async function fetchRecords(query: {actualFrom?: string; actualTo?: strin
   if (query.taskId) params.set('taskId', query.taskId);
   if (query.productionGroupId) params.set('productionGroupId', query.productionGroupId);
   params.set('page', String(query.page ?? 1));
-  params.set('pageSize', '20');
+  params.set('pageSize', String(query.pageSize ?? 20));
   return requestApi(`/api/v1/production/records?${params}`, value => mapList(value, mapTimeline), {signal});
 }
 

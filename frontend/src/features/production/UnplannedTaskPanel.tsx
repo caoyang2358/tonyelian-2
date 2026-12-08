@@ -2,6 +2,7 @@ import {useCallback, useState} from 'react';
 import {fetchDayCapacity, newRequestId, postProduction} from '../../lib/productionApi';
 import {useResource} from '../../lib/useResource';
 import {SaveFeedback, errorFeedback} from './shared';
+import {Dialog} from './Dialog';
 
 import {ProductSelect} from './ProductSelect';
 
@@ -41,13 +42,9 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
   const plannedNumber = Number(planned || 0);
   const overCapacity = remaining != null && plannedNumber > remaining + 0.0005;
 
-  return <section className="panel" aria-label="新建计划外任务">
-    <div className="panel-heading"><div>
-      <h2>新建计划外任务<small className="panel-count">独立任务 · 占车间当日产能</small></h2>
-    </div>
-      <button type="button" className="button" onClick={onClose}>收起</button>
-    </div>
-    {prefill && <div style={{margin: '0 23px 10px', padding: '8px 12px', borderRadius: 5,
+  return <Dialog title="新建计划外任务" width={980}
+    onClose={onClose}>
+    {prefill && <div style={{margin: '14px 23px 10px', padding: '8px 12px', borderRadius: 5,
       background: '#f2f7ef', border: '1px solid #d9e6d2', fontSize: 12, color: '#2f6b3a'}}>
       按「{prefill.hint}」预填了车间与计划量，日期和数量都可以改。
     </div>}
@@ -139,5 +136,5 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
           {busy ? '提交中…' : '建立任务'}</button>
       </div>
     </form>
-  </section>;
+  </Dialog>;
 }

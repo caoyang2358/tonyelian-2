@@ -1,6 +1,7 @@
 import {useState} from 'react';
 import {newRequestId, postProduction} from '../../lib/productionApi';
 import {SaveFeedback, errorFeedback} from './shared';
+import {Dialog} from './Dialog';
 
 import {ProductSelect} from './ProductSelect';
 
@@ -34,13 +35,9 @@ export function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved
     && Number.isFinite(Number(plannedTon)) && Number.isFinite(Number(actualTon))
     ? Number(actualTon) - Number(plannedTon) : null;
 
-  return <section className="panel" aria-label="计划外生产补录">
-    <div className="panel-heading"><div>
-      <h2>补录计划外生产<small className="panel-count">来源统一标注「计划外」</small></h2>
-    </div>
-      <button type="button" className="button" onClick={onClose}>收起</button>
-    </div>
-    {feedback && <div style={{padding: '0 23px 10px'}}><SaveFeedback feedback={feedback}/></div>}
+  return <Dialog title="补录计划外生产" width={980}
+    onClose={onClose}>
+    {feedback && <div style={{padding: '14px 23px 10px'}}><SaveFeedback feedback={feedback}/></div>}
     <form className="ops-form" style={{paddingTop: 8}} onSubmit={async event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -156,5 +153,5 @@ export function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved
           {busy ? '保存中…' : '保存'}</button>
       </div>
     </form>
-  </section>;
+  </Dialog>;
 }
