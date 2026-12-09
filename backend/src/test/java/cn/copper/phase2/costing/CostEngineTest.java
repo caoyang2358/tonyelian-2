@@ -615,6 +615,44 @@ class CostEngineTest {
         assertThat(origin.total()).isEqualByComparingTo(finished.amountYuan());
     }
 
+    @Test
+    @DisplayName("铜杆走公共池交付：自产铜杆同样拆得出材料与车间一能源，不因为是铜杆就空着")
+    void rodPublicDeliveryCarriesComposition() {
+        // 订单与计划侧按铜杆下单、从公共库存交付的单（演示里的 SO-DEMO-0003 就是这种）：
+        // 金额来自铜杆公共池。原先只有铜丝分池，这类订单的成本构成永远是空的。
+        CostEngine.Inputs inputs = new CostEngine.Inputs(
+                List.of(PLATE, ROD),
+                List.of(
+                        movement(10, 1, null, null, "PLATE_RECEIPT", "2026-11-17", "10.000"),
+                        movement(11, 1, null, 1L, "PRODUCTION_ISSUE", "2026-11-17", "-10.000"),
+                        movement(12, 2, null, 1L, "PRODUCTION_RECEIPT", "2026-11-17", "10.000"),
+                        movement(13, 2, 9304L, null, "DELIVERY", "2026-11-17", "-3.000")),
+                List.of(output(301, 2, 1L, "T:1:2026-11-17", "10.000", 12)),
+                List.of(new CostEngine.PlateInputFact(1L, "T:1:2026-11-17", DAY,
+                        new BigDecimal("600000.00"))),
+                List.of(),
+                List.of(new CostEngine.EnergyFact(701, 1, DAY, "ELECTRICITY", "ROD_STOCK", null, 301L,
+                        new BigDecimal("10.000"), new BigDecimal("3000.00"))));
+
+        CostEngine.Outcome outcome = CostEngine.replay(inputs, List.of(
+                new CostEngine.FinishedAllocationFact(1, 9304, 2, 0,
+                        new BigDecimal("3.000"), 13L)));
+
+        CostEngine.OrderDraft delivery = outcome.orders().stream()
+                .filter(item -> item.itemType().equals(CostModels.ITEM_PUBLIC_FINISHED))
+                .findFirst().orElseThrow();
+        // 10 吨铜杆入库＝材料 60 万＋车间一能源 3000＝603000，每吨 60300；交付 3 吨带出 180900。
+        assertThat(delivery.amountYuan()).isEqualByComparingTo("180900.00");
+
+        CostEngine.CostOrigin origin = delivery.origin();
+        assertThat(origin).isNotNull();
+        // 拆的比例跟着成本走：60 万材料占 603000 的绝大部分，3000 能源按同一比值带出 900。
+        assertThat(origin.selfMaterialYuan()).isEqualByComparingTo("180000.00");
+        assertThat(origin.selfEnergyYuan()).isEqualByComparingTo("900.00");
+        assertThat(origin.purchasedYuan()).isEqualByComparingTo("0.00");
+        assertThat(origin.total()).isEqualByComparingTo("180900.00");
+    }
+
     // ---------------------------------------------------------------- 构造器
 
     private static CostEngine.Movement movement(long movementId, long materialId, Long orderId, Long taskId,

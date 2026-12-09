@@ -318,8 +318,8 @@ public final class CostEngine {
         List<OrderDraft> orderDrafts = new ArrayList<>();
         Map<Long, WireReceipt> wireReceiptByOutput = new HashMap<>();
         // 成品按来源分池后，每笔出库能落回自产/外购/其他各承担多少。键是出库流水号，
-        // 交付行与领用行都靠它取构成，不再用整体均价一把切。
-        Map<Long, CostOrigin> wireOriginByMovement = new HashMap<>();
+        // 交付行与领用行都靠它取构成，不再用整体均价一把切。铜杆与铜丝各占一份。
+        Map<Long, CostOrigin> originByMovement = new HashMap<>();
         LinkedHashSet<String> runMissing = new LinkedHashSet<>();
         boolean runComplete = true;
 
@@ -433,19 +433,31 @@ public final class CostEngine {
             // 成品按来源分池：自产池含材料与能源，外购池只含采购价。出库按各池事件前
             // 数量占比分配，再按各池自己的均价带出——外购份额因此不会被自产的能源成本抬高。
             // 这一步只产出「构成」，不改主回放的数量与库存总价值：各池之和仍等于整体。
-            if (material != null && material.kind() == Kind.WIRE) {
+            //
+            // 铜杆也要分池，不只铜丝：铜杆走公共池发货的订单（订单与计划侧那种按铜杆下单、
+            // 从公共库存交付的单）如果只有铜丝分池，它的成本构成会一直是空的，页面只能说
+            // 「没有构成」——金额明明在，却拆不开是自产料、自产能耗还是外购。两者唯一的差别
+            // 是「这次入库里含多少能源」从哪来：铜杆是车间一按产出直接摊进来的，
+            // 铜丝是沿铜杆领用链还原的。
+            if (material != null && (material.kind() == Kind.WIRE || material.kind() == Kind.ROD)) {
+                boolean rod = material.kind() == Kind.ROD;
                 OriginLedger origins = new OriginLedger();
                 for (int index = 0; index < movements.size(); index++) {
                     Movement movement = movements.get(index);
                     StockValuation.Valued valued = result.events().get(index);
                     if (valued.direction() == StockValuation.Direction.IN) {
                         OutputFact output = outputByMovement.get(movement.movementId());
-                        BigDecimal energy = output == null ? null
-                                : wireEnergyYuan(output, handoverById, rodEnergyUnitByMovement);
+                        BigDecimal energy;
+                        if (rod) {
+                            // 铜杆的能源就在这次产出的分摊行里，不再往上游追一层。
+                            energy = output == null ? null : rodEnergyByOutput.get(output.outputId());
+                        } else {
+                            energy = output == null ? null
+                                    : wireEnergyYuan(output, handoverById, rodEnergyUnitByMovement);
+                        }
                         origins.inflow(movement, valued, energy);
                     } else {
-                        wireOriginByMovement.put(movement.movementId(),
-                                origins.issue(valued.quantityTon()));
+                        originByMovement.put(movement.movementId(), origins.issue(valued.quantityTon()));
                     }
                 }
             }
@@ -472,7 +484,7 @@ public final class CostEngine {
                             .multiply(fact.allocatedTon()).divide(row.quantityTon(), 12, RoundingMode.HALF_UP));
                     // 公共成品交付：构成按这笔出库在来源池里的拆分同比例带走，
                     // 外购份额的金额因此只含采购成本，不会再被自产那部分的能源拉高。
-                    CostOrigin base = wireOriginByMovement.get(fact.deliveryMovementId());
+                    CostOrigin base = originByMovement.get(fact.deliveryMovementId());
                     CostOrigin origin = base == null ? null : base.scaled(
                             fact.allocatedTon().divide(row.quantityTon(), 12, RoundingMode.HALF_UP),
                             amount);
