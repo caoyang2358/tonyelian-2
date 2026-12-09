@@ -61,10 +61,23 @@ const tab = await evaluate(`(() => {
 console.log('tab:', tab);
 await sleep(2500);
 
-// 点第一张单的「测算依据」
+// 先留一张列表整页，「一张单一行、四种来源并列」的总体样子也要能核对。
+if (process.env.LIST_SHOT) {
+  const listShot = await send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: true});
+  writeFileSync(`${OUT}/order-list.png`, Buffer.from(listShot.result.data, 'base64'));
+  console.log('saved:', `${OUT}/order-list.png`);
+}
+
+// 点某张单的「测算依据」。默认第一行；ORDER_NO 指定时就找那一行——
+// 三种材料来源（自产 / 外购 / 混合）必须分别看，不能只截第一行。
+const orderNo = process.env.ORDER_NO || '';
 const detail = await evaluate(`(() => {
-  const link = [...document.querySelectorAll('button')]
-    .find(el => el.textContent?.trim() === '测算依据');
+  const wanted = ${JSON.stringify(orderNo)};
+  const rows = [...document.querySelectorAll('tr')];
+  const row = wanted ? rows.find(tr => tr.textContent?.includes(wanted)) : rows.find(tr => tr.querySelector('button'));
+  if (!row) return 'no-row';
+  const link = [...row.querySelectorAll('button')].find(el => el.textContent?.trim() === '测算依据')
+    || [...document.querySelectorAll('button')].find(el => el.textContent?.trim() === '测算依据');
   if (!link) return 'no-link';
   link.click();
   return 'ok';
@@ -86,7 +99,7 @@ const shot = await send('Page.captureScreenshot', {
   format: 'png',
   clip: {x: box.x, y: box.y, width: box.w, height: Math.min(box.h, 900), scale: 2},
 });
-const path = `${OUT}/order-cost.png`;
+const path = `${OUT}/order-cost${orderNo ? '-' + orderNo.replace(/[^0-9A-Za-z]+/g, '') : ''}.png`;
 writeFileSync(path, Buffer.from(shot.result.data, 'base64'));
 console.log('saved:', path);
 ws.close();

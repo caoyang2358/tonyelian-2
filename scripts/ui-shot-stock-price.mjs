@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 截图核对：库存价值页三列金额（账面 / 物料价估值 / 铜价估值）与物料单价抽屉。
+ * 截图核对：库存价值页两列金额（账面 / 按物料价估值）、手输铜价试算、物料单价抽屉。
  * 用法：CDP_PORT=9352 node scripts/ui-shot-stock-price.mjs [输出目录]
  */
 import {writeFileSync} from 'node:fs';
@@ -74,6 +74,31 @@ const hint = await evaluate(`document.querySelector('.en-stock-relation')?.inner
 console.log('relation hint:', JSON.stringify(hint));
 console.log('saved:', await shot('p-stock'));
 
+// 展开「按参考铜价估算库存」，手输 70000 看试算
+const foldOpened = await evaluate(`(() => {
+  const details = [...document.querySelectorAll('details.en-run-tools')]
+    .find(el => (el.querySelector('summary')?.textContent || '').includes('按参考铜价估算库存'));
+  if (!details) return 'not-found';
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
+  return 'ok';
+})()`);
+console.log('open estimate fold:', foldOpened);
+await sleep(1200);
+await evaluate(`(() => {
+  const input = document.querySelector('section[aria-label="参考铜价试算"] input[type="number"]');
+  if (!input) return 'no-input';
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+  setter.call(input, '70000');
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  return 'ok';
+})()`);
+await sleep(900);
+const estimateRows = await evaluate(`[...document.querySelectorAll('section[aria-label="参考铜价试算"] tbody tr')].map(tr =>
+  [...tr.querySelectorAll('td')].map(td => td.innerText.replace(/\\n/g, ' ').trim()))`);
+console.log('estimate rows @70000:', JSON.stringify(estimateRows));
+console.log('saved:', await shot('p-estimate'));
+
 // 打开「维护单价」抽屉
 const opened = await evaluate(`(() => {
   const btn = [...document.querySelectorAll('button')].find(el => el.textContent.trim() === '维护单价');
@@ -89,6 +114,8 @@ console.log('material options:', JSON.stringify(options));
 const currentRows = await evaluate(`[...document.querySelectorAll('.en-price-current tbody tr')].map(tr =>
   [...tr.querySelectorAll('td')].map(td => td.innerText.replace(/\\n/g, ' ').trim()))`);
 console.log('current prices:', JSON.stringify(currentRows));
+const drawerHints = await evaluate(`[...document.querySelectorAll('.en-price-current .en-hint')].map(el => el.innerText.trim())`);
+console.log('drawer hints:', JSON.stringify(drawerHints, null, 1));
 console.log('saved:', await shot('p-price-drawer'));
 
 ws.close();

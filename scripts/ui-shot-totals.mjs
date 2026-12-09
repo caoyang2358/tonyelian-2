@@ -45,13 +45,32 @@ await sleep(2500);
 
 await evaluate(`(() => {
   const dates = [...document.querySelectorAll('input[type="date"]')];
-  const hours = [...document.querySelectorAll('select')].filter(el => /^\\d{2}:00$/.test(el.value));
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
   const put = (el, v) => { setter.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); };
-  const pick = (el, v) => { el.value = v; el.dispatchEvent(new Event('change', {bubbles:true})); };
   put(dates[0], '${FROM}'); put(dates[1], '${TO}');
-  if (hours[0]) pick(hours[0], '${process.argv[5] || "00:00"}');
-  if (hours[1]) pick(hours[1], '${process.argv[6] || "18:00"}');
+  return 1;
+})()`);
+
+// 整点改成了自己绘制的面板（原生 select 的弹层会盖住页头），这里按「开面板 → 点整点」走。
+for (const [index, hour] of [[0, process.argv[5] || '00:00'], [1, process.argv[6] || '18:00']]) {
+  const opened = await evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('.en-hour-button')];
+    if (!buttons[${index}]) return 'NO_BUTTON';
+    buttons[${index}].click();
+    return 'ok';
+  })()`);
+  if (opened !== 'ok') { console.log(`hour picker ${index}: ${opened}`); continue; }
+  await sleep(250);
+  await evaluate(`(() => {
+    const option = [...document.querySelectorAll('.en-hour-pop .en-hour-option')]
+      .find(o => o.textContent.trim() === '${hour}');
+    option?.click();
+    return 1;
+  })()`);
+  await sleep(250);
+}
+
+await evaluate(`(() => {
   [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '刷新')?.click();
   return 1;
 })()`);
