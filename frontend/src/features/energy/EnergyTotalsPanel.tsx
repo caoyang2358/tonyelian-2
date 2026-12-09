@@ -242,10 +242,8 @@ export function EnergyTotalsPanel({onOpenRecords}: {
           <div className="en-moment">
             <input type="date" value={fromDate} max={toDate || undefined} aria-label="开始日期"
                    onChange={event => { rangeTouched.current = true; setFromDate(event.target.value); setPage(1); }} />
-            <select value={fromHour} aria-label="开始小时"
-                    onChange={event => { rangeTouched.current = true; setFromHour(event.target.value); setPage(1); }}>
-              {HOUR_OPTIONS.map(hour => <option key={hour} value={hour}>{hour}</option>)}
-            </select>
+            <HourPicker value={fromHour} label="开始小时"
+                        onChange={hour => { rangeTouched.current = true; setFromHour(hour); setPage(1); }} />
           </div>
         </div>
         <div className="en-field en-field-moment">
@@ -253,10 +251,8 @@ export function EnergyTotalsPanel({onOpenRecords}: {
           <div className="en-moment">
             <input type="date" value={toDate} min={fromDate || undefined} aria-label="结束日期"
                    onChange={event => { rangeTouched.current = true; setToDate(event.target.value); setPage(1); }} />
-            <select value={toHour} aria-label="结束小时"
-                    onChange={event => { rangeTouched.current = true; setToHour(event.target.value); setPage(1); }}>
-              {HOUR_OPTIONS.map(hour => <option key={hour} value={hour}>{hour}</option>)}
-            </select>
+            <HourPicker value={toHour} label="结束小时"
+                        onChange={hour => { rangeTouched.current = true; setToHour(hour); setPage(1); }} />
           </div>
         </div>
         <label className="en-field">
@@ -576,5 +572,79 @@ function DailyRow({item, rowKey, expanded, onToggle, onOpen}: {
         </tr>
       )}
     </>
+  );
+}
+
+/**
+ * 整点选择器。
+ *
+ * <p>为什么不用原生 {@code <select>}：24 个选项的弹层由系统绘制，位置不归页面管。
+ * 筛选栏离页头近时它会向上弹，一路盖住标题与筛选栏本身（2026-12-08 实拍）；
+ * 而「整点」这种 4 列 6 行就排完的内容，本来也不该占那么高。</p>
+ *
+ * <p>这里改成自己绘制的面板：固定 4 列、宽 216px，贴着按钮下沿展开；
+ * 下方空间不够时向上翻，始终贴着触发它的那个字段，不遮页头。</p>
+ *
+ * <p>键盘：Enter 或空格打开，Esc 关闭并把焦点还给按钮，Tab 逐个走过各整点。</p>
+ */
+function HourPicker({value, onChange, label}: {
+  value: string; onChange: (hour: string) => void; label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [dropUp, setDropUp] = useState(false);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutside = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener('mousedown', closeOnOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    if (!open) {
+      // 面板 6 行 + 内边距约 220px：下方放不下就往上翻，别被视口底边截掉。
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (rect) setDropUp(window.innerHeight - rect.bottom < 220 && rect.top > 220);
+    }
+    setOpen(previous => !previous);
+  };
+
+  return (
+    <span className="en-hour" ref={rootRef}>
+      <button type="button" ref={buttonRef} className="en-hour-button"
+              aria-label={label} aria-haspopup="listbox" aria-expanded={open}
+              onClick={toggle}>
+        {value}
+      </button>
+      {open && (
+        <div className={dropUp ? 'en-hour-pop en-hour-pop-up' : 'en-hour-pop'}
+             role="listbox" aria-label={label}>
+          {HOUR_OPTIONS.map(hour => (
+            <button key={hour} type="button" role="option" aria-selected={hour === value}
+                    className={hour === value ? 'en-hour-option en-hour-option-current' : 'en-hour-option'}
+                    onClick={() => {
+                      onChange(hour);
+                      setOpen(false);
+                      buttonRef.current?.focus();
+                    }}>
+              {hour}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
   );
 }
