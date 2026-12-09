@@ -28,6 +28,11 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
   WIRE_OUTPUT: '铜丝产出',
   DELIVERY: '交付',
   ASSIGN: '归属转移',
+  // 订单与计划侧实际写入的两个来源码（`InventoryOperations`）：手工入库是一张外购/补录
+  // 入库单，订单交付是发货带出。原先没登记，价值明细里直接印出 `MANUAL_STOCK`、
+  // `ORDER_DELIVERY` 这种内部代号——和 DEV_SEED 一样，比不显示还难读。
+  MANUAL_STOCK: '手工入库',
+  ORDER_DELIVERY: '订单交付',
 };
 
 /** 订单计费项类型。PUBLIC_FINISHED 的语义是「把成品成本带进这张单」，不是「未归属」。 */
@@ -47,8 +52,17 @@ export const PRODUCTION_RESULT_LABELS: Record<string, string> = {
   COMPLETED: '已完工',
 };
 
+/**
+ * 交付结果。后端只会写 {@code PENDING} 与 {@code FULL_DELIVERED} 两个值
+ * （{@code InventoryOperations.deliver} 一次性足额交付），{@code PARTIAL}/{@code COMPLETED}
+ * 是库里历史与既定口径的兜底，留着不会显示错。
+ *
+ * <p>2026-12-08 补 {@code FULL_DELIVERED}：之前漏了它，已交付的单子在页面上直接露出
+ * 原始枚举「FULL_DELIVERED」。这份表以前没人发现缺项，是因为演示库里的订单从没交付过。</p>
+ */
 export const DELIVERY_RESULT_LABELS: Record<string, string> = {
   PENDING: '未交付',
+  FULL_DELIVERED: '已足额交付',
   PARTIAL: '部分交付',
   COMPLETED: '已交付',
 };

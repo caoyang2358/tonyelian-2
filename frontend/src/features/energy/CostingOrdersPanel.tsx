@@ -263,9 +263,10 @@ function OrderRow({item, onDetail}: {item: CostOrderItem; onDetail: () => void})
   );
 }
 
-/** 全为 0 的构成不占版面：没有成品成本或全部为零时，这一节只会写三行「¥0.00」。 */
+/** 全为 0 的构成不占版面：没有成品成本或全部为零时，这一节只会写几行「¥0.00」。 */
 function hasComposition(value: CostComposition): boolean {
   return Number(value.selfMaterialYuan ?? 0) > 0
+    || Number(value.selfEnergyYuan ?? 0) > 0
     || Number(value.purchasedYuan ?? 0) > 0
     || Number(value.otherYuan ?? 0) > 0;
 }
@@ -318,6 +319,12 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
     ? labelOf(PROFIT_BLOCKED_LABELS, data.profitBlockedReason) : null;
   const sameAmount = data != null && data.amount.contractAmountYuan != null
     && data.amount.contractAmountYuan === data.amount.agreedAmountYuan;
+
+  // 构成几行相加与成本合计的差额：后端把「拆不出来源」的钱留在合计里、不硬摊到某一行，
+  // 所以这个差可能不为 0。它必须被说出来——否则读者只看到几行加不平，会以为算错了。
+  const compositionGap = data?.costComposition && data.cost.totalCostAmountYuan != null
+    ? Number(data.cost.totalCostAmountYuan) - Number(data.costComposition.totalYuan ?? 0)
+    : 0;
 
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
@@ -417,25 +424,31 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
               </section>
 
               {/* 成本构成：与上面「成本合计」是同一笔钱的两个视角。合计回答多少，
-                  构成回答来自自产还是外购。外购份额只含采购价，所以它不会出现在自产能耗里。 */}
+                  构成回答来自自产还是外购。每一行都是加数，加起来必须等于成本合计。
+
+                  能源因此不能写成「含在材料成本内」的注脚：它是材料之外的另一块钱，
+                  写成注脚，上面几行加起来就比成本合计少一块，差额会被读成算错了。
+                  （2026-12-08 修：此前正是这样，¥126.69 只出现在小字里，两行相加对不上合计。） */}
               {data.costComposition && hasComposition(data.costComposition) && (
                 <section className="en-sheet-section">
                   <p className="en-sheet-subtitle">成本构成</p>
                   <div className="en-composition">
-                    {(Number(data.costComposition.selfMaterialYuan ?? 0) > 0
-                      || Number(data.costComposition.selfEnergyYuan ?? 0) > 0) && (
-                      <>
-                        <div className="en-composition-row">
-                          <span>自产材料成本</span>
-                          <strong>{money(data.costComposition.selfMaterialYuan)}</strong>
-                        </div>
-                        {Number(data.costComposition.selfEnergyYuan ?? 0) > 0 && (
-                          <p className="en-composition-note">
-                            其中车间一能源 {money(data.costComposition.selfEnergyYuan)}，含在材料成本内
-                            {!data.costComposition.complete && '，仅含可追溯部分'}。
-                          </p>
-                        )}
-                      </>
+                    {Number(data.costComposition.selfMaterialYuan ?? 0) > 0 && (
+                      <div className="en-composition-row">
+                        <span>自产材料成本</span>
+                        <strong>{money(data.costComposition.selfMaterialYuan)}</strong>
+                      </div>
+                    )}
+                    {Number(data.costComposition.selfEnergyYuan ?? 0) > 0 && (
+                      <div className="en-composition-row">
+                        <span>
+                          自产能源成本
+                          {!data.costComposition.complete && (
+                            <em className="en-composition-flag">仅可追溯部分</em>
+                          )}
+                        </span>
+                        <strong>{money(data.costComposition.selfEnergyYuan)}</strong>
+                      </div>
                     )}
                     {Number(data.costComposition.purchasedYuan ?? 0) > 0 && (
                       <div className="en-composition-row">
@@ -450,9 +463,29 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                       </div>
                     )}
                   </div>
+                  {compositionGap > 0.005 && (
+                    <p className="en-composition-note">
+                      另有 {money(compositionGap.toFixed(2))} 的成本项查不到入库来源，
+                      没有硬摊到上面某一行，所以几行相加小于成本合计。
+                    </p>
+                  )}
+                  {/* 脚注只留读者要用的计价口径。「每行都是加数」「能源不从材料成本里倒挤」
+                      是这条规则当初出错的补丁说明，业务读者不需要，压成一行。 */}
                   <p className="en-sheet-foot">
-                    备货按领用或外购入库时的账面成本计价：自产按投入材料与能源，
-                    外购成品按采购价、不含生产能耗。车间能源作为独立项计入成本合计；人工、折旧、租金未计入。
+                    自产按投入材料与能源计价，外购只按采购价、不含生产能耗；人工、折旧、租金未计入。
+                  </p>
+                </section>
+              )}
+
+              {/* 一点来源都拆不出来的订单（例如从没有入库依据的存货发货）：不静默省略整节，
+                  否则读者会以为这单发生了 0 元成本。只说明「知道合计、不知道来自哪」。 */}
+              {!data.costComposition && data.costItems.length > 0 && (
+                <section className="en-sheet-section">
+                  <p className="en-sheet-subtitle">成本构成</p>
+                  <p className="en-sheet-row-text">
+                    本单的成本项没有来源拆分记录，只知道合计
+                    {data.cost.totalCostAmountYuan != null && ` ${money(data.cost.totalCostAmountYuan)}`}，
+                    拆不出自产与外购。
                   </p>
                 </section>
               )}

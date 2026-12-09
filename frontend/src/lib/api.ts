@@ -1801,41 +1801,26 @@ export interface CostStockItem {
   freePublicValueYuan: string | null;
   freePublicUnitCostYuanPerTon: string | null;
   /**
-   * 第一套估算：数量 × 该物料自己的维护单价（含加工）。未单独定价时借用铜原材料价，
-   * 由 valuationInherited 标出。它不是账面成本——账面成本看 totalValueYuan。
+   * 按物料价估值：数量 × 该物料自己的维护单价。未维护时为 null，页面显示「未维护单价」——
+   * 这里不再回落铜板价（2026-12-09），铜杆、铜丝要各自维护。它不是账面成本，
+   * 账面成本看 totalValueYuan。
    */
   valuationPriceYuanPerTon: string | null;
   valuationEffectiveDate: string | null;
-  /** true 表示本物料未单独定价，借用铜原材料价估算。 */
-  valuationInherited: boolean | null;
-  valuationSourceType: string | null;
   estimatedTotalValueYuan: string | null;
   estimatedReservedValueYuan: string | null;
   estimatedAvailableValueYuan: string | null;
-  /**
-   * 第二套估算：数量 × 铜原材料基准价（纯铜，不含加工）。与上一套之差是加工增值。
-   * 未维护铜原材料价时整组为 null，不给 0。
-   */
-  rawPriceYuanPerTon: string | null;
-  rawEffectiveDate: string | null;
-  rawInherited: boolean | null;
-  rawSourceType: string | null;
-  rawEstimatedTotalValueYuan: string | null;
-  rawEstimatedReservedValueYuan: string | null;
-  rawEstimatedAvailableValueYuan: string | null;
   missingItems: CostMissingItem[];
 }
 
-/** 当日某个含铜物料实际采用的铜价，以及它是不是借来的。 */
 /**
- * 某件物料当日采用的价，或纯铜基准价本身。
+ * 某件物料当日采用的价。
  *
- * <p>{@code materialId} 为 null 表示这是「铜原材料（纯铜基准）」——它不是物料，
- * 只用来给没有单独定价的物料估值。有 materialId 的才是具体物料，规格单列，
- * 因为同类型不同规格各有各的价。</p>
+ * <p>只有它自己的价：这件物料没定过价时 unitPriceYuanPerTon 为 null，不会借用别人的价。
+ * 规格单列，因为同类型不同规格各有各的价。</p>
  */
-export interface CostCopperPrice {
-  materialId: string | null;
+export interface CostMaterialCurrentPrice {
+  materialId: string;
   materialCode: string | null;
   materialName: string | null;
   materialType: string;
@@ -1843,36 +1828,30 @@ export interface CostCopperPrice {
   specification: string | null;
   unitPriceYuanPerTon: string | null;
   effectiveDate: string | null;
-  sourceMaterialType: string | null;
-  sourceMaterialTypeLabel: string | null;
-  inherited: boolean;
-  /** 借用时指向被借用的那条价，用于在抽屉里追到来源。 */
-  inheritedFromPriceId: string | null;
 }
 
 export interface CostStockPage extends PageResult<CostStockItem> {
   costRun: CostRunSummary;
   unitCostBasis: string;
-  /** 数据时钟的今天：铜价按这一天取值，不读浏览器时钟。 */
+  /** 数据时钟的今天：单价按这一天取值，不读浏览器时钟。 */
   asOfDate?: string;
-  copperPrices?: CostCopperPrice[];
-  /** 有没有维护过铜价。false 时页面说「尚未维护」，不给 0 元估值。 */
-  copperPriceMaintained?: boolean;
   missingItems: CostMissingItem[];
 }
 
 export interface CostStockQuery { materialId?: string; materialType?: string; page?: number; pageSize?: number }
 
 /**
- * 一条铜原材料单价。
+ * 一条物料单价。
  *
- * <p>价格不覆盖历史：更正会新增一条指向原价的记录，原行仍留着并把 current 置为 false。
- * 因为某次估值可能引用了原价，覆盖掉就再也解释不清当时按什么估的。</p>
+ * <p>价格不覆盖历史：同日重录或更正会新增一条指向原价的记录，原行仍留着并把 current
+ * 置为 false。因为某次估值可能引用了原价，覆盖掉就再也解释不清当时按什么估的。</p>
+ *
+ * <p>2026-12-09 起只维护具体物料的价：「铜市场参考价」这条不属于任何物料的估值基准已去掉，
+ * 铜价改由库存页「按参考铜价估算库存」现场手输试算。</p>
  */
 export interface MaterialPriceItem {
   priceId: string;
-  materialId: string | null;
-  /** 物料名称；纯铜基准价没有物料，这里是 null。 */
+  materialId: string;
   materialName: string | null;
   materialType: string;
   materialTypeLabel: string;
@@ -1891,7 +1870,7 @@ export interface MaterialPriceItem {
 export interface MaterialPricePage extends PageResult<MaterialPriceItem> {
   /** 数据时钟的今天，用来判断哪条价「当前生效」。 */
   asOfDate: string;
-  currentPrices: CostCopperPrice[];
+  currentPrices: CostMaterialCurrentPrice[];
   anyPriceMaintained: boolean;
 }
 
@@ -1904,12 +1883,10 @@ export interface MaterialPriceQuery {
  * 登记一条价。
  *
  * <p>定价主体是物料：{@code materialId} 必须给（铜板、铜杆、某规格铜丝各是一件）。
- * 只有纯铜基准价不选物料，此时 {@code materialId} 缺省、{@code materialType} 为
- * {@code COPPER_RAW}。</p>
+ * 不再有「不选物料、只登记一条铜市场参考价」的写法。</p>
  */
 export interface MaterialPriceWriteValues {
-  materialId?: string;
-  materialType?: string;
+  materialId: string;
   effectiveDate: string; unitPriceYuanPerTon: number; reason?: string;
 }
 
@@ -2164,7 +2141,90 @@ export interface CostRecalcReceipt {
   note: string;
 }
 
+/** 最近一次核算之后新录入的一类会改变成本的事实。 */
+export interface CostStalenessChange {
+  /** 事实类别：STOCK_MOVEMENT / METER_READING / ENERGY_PRICE / MATERIAL_PRICE。 */
+  kind: string;
+  label: string;
+  count: number;
+  /** 最晚一条的录入时刻（ISO 字符串）；没有则为 null。 */
+  latestAt: string | null;
+  /** 只有不计入过期的项才有：为什么这类改动不影响已核算的账。 */
+  reason: string | null;
+}
+
+/**
+ * K09 账龄：账上的结果还能不能代表库里的事实。
+ *
+ * `stale` 只看 `changes`——库存流水、抄表、能源价这三类真正进入核算。
+ * `ignored` 是「改过但不影响账」的改动（当前只有材料价），用来正面回答
+ * 「改了价要不要重算」，而不是让用户对着一个没反应的页面猜。
+ */
+export interface CostStaleness {
+  stale: boolean;
+  costRunId: string | null;
+  costRunCompletedAt: string | null;
+  changes: CostStalenessChange[];
+  ignored: CostStalenessChange[];
+}
+
+function mapStalenessChange(value: unknown, name: string): CostStalenessChange {
+  const row = record(value, name);
+  return {
+    kind: str(row.kind, '事实类别'),
+    label: str(row.label, '事实名称'),
+    count: count(row.count, '条数') ?? 0,
+    latestAt: optional(row.latestAt, '最晚录入时刻'),
+    reason: optional(row.reason, '不影响账的原因'),
+  };
+}
+
+export function mapCostStaleness(value: unknown): CostStaleness {
+  const data = record(value, '账龄');
+  return {
+    stale: boolean(data.stale, '账是否过期'),
+    costRunId: data.costRunId == null ? null : id(data.costRunId, '核算运行ID'),
+    costRunCompletedAt: optional(data.costRunCompletedAt, '核算完成时刻'),
+    changes: Array.isArray(data.changes)
+      ? data.changes.map(item => mapStalenessChange(item, '账龄明细')) : [],
+    ignored: Array.isArray(data.ignored)
+      ? data.ignored.map(item => mapStalenessChange(item, '不影响账的改动')) : [],
+  };
+}
+
 /** K06 运行详情。 */
+/**
+ * 一次核算运行（列表用）。
+ *
+ * <p>不带 `inputSnapshot` / `affectedScope`：列表上没人读快照，那两个 JSON 每条都几百 KB。
+ * 要看快照去 `costingRun(id)` 取单条详情。</p>
+ */
+export interface CostRunListItem {
+  costRunId: string;
+  previousCostRunId: string | null;
+  status: string;
+  triggerType: string;
+  reason: string | null;
+  operatorName: string;
+  requestedAt: string;
+  completedAt: string | null;
+  ledgerRows: number;
+  /** 执行中的那次为 null：还没算完的数不能写成 0，那会被读成「算出零成本」。 */
+  costDeltaYuan: string | null;
+  /** 一行台账都没写出来的运行（收窄到空范围）：状态是 COMPLETED，但什么也没算。 */
+  emptyRun: boolean;
+  /** 当前账用的是不是这一版。由发布规则判定，与「最新一条记录」不是一回事。 */
+  inUse: boolean;
+}
+
+export interface CostRunList {
+  items: CostRunListItem[];
+  /** 最新一条记录（可能是空跑）。 */
+  latestRunId: string | null;
+  /** 当前账实际使用的那一版；为空表示还没有产出过结果的运行。 */
+  inUseRunId: string | null;
+}
+
 export interface CostRunDetail {
   costRunId: string;
   previousCostRunId: string | null;
@@ -2249,6 +2309,32 @@ function mapCostRecalcReceipt(value: unknown): CostRecalcReceipt {
   };
 }
 
+export function mapCostRunList(value: unknown): CostRunList {
+  const data = record(value, '核算运行列表');
+  if (!Array.isArray(data.items)) throw new ApiError('核算运行列表缺少记录。', 'INVALID_RESPONSE');
+  return {
+    items: data.items.map(entry => {
+      const row = record(entry, '核算运行');
+      return {
+        costRunId: id(row.costRunId, '核算运行ID'),
+        previousCostRunId: row.previousCostRunId == null ? null : id(row.previousCostRunId, '上一次运行ID'),
+        status: str(row.status, '运行状态'),
+        triggerType: str(row.triggerType, '触发方式'),
+        reason: nullableStr(row.reason, '重算原因'),
+        operatorName: str(row.operatorName, '经办人'),
+        requestedAt: str(row.requestedAt, '发起时间'),
+        completedAt: nullableStr(row.completedAt, '完成时间'),
+        ledgerRows: integer(row.ledgerRows, '成本台账行数'),
+        costDeltaYuan: nullableDecimalStr(row.costDeltaYuan, '本次成本合计'),
+        emptyRun: row.emptyRun == null ? false : boolean(row.emptyRun, '是否空运行'),
+        inUse: row.inUse == null ? false : boolean(row.inUse, '是否当前使用'),
+      };
+    }),
+    latestRunId: data.latestRunId == null ? null : id(data.latestRunId, '最新运行ID'),
+    inUseRunId: data.inUseRunId == null ? null : id(data.inUseRunId, '当前使用的运行ID'),
+  };
+}
+
 export function mapCostRunDetail(value: unknown): CostRunDetail {
   const data = record(value, '核算运行');
   const result = data.result == null ? {} : record(data.result, '运行结果');
@@ -2326,18 +2412,9 @@ export function mapCostStockPage(value: unknown): CostStockPage {
         freePublicUnitCostYuanPerTon: nullableStr(row.freePublicUnitCostYuanPerTon, '自由公共均价'),
         valuationPriceYuanPerTon: nullableDecimalStr(row.valuationPriceYuanPerTon, '该物料维护单价'),
         valuationEffectiveDate: nullableStr(row.valuationEffectiveDate, '维护单价生效日'),
-        valuationInherited: row.valuationInherited == null ? null : boolean(row.valuationInherited, '是否借用铜原材料价'),
-        valuationSourceType: nullableStr(row.valuationSourceType, '单价来源物料'),
         estimatedTotalValueYuan: nullableDecimalStr(row.estimatedTotalValueYuan, '库存总价值'),
         estimatedReservedValueYuan: nullableDecimalStr(row.estimatedReservedValueYuan, '订单占用按物料价估值'),
         estimatedAvailableValueYuan: nullableDecimalStr(row.estimatedAvailableValueYuan, '可用按物料价估值'),
-        rawPriceYuanPerTon: nullableDecimalStr(row.rawPriceYuanPerTon, '铜原材料单价'),
-        rawEffectiveDate: nullableStr(row.rawEffectiveDate, '铜原材料价生效日'),
-        rawInherited: row.rawInherited == null ? null : boolean(row.rawInherited, '基准价是否借用'),
-        rawSourceType: nullableStr(row.rawSourceType, '基准价来源'),
-        rawEstimatedTotalValueYuan: nullableDecimalStr(row.rawEstimatedTotalValueYuan, '按铜价估值'),
-        rawEstimatedReservedValueYuan: nullableDecimalStr(row.rawEstimatedReservedValueYuan, '预留按铜价估值'),
-        rawEstimatedAvailableValueYuan: nullableDecimalStr(row.rawEstimatedAvailableValueYuan, '可用按铜价估值'),
         missingItems: mapCostMissing(row.missingItems),
       };
     }),
@@ -2347,51 +2424,41 @@ export function mapCostStockPage(value: unknown): CostStockPage {
     costRun: mapCostRun(data.costRun),
     unitCostBasis: str(data.unitCostBasis, '均价口径'),
     asOfDate: nullableStr(data.asOfDate, '数据日期') ?? undefined,
-    copperPrices: Array.isArray(data.copperPrices)
-      ? data.copperPrices.map(mapCostCopperPrice)
-      : undefined,
-    copperPriceMaintained: data.copperPriceMaintained == null
-      ? undefined : boolean(data.copperPriceMaintained, '是否维护铜价'),
     missingItems: mapCostMissing(data.missingItems),
   };
 }
 
-function mapCostCopperPrice(value: unknown): CostCopperPrice {
-  const row = record(value, '铜价');
+function mapCostMaterialCurrentPrice(value: unknown): CostMaterialCurrentPrice {
+  const row = record(value, '物料单价');
   return {
-    // 纯铜基准价不对应物料，materialId 为 null；有值时才是具体物料。
-    materialId: row.materialId == null ? null : id(row.materialId, '物料编号'),
+    materialId: id(row.materialId, '物料编号'),
     materialCode: optional(row.materialCode, '物料编码'),
     materialName: optional(row.materialName, '物料名称'),
     materialType: str(row.materialType, '物料类型'),
     materialTypeLabel: str(row.materialTypeLabel, '物料类型名称'),
     specification: optional(row.specification, '规格'),
-    // 没维护过铜价时单价为空——这是「不知道」，不是 0 元/吨。
-    unitPriceYuanPerTon: nullableDecimalStr(row.unitPriceYuanPerTon, '铜价'),
+    // 没维护过就是空——这是「不知道」，不是 0 元/吨。
+    unitPriceYuanPerTon: nullableDecimalStr(row.unitPriceYuanPerTon, '单价'),
     effectiveDate: nullableStr(row.effectiveDate, '生效日'),
-    sourceMaterialType: nullableStr(row.sourceMaterialType, '铜价来源'),
-    sourceMaterialTypeLabel: nullableStr(row.sourceMaterialTypeLabel, '铜价来源名称'),
-    inherited: row.inherited == null ? false : boolean(row.inherited, '是否借用铜价'),
-    inheritedFromPriceId: row.inheritedFromPriceId == null
-      ? null : id(row.inheritedFromPriceId, '被借用的价格编号'),
   };
 }
 
 export function mapMaterialPricePage(value: unknown): MaterialPricePage {
-  const data = record(value, '铜价列表');
-  if (!Array.isArray(data.items)) throw new ApiError('铜价列表缺少记录。', 'INVALID_RESPONSE');
+  const data = record(value, '物料单价列表');
+  if (!Array.isArray(data.items)) throw new ApiError('物料单价列表缺少记录。', 'INVALID_RESPONSE');
   return {
     items: data.items.map((entry: unknown) => {
-      const row = record(entry, '铜价记录');
+      const row = record(entry, '物料单价记录');
       return {
-        priceId: id(row.priceId, '铜价编号'),
-        materialId: row.materialId == null ? null : id(row.materialId, '物料编号'),
+        priceId: id(row.priceId, '单价编号'),
+        // 价只挂在具体物料上；列表已剔除旧口径那条没有物料的基准价。
+        materialId: id(row.materialId, '物料编号'),
         materialName: optional(row.materialName, '物料名称'),
         materialType: str(row.materialType, '物料类型'),
         materialTypeLabel: str(row.materialTypeLabel, '物料类型名称'),
         specification: optional(row.specification, '规格'),
         effectiveDate: str(row.effectiveDate, '生效日'),
-        unitPriceYuanPerTon: decimalStr(row.unitPriceYuanPerTon, '铜价'),
+        unitPriceYuanPerTon: decimalStr(row.unitPriceYuanPerTon, '单价'),
         current: boolean(row.current, '是否当前有效'),
         supersedesPriceId: row.supersedesPriceId == null
           ? null : id(row.supersedesPriceId, '被更正的原价'),
@@ -2406,22 +2473,22 @@ export function mapMaterialPricePage(value: unknown): MaterialPricePage {
     total: count(data.total, '总数'),
     asOfDate: str(data.asOfDate, '数据日期'),
     currentPrices: Array.isArray(data.currentPrices)
-      ? data.currentPrices.map(mapCostCopperPrice) : [],
-    anyPriceMaintained: boolean(data.anyPriceMaintained, '是否维护铜价'),
+      ? data.currentPrices.map(mapCostMaterialCurrentPrice) : [],
+    anyPriceMaintained: boolean(data.anyPriceMaintained, '是否维护过单价'),
   };
 }
 
 export function mapMaterialPriceWriteResult(value: unknown): MaterialPriceWriteResult {
   const row = record(value, '铜价写入结果');
   return {
-    priceId: id(row.priceId, '铜价编号'),
+    priceId: id(row.priceId, '单价编号'),
     version: integer(row.version, '版本'),
     materialId: row.materialId == null ? null : id(row.materialId, '物料编号'),
     materialName: optional(row.materialName, '物料名称'),
     materialType: str(row.materialType, '物料类型'),
     materialTypeLabel: str(row.materialTypeLabel, '物料类型名称'),
     effectiveDate: str(row.effectiveDate, '生效日'),
-    unitPriceYuanPerTon: decimalStr(row.unitPriceYuanPerTon, '铜价'),
+    unitPriceYuanPerTon: decimalStr(row.unitPriceYuanPerTon, '单价'),
     affectedFrom: str(row.affectedFrom, '影响起始日'),
     affectedTo: nullableStr(row.affectedTo, '影响终止日'),
     supersedesPriceId: row.supersedesPriceId == null
@@ -2870,7 +2937,7 @@ export const api = {
     if (query.pageSize !== undefined) params.set('pageSize', String(query.pageSize));
     return requestApi(`/api/v1/costing/stock-ledger?${params.toString()}`, mapCostLedgerPage, {signal});
   },
-  /** 铜原材料单价列表；includeHistory 为真时连被更正过的旧价一起给。 */
+  /** 物料单价列表（只含具体物料的价）；includeHistory 为真时连被同日重录替换的旧价一起给。 */
   materialPrices: (query: MaterialPriceQuery = {}, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.materialType) params.set('materialType', query.materialType);
@@ -2913,8 +2980,17 @@ export const api = {
   }, signal?: AbortSignal) =>
     requestApi('/api/v1/costing/recalculations', mapCostRecalcReceipt, {method: 'POST', body, signal}),
   /** S2-K06 运行详情。没有运行列表接口，只能按运行号查。 */
+  /** S2-K10 历次核算列表：谁、何时、为什么、算进多少。 */
+  costingRuns: (limit = 20, signal?: AbortSignal) =>
+    requestApi(`/api/v1/costing/runs?limit=${limit}`, mapCostRunList, {signal}),
   costingRun: (costRunId: string, signal?: AbortSignal) =>
     requestApi(`/api/v1/costing/runs/${encodeURIComponent(costRunId)}`, mapCostRunDetail, {signal}),
+  /**
+   * S2-K09 账龄。页面一打开就要问一次，因为「账旧了」是被后来的录入造成的，
+   * 不在任何一次保存动作里——只靠保存时弹提示，换个人登录就再也看不到。
+   */
+  costingStaleness: (signal?: AbortSignal) =>
+    requestApi('/api/v1/costing/staleness', mapCostStaleness, {signal}),
   /** S2-K08 车间一能源去向。不传批次时看最近一次已提交的核算，与库存、订单同口径。 */
   costingEnergyPool: (costRunId?: string | null, signal?: AbortSignal) =>
     requestApi(`/api/v1/costing/energy-pool${costRunId ? `?costRunId=${encodeURIComponent(costRunId)}` : ''}`,

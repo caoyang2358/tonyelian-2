@@ -105,14 +105,69 @@
  * 时间范围拆成「日期 + 整点」两段。
  *
  * datetime-local 的日历弹层选完日期不会自己收起，得点别处才消失，而且允许敲出
- * 08:30 这种非整点值到后端被拒。精度只到整点，就交给两个原生控件各选各的：
- * 选完即生效、即收起，非法值也产生不了。
+ * 08:30 这种非整点值到后端被拒。精度只到整点，就拆成日期 + 整点两个控件：
+ * 日期用原生 input（要系统的日历），整点用自己的面板（见下），非法值产生不了。
  */
 .en-moment { display: flex; gap: 6px; }
 .en-moment input[type="date"] { flex: 1 1 auto; min-width: 116px; }
-.en-moment select { flex: 0 0 78px; }
 /* 日期与小时并排，比普通字段宽，别让工具栏把它压回到一半。 */
 .en-field-moment { min-width: 208px; }
+
+/*
+ * 整点选择：自己绘制的面板，不用原生 select。
+ *
+ * 24 个选项的原生弹层由系统绘制，位置不归页面管：筛选栏靠近页头时它向上弹，
+ * 一路盖住标题和筛选栏本身（2026-12-08 实拍）。整点这种 4 列 6 行就能排完的内容
+ * 也不该占那么高——固定 216px 宽、4 列，贴着按钮下沿展开，下方不够就向上翻。
+ */
+.en-hour { position: relative; display: inline-flex; flex: 0 0 78px; }
+.en-hour-button {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #dfe6df;
+  border-radius: 7px;
+  background: #fff;
+  color: #253b33;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.en-hour-button:hover { border-color: #b9cfc2; }
+.en-hour-button:focus-visible { border-color: #8db9a2; outline: none; }
+.en-hour-button[aria-expanded="true"] { border-color: #8db9a2; }
+.en-hour-pop {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  width: 216px;
+  padding: 8px;
+  /* 窗口特别矮时（放大浏览器、小屏）最多占满可视区，别被底部截掉半个面板。 */
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid #dfe6df;
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(28, 59, 44, 0.14);
+}
+.en-hour-pop-up { top: auto; bottom: calc(100% + 4px); }
+.en-hour-option {
+  padding: 6px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #3d5249;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.en-hour-option:hover { background: #eef5f0; }
+.en-hour-option:focus-visible { outline: 2px solid #8db9a2; outline-offset: -2px; }
+.en-hour-option-current { background: #e3f0e8; color: #1d6b47; font-weight: 600; }
 
 .en-field-wide { grid-column: 1 / -1; }
 .en-field-error { color: #b23b3b; font-size: 12px; font-style: normal; }
@@ -186,7 +241,15 @@
  * 待补算常驻待办。与普通提示区分开：它比「刚才做了什么」多一层结构（标题 + 说明 + 逐项），
  * 所以改成纵向，并用琥珀色提示「有事没做」，而不是绿色「已完成」。
  */
-.en-notice.en-pending {
+/*
+ * 待补算常驻待办。与普通提示区分开：它比「刚才做了什么」多一层结构（标题 + 说明 + 逐项），
+ * 所以改成纵向，并用琥珀色提示「有事没做」，而不是绿色「已完成」。
+ *
+ * 选择器带 main[data-system="2"] 是被迫的：workspace.css 里有一条
+ * `main[data-system="2"] .en-notice`（特异性 0,2,1）把系统二的提示条统一染成淡蓝，
+ * 只写 .en-notice.en-pending（0,2,0）会被它盖掉——待办看起来跟「一切正常」一个颜色。
+ */
+main[data-system="2"] .en-notice.en-pending {
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
@@ -220,6 +283,95 @@
   font-size: 12.5px;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+/*
+ * 账龄条（S2-K07）。与「待补算」的琥珀色分一档：待补算是「有一件事没做」，
+ * 账龄是「你以为账是对的，但它不是」——后者更沉一档，且常驻在页首，不跟页签走。
+ * 前缀同待补算：不盖住 workspace.css 里那条蓝色 .en-notice 就会失去语义。
+ */
+main[data-system="2"] .en-notice.en-stale {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  background: #fbf1e6;
+  border-color: #e6cda9;
+  color: #6b4a17;
+}
+
+.en-stale-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* 按钮靠右：它是这一条的出口，不该夹在正文中间被当成一个词。 */
+.en-stale-head > .button { margin-left: auto; align-self: center; }
+
+.en-stale-lede { font-size: 12.5px; }
+
+.en-stale-list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.en-stale-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(107, 74, 23, 0.25);
+}
+
+.en-stale-form label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.en-stale-form label > span { flex: 0 0 72px; }
+
+/* costing.css 里已有同名规则，但那条只在成本视图的样式表里；本组件只加载 energy.css，
+   所以这里自带一份，避免必填星号在页首退化成普通文字。 */
+.en-stale-form .en-req { margin-left: 2px; color: #c0392b; }
+
+.en-stale-form input {
+  flex: 1;
+  min-height: 31px;
+  padding: 5px 9px;
+  border: 1px solid #e2d2b6;
+  border-radius: 6px;
+  background: #fffdf9;
+  color: inherit;
+  font-size: 12.5px;
+}
+
+.en-stale-form input:focus { outline: 2px solid #d9b981; outline-offset: -1px; }
+
+.en-stale-error { margin: 0; color: #9c3a2c; font-size: 12px; }
+
+.en-stale-actions { display: flex; gap: 8px; }
+
+/* 重算完成后是一次「已处理」的告知，不是待办，用绿色，且给一个能关掉的动作。 */
+main[data-system="2"] .en-notice.en-stale-done {
+  background: #eef6f1;
+  border-color: #cfe4d7;
+  color: #245a43;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+/* 改了材料价但账不受影响：蓝色中性说明，避免被当成又一条待办。 */
+main[data-system="2"] .en-notice.en-stale-ignored {
+  background: #eef3f8;
+  border-color: #cfdde9;
+  color: #2f4a63;
+  flex-wrap: wrap;
 }
 
 /* ---------------------------------------------------------------- 表格 */
@@ -787,13 +939,21 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 「其中」不另占一行账目：缩进在所属金额下方，灰色小字，读作脚注而不是第二个分项。 */
+/* 差额披露：几行相加与成本合计差多少、为什么差，紧跟在小计下面，读作脚注。 */
 .en-composition-note {
   margin: -3px 0 0;
   padding-left: 12px;
   color: #8d9a93;
   font-size: 11.5px;
   line-height: 1.6;
+}
+
+/* 金额只到能追溯的部分时，就地标在标签后，不另开一行账目。 */
+.en-composition-flag {
+  margin-left: 6px;
+  color: #97a49d;
+  font-size: 11px;
+  font-style: normal;
 }
 
 /* 结论之下只留一行产量依据：和金额同一张卡里，用细线隔开，读作单据的落款行而不是表格。 */
@@ -929,3 +1089,74 @@
 .en-todo-cta { margin-top: 11px; }
 
 
+
+/*
+ * 库存价值页顶那两条横线（2026-12-09）。
+ *
+ * 页头自带一条底边线，.en-run-tools 又在折叠标题上方画了一条 border-top，
+ * 两条平行线中间只夹着一行「按参考铜价估算库存」，看着像多画了一道。
+ * 折叠区不必再自画分隔线——页头那条已经把它和上面的页签分开，间距交给
+ * .en-cost 的上内边距即可。
+ *
+ * 这里带 main[data-system="2"] 前缀：.en-run-tools 的基础样式在共享的
+ * workspace.css 里，前缀保证这条覆盖压得住，不改共享文件本身。
+ */
+main[data-system="2"] .en-run-tools {
+  margin-top: 0;
+  padding: 0 0 10px;
+  border-top: 0;
+}
+
+main[data-system="2"] .en-run-tools summary { padding-bottom: 10px; }
+
+/* ---------------------------------------------------- 抽屉金额并排（2026-12-09）
+ * 库存价值抽屉里，「按物料价估值」与「实际成本」并排：前者是主角（这一页问的是值多少），
+ * 后者小一号字号、且用分隔线隔开而不是加减号——两者口径不同，相减得不出盈亏。
+ */
+.en-summary-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 0 20px;
+  align-items: start;
+}
+
+/* 右格只做左格的分隔：一条竖虚线，位置与左格金额基线对齐。 */
+.en-summary-cell-result {
+  padding-left: 20px;
+  border-left: 1px dashed #e0e8dd;
+}
+
+.en-summary-amount-sub { font-size: 23px; font-weight: 500; }
+.en-summary-line-tight { margin-top: 5px; font-size: 12px; line-height: 1.55; }
+
+.en-table-statement tfoot th,
+.en-table-statement tfoot td {
+  padding: 9px 8px;
+  border-top: 1px solid #e6ece3;
+  color: #42544c;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 历次核算列表里的「重算原因」：可能很长，限宽截断并保留 title，别把表格撑到横向滚动。 */
+.en-run-reason {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #5a6a61;
+  font-size: 12px;
+}
+
+/* 能源价格页底部的「核算记录」折叠区：与明细表同一节律，上方加一条分隔线，
+   让它与价格列表分开，但不抢价格本身的位置。 */
+.en-runs-fold {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.en-runs-fold > summary { padding: 12px 2px; }
+
+/* 折叠区里的历史核算区不再画自己的顶线与标题，外层 summary 已经是标题了。 */
+.en-runs-fold .en-run-lookup { border-top: 0; margin-top: 0; padding-top: 0; }
+.en-runs-fold .en-run-form-head { display: none; }
