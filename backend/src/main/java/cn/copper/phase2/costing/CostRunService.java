@@ -48,7 +48,7 @@ public class CostRunService {
     public Map<String, Object> recalculate(Map<String, Object> body) {
         String requestId = text(body, "requestId");
         String operator = requiredText(body, "operatorName", "经办人为必填项。");
-        String reason = requiredText(body, "reason", "补算必须写明原因，便于追溯这次为什么重算。");
+        String reason = requiredText(body, "reason", "必须填写重算原因，以便追溯本次重算的依据。");
         if (operator.length() > 100) {
             throw BusinessException.invalid("operatorName", "经办人不得超过 100 个字符。");
         }
@@ -76,6 +76,61 @@ public class CostRunService {
         long runId = repo.insertRun(previous == null ? null : previous.costRunId(), CostModels.RUN_RUNNING,
                 CostModels.TRIGGER_MANUAL, affected, snapshot, null, reason, operator);
 
+        // 从这里到 finishRun 之间是多表写入（分摊行 → 成本流水 → 订单计费项 → 订单状态）。
+        // 原先没有事务也没有兜底：中途任何一步抛异常，前几步已经落库，运行会永远停在 RUNNING，
+        // 留下半批数据；而页面上「当前成本」只认 COMPLETED/INCOMPLETE，于是这条脏记录
+        // 既不出现在结果里、也没人知道该清掉。
+        //
+        // 这里不套 @Transactional 是刻意的：整批可能几千行，长事务会长时间占锁，
+        // 而重算并不要求原子性——只要失败时能自证失败即可。所以改成「失败时标记 + 清尾」：
+        // 已经把状态写成 RUNNING，就一定能改写成 FAILED 并删掉本次写入的行。
+        try {
+            return persistBody(runId, previous, scope, prepared, affected, snapshot, body);
+        } catch (RuntimeException failure) {
+            abortRun(runId, failure);
+            throw failure;
+        }
+    }
+
+    /**
+     * 失败收尾：删掉本次运行写入的行，把运行标为 FAILED 并写明原因。
+     *
+     * <p>先删子表再改状态：删是「这次没算成」，状态是「留个痕迹说明为什么」。
+     * 删不到（例如连接已断）也继续改状态，至少让人能在列表里看到失败的那一条。</p>
+     */
+    private void abortRun(long runId, RuntimeException failure) {
+        LOG.error("核算失败，回滚本次写入：costRunId={}", runId, failure);
+        // 抽成静态方法只为可直接测：这里的顺序与「清理失败不盖住原始错误」两条
+        // 都是靠出错时才暴露的，不测就等于没写。
+        rollbackRun(repo, runId, failure);
+    }
+
+    /**
+     * 一次失败收尾的完整动作：撤销本次结果 → 标记失败。包内可见，供测试直接调用。
+     *
+     * <p>两件事各用各的 try：删数据失败不能连带跳过「标记失败」。否则一条没有结果的运行
+     * 会永远停在 {@code RUNNING}，页面既不显示它、也没人知道要清。删不掉时至少让它在
+     * 列表里显示为失败，人工好找。</p>
+     */
+    static void rollbackRun(CostRepository repo, long runId, RuntimeException failure) {
+        try {
+            repo.deleteRunResults(runId);
+        } catch (RuntimeException cleanupFailure) {
+            LOG.error("核算失败后撤销写入未完成，本次残留数据需人工清理：costRunId={}", runId, cleanupFailure);
+        }
+        try {
+            repo.finishRun(runId, CostModels.RUN_FAILED,
+                    List.of(CostModels.missing(CostModels.CODE_INTERNAL_ERROR)));
+        } catch (RuntimeException markFailure) {
+            LOG.error("核算失败后标记状态也失败：costRunId={}", runId, markFailure);
+        }
+    }
+
+    private Map<String, Object> persistBody(long runId, CostRepository.RunRow previous,
+                                            ScopeRequest scope, Prepared prepared,
+                                            Map<String, Object> affected,
+                                            Map<String, Object> snapshot,
+                                            Map<String, Object> body) {
         // 分摊必须先落库：成本引擎的铜杆、铜丝入库成本都要用它的金额。
         // 分摊行挂在本次运行下，所以顺序只能是「先开运行 → 写分摊 → 再回放成本」。
         LocalDate energyFrom = prepared.scope.from() == null
@@ -117,7 +172,22 @@ public class CostRunService {
         }
 
         List<String> missing = new ArrayList<>(outcome.missingItems());
-        Set<Long> uncovered = repo.ordersWithUncoveredDirectOutput(runId);
+        // 只判定本次真的算了成本的订单：收窄到空范围的重算不该把别的订单判成「算不全」。
+        // 「算了」包括两种落点——写出计费项的订单，以及成了成本计算依据的订单
+        // （外购成品若走公共池，订单本身可能一条计费项都没有，但它的成本确实进了台账）。
+        // 只数计费项会漏掉后者，于是又把它判成未覆盖。
+        Set<Long> touchedOrders = new LinkedHashSet<>();
+        outcome.orders().forEach(draft -> touchedOrders.add(draft.orderId()));
+        outcome.materials().forEach(material -> material.ledger().stream()
+                .map(CostEngine.LedgerDraft::orderId)
+                .filter(java.util.Objects::nonNull)
+                .forEach(touchedOrders::add));
+        // 本次一张订单都没碰（例如收窄到一个不存在的物料）：那就没有「未覆盖」可言，
+        // 不去问库，也不改任何订单的状态。空集合若照常下传，仓储会把它当成「不限订单」
+        // 而按全库判定，反而把所有订单判成算不全——这正是 2026-12-09 自检抓到的缺陷。
+        Set<Long> uncovered = touchedOrders.isEmpty()
+                ? Set.of()
+                : repo.ordersWithUncoveredDirectOutput(runId, touchedOrders);
         if (!uncovered.isEmpty()) {
             missing.add(CostModels.CODE_DIRECT_OUTPUT_COST_NOT_COVERED);
         }
@@ -145,8 +215,8 @@ public class CostRunService {
         receipt.put("energyAllocationRows", allocationRows);
         receipt.put("sourceRevisionChecked", !revisionRequested ? null : Boolean.FALSE);
         receipt.put("note", revisionRequested
-                ? "本版没有来源修订号，无法核对「计算期间来源是否变化」；结果按读取时刻的事实计算，已在缺项中标明。"
-                : "同步补算：结果已提交，可直接查询。");
+                ? "上游数据无修订标识，无法确认核算期间数据是否发生变更；已在下方缺失项中标注。"
+                : "核算已完成，可查看核算结果。");
         return receipt;
     }
 
@@ -167,6 +237,49 @@ public class CostRunService {
         }
         completeByOrder.forEach((orderId, complete) ->
                 repo.updateAccountingState(orderId, complete ? "COMPLETED" : "INCOMPLETE"));
+    }
+
+    /**
+     * 核算运行列表（S2-K10）：回答「这份账是谁、什么时候、为什么算的」。
+     *
+     * <p>页面上另有账龄条回答「现在这版还作不作数」，两者分工不同：账龄条只有一行结论，
+     * 这里给出全部历次，供追查「12-08 那版为什么和上一版不一样」。每次重算必留一条，
+     * 失败的那次也留（状态 FAILED，附原因），因为它解释了「为什么账停在这一版」。</p>
+     *
+     * <p>没有分页：核算按人触发，一天不会几十次；给 limit 上限就够，也免得为翻页再写一套。</p>
+     */
+    public Map<String, Object> runs(Integer limit) {
+        int size = limit == null ? 20 : Math.max(1, Math.min(limit, 100));
+        // 「当前使用的是哪一版」必须由同一套发布规则给出（latestPublishedRun 已排除空运行），
+        // 否则列表第一行高亮的可能是一次什么都没算的空跑。
+        Long useRunId = repo.latestPublishedRun().map(CostRepository.RunRow::costRunId).orElse(null);
+        List<Map<String, Object>> items = repo.recentRuns(size).stream().map(row -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("costRunId", row.costRunId());
+            item.put("previousCostRunId", row.previousCostRunId());
+            item.put("status", row.status());
+            item.put("triggerType", row.triggerType());
+            item.put("reason", row.reason());
+            item.put("operatorName", row.operatorName());
+            item.put("requestedAt", row.requestedAt());
+            item.put("completedAt", row.completedAt());
+            CostRepository.RunSummary summary = repo.runSummary(row.costRunId());
+            // 金额只给已完成的：执行中的那次还没有数，给 0 会被读成「算出零成本」。
+            item.put("ledgerRows", summary.ledgerRows());
+            item.put("costDeltaYuan", row.completedAt() == null ? null : summary.costDeltaYuan());
+            // 一行都没写出来的运行（收窄到空范围）状态仍是 COMPLETED，列在列表里会被读成
+            // 「一次成功的核算，算出 ¥0」。标出来，并且让页面知道它不是当前使用的那一版。
+            item.put("emptyRun", summary.ledgerRows() == 0 && summary.orderItemCount() == 0);
+            item.put("inUse", useRunId != null && useRunId == row.costRunId());
+            return item;
+        }).toList();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("items", items);
+        // latestRunId 保持「最新那条记录」，inUseRunId 才是「当前账用的是哪一版」。
+        // 两者不同时，说明最近一次重算没有产出结果，页面要照实说。
+        data.put("latestRunId", items.isEmpty() ? null : items.get(0).get("costRunId"));
+        data.put("inUseRunId", useRunId);
+        return data;
     }
 
     public Map<String, Object> run(long costRunId) {
@@ -274,12 +387,124 @@ public class CostRunService {
             materialSnapshot.add(item);
         }
         snapshot.put("materials", materialSnapshot);
+        snapshot.put("restoredCost", restoredCost(outcome));
+        snapshot.put("costOrigin", costOrigin(outcome));
+        snapshot.put("workshop1EnergyPool", energyPool(outcome));
         return snapshot;
+    }
+
+    /**
+     * 订单成本的来源构成快照：自产材料、自产能源、外购成品、其他各承担多少。
+     *
+     * <p>与「其中：车间一能源」同样放快照而不进 {@code p2_order_cost_item}：这些数
+     * 已经包含在成本项金额里，单列成行会被当成本项再加一遍。放快照还能让口径随批次固化。</p>
+     */
+    private static Map<String, Object> costOrigin(CostEngine.Outcome outcome) {
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("code", CostModels.COST_ORIGIN_RULE);
+        rule.put("version", CostModels.RULE_VERSION);
+        rule.put("basis", "自产按投入材料与能源计价，外购成品按采购价计价、不摊生产能耗；"
+                + "混合来源按库存数量比例拆分");
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (CostEngine.OrderDraft draft : outcome.orders()) {
+            CostEngine.CostOrigin origin = draft.origin();
+            if (origin == null) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("sourceKey", draft.sourceKey());
+            item.put("orderId", draft.orderId());
+            item.put("selfMaterialYuan", CostModels.money(origin.selfMaterialYuan()));
+            item.put("selfEnergyYuan", CostModels.money(origin.selfEnergyYuan()));
+            item.put("purchasedYuan", CostModels.money(origin.purchasedYuan()));
+            item.put("otherYuan", CostModels.money(origin.otherYuan()));
+            item.put("complete", origin.complete());
+            item.put("missingItems", origin.missingItems());
+            items.add(item);
+        }
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("rule", rule);
+        block.put("items", items);
+        return block;
+    }
+
+    /**
+     * 车间一能源池的去向快照：投入的一笔钱落在哪个去向，随批次一起固化。
+     *
+     * <p>写进快照而不是去查分摊表反推：分摊表记的是「这笔能源摊给了哪次入库」，
+     * 回答不了「后来这笔能源进了订单还是还在库存」。答案只有走完成本链的人知道，
+     * 而走链的正是这个引擎——由它当场写下来，比事后任何人再算一遍都可靠。</p>
+     */
+    private static Map<String, Object> energyPool(CostEngine.Outcome outcome) {
+        CostEngine.EnergyPool pool = outcome.energyPool();
+        if (pool == null) {
+            return null;
+        }
+        Map<String, Object> block = new LinkedHashMap<>();
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("code", CostModels.RESTORED_WORKSHOP1_ENERGY);
+        rule.put("version", CostModels.RESTORE_RULE_VERSION);
+        block.put("rule", rule);
+        block.put("investedYuan", CostModels.money(pool.investedYuan()));
+        block.put("toOrdersYuan", CostModels.money(pool.toOrdersYuan()));
+        block.put("inRodStockYuan", CostModels.money(pool.inRodStockYuan()));
+        block.put("inWireStockYuan", CostModels.money(pool.inWireStockYuan()));
+        block.put("inProgressYuan", CostModels.money(pool.inProgressYuan()));
+        block.put("differenceYuan", CostModels.money(pool.differenceYuan()));
+        block.put("complete", pool.complete());
+        block.put("missingItems", pool.missingItems());
+        return block;
+    }
+
+    /**
+     * 订单成本项里「其中：车间一能源」的还原额。
+     *
+     * <p>写进核算批次的输入快照而不是订单计费项表：它不是一个独立的成本项，
+     * 写进 {@code p2_order_cost_item} 会被当成一笔费用再加一遍。放在这里还有两个好处：
+     * 规则与版本随之固化（明年换算法时旧批次仍能自述），并且不改表结构。</p>
+     */
+    private static Map<String, Object> restoredCost(CostEngine.Outcome outcome) {
+        Map<String, Object> rule = new LinkedHashMap<>();
+        rule.put("code", CostModels.RESTORE_RULE_ENERGY_IN_MATERIAL);
+        rule.put("version", CostModels.RESTORE_RULE_VERSION);
+        rule.put("basis", "车间一能源按各次合格量摊入铜杆入库成本，随后按加权平均随领用、成品归属进入订单");
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (CostEngine.OrderDraft draft : outcome.orders()) {
+            CostEngine.RestoredCost restored = draft.restored();
+            if (restored == null) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("sourceKey", draft.sourceKey());
+            item.put("orderId", draft.orderId());
+            item.put("code", restored.code());
+            item.put("energyYuan", CostModels.money(restored.amountYuan()));
+            item.put("complete", restored.complete());
+            item.put("missingItems", restored.missingItems());
+            items.add(item);
+        }
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("rule", rule);
+        block.put("items", items);
+        return block;
     }
 
     private Prepared prepare(ScopeRequest request) {
         CostRepository.Scope scope = narrow(request);
         List<CostRepository.MovementRow> movementRows = repo.movements(scope);
+
+        // 范围收窄到一笔都没有：直接拒绝，别让它跑成一次「状态 COMPLETED、结果 0 行」的空运行。
+        // 为什么不让它跑完：那种运行会进核算记录、也可能被当成当前账，页面要么显示「已完成但成本为空」，
+        // 要么要额外解释「这次没算东西」。缺项、状态、页面提示都是为了描述真实算出来的账，
+        // 而不是为了描述一次「什么也没算」的点击。只在收窄时判：不传范围的全量重算不受影响。
+        boolean narrowed = !request.materialIds().isEmpty() || request.from() != null
+                || request.to() != null || !request.sourceReferences().isEmpty();
+        if (narrowed && movementRows.isEmpty()) {
+            throw BusinessException.invalid("requestedScope",
+                    "按给定范围找不到任何库存流水，无需重算；如需全量重算请不要传范围。");
+        }
 
         List<CostEngine.Movement> movements = movementRows.stream()
                 .map(row -> new CostEngine.Movement(row.movementId(), row.materialId(), row.orderId(),

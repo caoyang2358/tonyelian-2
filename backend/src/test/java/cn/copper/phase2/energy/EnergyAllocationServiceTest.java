@@ -9,6 +9,7 @@ import cn.copper.phase2.energy.EnergyAllocationModels.WorkshopDayAllocation;
 import cn.copper.phase2.energy.EnergyModels.PriceMatch;
 import cn.copper.phase2.energy.EnergySourceRepository.DayReading;
 import cn.copper.phase2.energy.EnergySourceRepository.MeterRow;
+import cn.copper.phase2.energy.EnergyAllocationModels.MeterReadingTrace;
 import cn.copper.phase2.energy.EnergySourceRepository.OrderAttribution;
 import cn.copper.phase2.energy.EnergySourceRepository.OutputFact;
 import cn.copper.phase2.energy.EnergySourceRepository.WorkshopRow;
@@ -147,9 +148,20 @@ class EnergyAllocationServiceTest {
         assertEquals("300.000000", electricityRow.publicConsumption());
         assertEquals("0.000000", electricityRow.difference());
 
+        // 金额也要平：用量对得上、钱对不上，最后进台账的却是钱。
+        assertEquals("1000.00", electricityRow.sourceAmountYuan());
+        assertEquals("700.00", electricityRow.allocatedAmountYuan());
+        assertEquals("300.00", electricityRow.publicAmountYuan());
+        assertEquals("0.00", electricityRow.amountDifferenceYuan());
+
+        // 规则要能自述来历：按订单归属量分，余额进公共份额，且带版本号。
+        assertEquals("ORDER_ATTRIBUTED_WEIGHT", result.allocationRule().code());
+        assertEquals(1, result.allocationRule().version());
+        assertEquals("订单归属量", result.allocationRule().params().get("分子"));
+
         // 来源齐全但当日录全未确认，仍然不能说「等核算运行」——那是依据确定的说法。
         assertEquals(EnergyAllocationModels.STATUS_PENDING_INPUT, result.status());
-        assertTrue(result.statusNote().contains("尚未确定"));
+        assertTrue(result.statusNote().contains("尚不完整"));
         assertNull(result.costRun().costRunId());
         assertTrue(result.missingItems().stream()
                 .anyMatch(item -> EnergyAllocationModels.CODE_COST_RUN_MISSING.equals(item.code())));
@@ -194,12 +206,15 @@ class EnergyAllocationServiceTest {
         when(repository.orderAttributions(anyLong(), any())).thenReturn(List.of(
                 new OrderAttribution(7L, "DEMO-R-7", new BigDecimal("10.000"))));
         when(allocationRepository.currentByDay(2L, DAY)).thenReturn(Optional.of(
-                new EnergyAllocationRepository.PersistedRun(19L, 6, new BigDecimal("3910.00"))));
+                new EnergyAllocationRepository.PersistedRun(19L, 6, new BigDecimal("3910.00"), 1L, "COMPLETED")));
 
         WorkshopDayAllocation result = service(false).dayAllocation("2", "2026-11-10");
 
         assertEquals(EnergyAllocationModels.STATUS_ALLOCATED, result.status());
         assertTrue(result.statusNote().contains("19"));
+        // 批次要指着这一天实际落下的分摊行，而不是全库最近一次运行。
+        assertEquals("19", result.costRun().costRunId());
+        assertEquals("COMPLETED", result.costRun().status());
         assertTrue(result.missingItems().stream()
                 .noneMatch(item -> "ALLOCATION_NOT_PERSISTED".equals(item.code())));
         assertTrue(result.missingItems().stream()
@@ -317,8 +332,10 @@ class EnergyAllocationServiceTest {
 
         WorkshopDayAllocation result = service(true).dayAllocation("2", "2026-11-10");
 
-        assertEquals("9", result.costRun().costRunId());
-        assertEquals("INCOMPLETE", result.costRun().status());
+        // 全库跑过 #9（未完成），但这一天没落下分摊行：抽屉上的批次必须报「未核算」，
+        // 不能借用别的运行号——否则会出现「第 9 次 · 进行中」配「暂不可用」的矛盾。
+        assertNull(result.costRun().costRunId());
+        assertEquals("NOT_RUN", result.costRun().status());
         List<String> codes = result.missingItems().stream().map(MissingItem::code).toList();
         assertTrue(codes.contains("ALLOCATION_NOT_PERSISTED"), codes.toString());
         assertFalse(codes.contains(EnergyAllocationModels.CODE_COST_RUN_MISSING), codes.toString());
@@ -327,6 +344,74 @@ class EnergyAllocationServiceTest {
     private static DayReading reading(long sensorId, String consumption) {
         return new DayReading(sensorId, DAY, new BigDecimal(consumption), "GOOD",
                 OffsetDateTime.now(ZONE));
+    }
+
+    /**
+     * 抽屉里的「起 → 止」必须能对出用量：止码 − 起码 = 用量。
+     *
+     * 工业现场对账时只报「用了多少度」是说不清的，要能指出从哪一笔读到哪一笔。
+     */
+    @Test
+    void 单表当天给出起止表码且差额等于用量() {
+        when(repository.workshop(2L)).thenReturn(Optional.of(wireWorkshop));
+        when(repository.outputFacts(anyLong(), any(), any())).thenReturn(List.of(
+                new OutputFact(DAY, "QUALIFIED_OUTPUT", new BigDecimal("10.000"))));
+        when(repository.orderAttributions(2L, DAY)).thenReturn(List.of(
+                new OrderAttribution(1L, "SO-2026-001", new BigDecimal("10.000"))));
+
+        MeterRow electricity = new MeterRow(11L, "EM-01", "车间二电总表", "ELECTRICITY");
+        when(repository.meters(2L, "ELECTRICITY")).thenReturn(List.of(electricity));
+        when(repository.dayReadings(any(), any(), any())).thenReturn(List.of(
+                new DayReading(11L, DAY, new BigDecimal("500.000000"), "GOOD",
+                        OffsetDateTime.now(ZONE),
+                        new cn.copper.phase2.energy.EnergySourceRepository.MeterSpan(new BigDecimal("10000.000000"), new BigDecimal("10500.000000"),
+                                BigDecimal.ONE, 1))));
+        when(priceRepository.matchPrice("ELECTRICITY", 2L, DAY)).thenReturn(Optional.of(
+                new PriceMatch("1", EnergyModels.SCOPE_WORKSHOP, DAY, "元/kWh", "1.0000000000", 3L)));
+
+        WorkshopDayAllocation result = service(true).dayAllocation("2", "2026-11-10");
+
+        EnergyDaySource source = result.sources().stream()
+                .filter(item -> item.energyType().equals("ELECTRICITY")).findFirst().orElseThrow();
+        MeterReadingTrace span = source.meterSpan();
+        assertNotNull(span, "单表当天应带回起止表码");
+        assertEquals(0, new BigDecimal(source.consumption()).compareTo(
+                new BigDecimal(span.endCode()).subtract(new BigDecimal(span.startCode()))
+                        .multiply(new BigDecimal(span.multiplier()))),
+                "止码 − 起码 × 倍率 应当正好等于用量");
+        assertEquals("10000.000000", span.startCode(), "表码按六位小数下发，不吃浮点误差");
+        assertEquals(1, span.segments());
+    }
+
+    /** 多表并行计量时起止码分属不同的表，相减没有意义，宁可不给。 */
+    @Test
+    void 多表车间不给起止表码() {
+        when(repository.workshop(2L)).thenReturn(Optional.of(wireWorkshop));
+        when(repository.outputFacts(anyLong(), any(), any())).thenReturn(List.of(
+                new OutputFact(DAY, "QUALIFIED_OUTPUT", new BigDecimal("10.000"))));
+        when(repository.orderAttributions(2L, DAY)).thenReturn(List.of(
+                new OrderAttribution(1L, "SO-2026-001", new BigDecimal("10.000"))));
+
+        MeterRow first = new MeterRow(11L, "EM-01", "车间二电总表A", "ELECTRICITY");
+        MeterRow second = new MeterRow(12L, "EM-02", "车间二电总表B", "ELECTRICITY");
+        when(repository.meters(2L, "ELECTRICITY")).thenReturn(List.of(first, second));
+        when(repository.dayReadings(any(), any(), any())).thenReturn(List.of(
+                new DayReading(11L, DAY, new BigDecimal("300.000000"), "GOOD",
+                        OffsetDateTime.now(ZONE),
+                        new cn.copper.phase2.energy.EnergySourceRepository.MeterSpan(new BigDecimal("100.000000"), new BigDecimal("400.000000"),
+                                BigDecimal.ONE, 1)),
+                new DayReading(12L, DAY, new BigDecimal("200.000000"), "GOOD",
+                        OffsetDateTime.now(ZONE),
+                        new cn.copper.phase2.energy.EnergySourceRepository.MeterSpan(new BigDecimal("900.000000"), new BigDecimal("1100.000000"),
+                                BigDecimal.ONE, 1))));
+        when(priceRepository.matchPrice("ELECTRICITY", 2L, DAY)).thenReturn(Optional.of(
+                new PriceMatch("1", EnergyModels.SCOPE_WORKSHOP, DAY, "元/kWh", "1.0000000000", 3L)));
+
+        EnergyDaySource source = service(true).dayAllocation("2", "2026-11-10").sources().stream()
+                .filter(item -> item.energyType().equals("ELECTRICITY")).findFirst().orElseThrow();
+
+        assertNull(source.meterSpan(), "两块表各自的起止码不能拼成一组");
+        assertEquals(0, new BigDecimal("500.000000").compareTo(new BigDecimal(source.consumption())));
     }
 
     private static String allocated(AllocationShare share, String energyType) {

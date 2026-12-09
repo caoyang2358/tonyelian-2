@@ -75,11 +75,29 @@ test('新增结果解析受影响范围，结束日为空表示一直生效', ()
     effectiveDate: '2027-02-01', unitCode: 'kWh', unitPriceYuanPerUnit: '1.1000000000',
     costRunId: null,
     affectedScope: {from: '2027-02-01', to: null, workshopIds: ['2']},
+    status: 'PENDING',
   });
   assert.equal(result.priceId, '9202');
   assert.equal(result.affectedScope.to, null);
   assert.deepEqual(result.affectedScope.workshopIds, ['2']);
   assert.equal(result.costRunId, null);
+  assert.equal(result.status, 'PENDING');
+});
+
+test('新增结果的核算状态只有待补算与未涉及核算区间，其他值不放过', () => {
+  const base = {
+    priceId: 9202, version: 0, energyType: 'ELECTRICITY', workshopId: '2', scope: 'WORKSHOP',
+    effectiveDate: '2027-02-01', unitCode: 'kWh', unitPriceYuanPerUnit: '1.1000000000',
+    costRunId: null, affectedScope: {from: '2027-02-01', to: null, workshopIds: ['2']},
+  };
+  assert.equal(
+    mapEnergyPriceWriteResult({...base, status: 'NOT_APPLICABLE'}).status,
+    'NOT_APPLICABLE',
+  );
+  assert.throws(
+    () => mapEnergyPriceWriteResult({...base, status: 'DONE'}),
+    (error: unknown) => error instanceof ApiError && error.code === 'INVALID_RESPONSE',
+  );
 });
 
 test('更正结果保留原价格与新价格的替代关系', () => {

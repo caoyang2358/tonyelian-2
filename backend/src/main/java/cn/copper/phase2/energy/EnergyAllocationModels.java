@@ -84,7 +84,19 @@ public final class EnergyAllocationModels {
             OffsetDateTime refreshTime,
             PriceSnapshot price,
             String amountYuan,
+            /** 用量在表计上的取数位置：起表码、止表码、倍率、是否换过表。没有读数来路时为 null。 */
+            MeterReadingTrace meterSpan,
             List<MissingItem> missingItems) {}
+
+    /**
+     * 一段用量在表计上的取数位置。
+     *
+     * <p>表码一律按字符串下发：它是六位小数的计数，走 JSON 数字会被前端按浮点解析，
+     * 位数一多就丢精度，而对账时差一位就是差一笔。</p>
+     *
+     * @param segments 大于 1 表示期间换过表，用量是几块表分段相减后累加的
+     */
+    public record MeterReadingTrace(String startCode, String endCode, String multiplier, int segments) {}
 
     /**
      * 分摊分母。
@@ -117,6 +129,9 @@ public final class EnergyAllocationModels {
     /**
      * 合计校验：源总量 = 各订单份额 + 公共份额。三项都算得出来时才给差值，
      * 否则留 null——用缺测数据算出的「差 0」比不给更糟。
+     *
+     * <p>用量与金额两维都要平。只核用量会出现「吨数对得上、钱对不上」却没人发现的情况，
+     * 而金额才是最后进成本台账的那个数。金额同样三项齐备才给差值。</p>
      */
     public record EnergyReconciliation(
             String energyType,
@@ -124,7 +139,21 @@ public final class EnergyAllocationModels {
             String sourceConsumption,
             String allocatedConsumption,
             String publicConsumption,
-            String difference) {}
+            String difference,
+            String sourceAmountYuan,
+            String allocatedAmountYuan,
+            String publicAmountYuan,
+            String amountDifferenceYuan) {}
+
+    /**
+     * 分摊规则：这一次是「按什么」分的，以及规则本身的版本。
+     *
+     * <p>没有版本的分摊结果无法解释：明年换了算法，今年的账就只剩一个数字。
+     * 规则码与版本一并落库、一并下发，任何一条分摊都能自述来历。</p>
+     *
+     * @param params 规则参数快照，例如分母口径、尾差归谁。值用字符串，避免前端按浮点解析
+     */
+    public record AllocationRule(String code, int version, java.util.Map<String, String> params) {}
 
     /** 当日录全确认状态。R18/R19 未接入时恒为未确认。 */
     public record DayConfirmation(
@@ -152,5 +181,6 @@ public final class EnergyAllocationModels {
             AllocationShare publicShare,
             List<EnergyReconciliation> reconciliation,
             CostRun costRun,
+            AllocationRule allocationRule,
             List<MissingItem> missingItems) {}
 }

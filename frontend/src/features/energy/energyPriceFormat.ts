@@ -2,7 +2,7 @@
  * 能源价格的展示与预校验。
  *
  * <p>独立成 .ts 是为了可测：Node 的类型剥离不处理 JSX，放在组件文件里就没法被
- * `node --test` 直接加载。这里只放纯函数，不碰 React。</p>
+ * `node --test` 直接加载。这里只放纯函数，不碰 React，也不碰网络。</p>
  */
 
 /**
@@ -32,20 +32,25 @@ export function priceError(raw: string): string | null {
   return null;
 }
 
-/** 价格生效日期使用工厂业务时区。 */
-export function localToday(): string {
-  return new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
-}
+/**
+ * 「今天」不在这里算：演示环境把数据的现在设在会议那天，按浏览器时钟会把价格生效日期
+ * 卡在真实的那一天，会议那几天的价格根本录不进去。改用 {@code lib/dataClock} 里的
+ * {@code today()}，全站一个来源。为了让本文件保持纯函数（可被 node --test 直接加载），
+ * 不在这里引入那条依赖——需要「今天」的函数一律由调用方传进来。
+ */
 
 /**
  * 调价后需要提示补算的历史区间。
  *
  * 未来生效的价格只影响未来新发生的用能，不打断当前页面。历史价格的影响区间
  * 截止到昨天，避免把今天尚未结束的用能提前当成完整成本。
+ *
+ * @param today 由调用方传入的业务「今天」（{@code lib/dataClock} 的 {@code today()}），
+ *              不在此处读浏览器时钟。
  */
 export function historicalPriceImpact(
   scope: {from: string; to: string | null},
-  today = localToday(),
+  today: string,
 ): {from: string; to: string} | null {
   const yesterdayDate = new Date(today + 'T00:00:00Z');
   yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);

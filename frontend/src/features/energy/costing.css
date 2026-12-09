@@ -1,4 +1,4 @@
-/* 库存成本与订单核算两个视图的补充样式。前缀 en-cost- 与其他统计视图同族。
+/* 库存价值与订单盈亏两个视图的补充样式。前缀 en-cost- 与其他统计视图同族。
    表格、抽屉、缺项清单沿用 energy.css 的公共类，这里只补成本特有的几处。 */
 
 .en-cost { padding-top: 16px; }
@@ -19,15 +19,129 @@
 }
 
 /* 缺项清单在单元格里时不能再带外边距，否则行高会被撑开。 */
-.en-cost-missing { margin: 0; }
-
-/* 说明列允许换行：原因码翻译过来是一句人话，截断就失去意义。 */
-.en-cost-note {
-  max-width: 260px;
-  color: #5a6a61;
+/* 成本口径横幅：常驻在表格之前，说明「这个盈亏算的是什么」。
+   用暖色与核算运行横幅（冷绿）区分——前者限定结论边界，后者说明数据来源，两件事不能混成一行。 */
+/* 横幅与表格之间原本隔着那条「核算记录」横条；撤掉后两者贴在一起，
+   给横幅补一点下边距，恢复原来的呼吸。 */
+.en-scope-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  background: #fbf1dd;
+  border: 1px solid #e8d5ab;
+  border-radius: 9px;
+  color: #6d5420;
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.6;
 }
+
+.en-scope-banner + .en-table-wrap { margin-top: 12px; }
+
+.en-scope-banner-tag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: #8a6a2a;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.en-scope-banner strong { color: #5a4416; font-weight: 600; }
+
+/* 口径说明的长度接近一行上限：1680 宽正好一行，窄屏换行时让浏览器回退断行点，
+   别把末行剩成一两个字。不支持 pretty 的环境退回普通换行，不影响可读性。 */
+.en-scope-banner > span:last-child { min-width: 0; text-wrap: pretty; }
+
+/* 估算毛利的正负：文案已带箭头与正负号，颜色是第三层冗余提示，不是唯一区分手段。
+   中国口径——结余红、缺口绿，与股市涨跌一致，不采用欧美的红跌绿涨。 */
+.en-pnl { font-weight: 600; white-space: nowrap; }
+.en-pnl-profit { color: #c0392b; }
+.en-pnl-loss { color: #1e7e34; }
+.en-pnl-flat { color: #5a6a61; }
+
+/* 抽屉里的估算毛利是这张单的主角，颜色跟着数字走而不是跟着标题走：
+   结余红、缺口绿（中国口径），算不出数时退回中性深灰，不染成任何一色。 */
+/* 结算单的 dt 是「产量依据」这类四字标签，58px 够；订单抽屉里是「其中车间一能源」，
+   同一套宽度会把标签折成两行、把网格撑高。只放宽订单这张单，不动结算单的节律。 */
+.en-order-sheet .en-summary-facts dt { flex: 0 0 92px; }
+
+/* 「当前成本」卡：标签与状态一行两端。状态贴着标签走，读起来是「当前成本 · 已算全」，
+   而不是先看见一个孤零零的徽标再去猜它修饰什么。 */
+/* 这一格放的是日期不是金额，34px 的金额字号会把数字撑成两截。
+   收到 26px 并把字距放开一点，让它读成一个时刻而不是一个数。 */
+.en-summary-date { font-size: 26px; letter-spacing: 0; }
+
+/* 表尾合计行：与数据行用同一条线隔开，底色压一档，字号不小——它是这张表最常被引用的一个数，
+   不该长得像脚注。 */
+.en-table tfoot .en-sum-row td,
+.en-sum-row td {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-top: 1px solid #d9e2d6;
+  background: #f7f9f6;
+  color: #1d332c;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 核算结果卡：一句范围 + 三个结论数。钱和缺失项并排，因为「算了多少」和「全不全」
+   必须一起看——只报 145 万不说缺两笔，等于给出一个不可信的精确。 */
+/* 卡片底部署名：完成时间 · 经办人 · 原因。三样都在一行、都用灰字，
+   因为它们是「谁在什么时候因为什么算的」，属注释不属结论。 */
+.en-summary-byline {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid #e6ece3;
+  color: #8d9a93;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 必填星号：跟在标签后面，与标签同色但轻一点，不抢视线也不让人漏填。 */
+.en-req { margin-left: 2px; color: #c0392b; }
+
+.en-run-scope {
+  margin: 0 0 10px;
+  color: #6f7d74;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.en-run-outcome {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #e6ece3;
+  border-radius: 10px;
+  background: #fafcfa;
+}
+
+.en-run-outcome dt { margin: 0 0 3px; color: #8d9a93; font-size: 11.5px; }
+.en-run-outcome dd { margin: 0; color: #16302a; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.en-summary-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* 库存价值抽屉的三行信息（数量 / 已占用 / 可用）：每行整宽。
+   两列排布时第二、第三个数的金额与小字会挤在同一条线上，读不出哪个数属于哪一行。 */
+.en-order-sheet .en-summary-facts.en-facts-stack { grid-template-columns: minmax(0, 1fr); }
+
+.en-summary-pnl-profit { color: #c0392b; }
+.en-summary-pnl-loss { color: #1e7e34; }
+.en-summary-pnl-flat { color: #16302a; }
+
+/* 估算毛利算不出来时，原因写在破折号下面。给宽度上限，否则长句会把整列撑宽。 */
+.en-diff-note { max-width: 220px; line-height: 1.5; }
 
 /* 抽屉标题下的一行：运行号徽标与说明并排，靠 gap 分开而不是靠全角空格。 */
 .en-cost-runline {
@@ -163,3 +277,99 @@
 
 .en-run-gaps { margin: 10px 0 0; }
 
+
+/* 「对应记录」单元格：只降颜色与字号，不要用 display:block 的那套类去改 td。 */
+.en-cost-ref { color: var(--muted); font-size: 12px; }
+
+/* 「部分还原」是拆分口径不完整，成本本身没缺，所以用中性灰蓝，不用警示色。 */
+.en-scope-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #eef2f0;
+  color: #5b6b63;
+  font-size: 11px;
+  cursor: help;
+  /* 行内盒子默认允许在词内折行，窄格里「已确认」会被拆成两行、把整格拉高。
+     标签是短词，不该被拆；宽度不够时让它整体换到下一行。 */
+  white-space: nowrap;
+}
+
+/* 「未确认」是要人去补的事，与「部分还原」不同，给一档琥珀底提示，但不做成警报红。 */
+.en-scope-tag-warn {
+  background: #fbf1dd;
+  color: #8a6a2a;
+  cursor: default;
+}
+
+/* 口径胶囊：挂在「成本」标题右侧，替代原先整行「计算口径」——范围在页首横幅已说全，
+   这里只留一个可悬停的短标签，既提醒又不占一行阅读成本。 */
+.en-scope-chip {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid #dfe6e2;
+  border-radius: 10px;
+  color: #6b7a72;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 2px;
+  cursor: help;
+}
+
+/* 数量与价值的关系是常驻说明，不折叠：这一页最容易误读的就是「哪几个数是同一件东西」。 */
+.en-stock-relation {
+  display: block;
+  margin: 8px 0 0;
+  color: #7c8781;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 铜价抽屉 */
+.en-price-current,
+.en-price-form {
+  margin-bottom: 18px;
+}
+
+.en-price-current h4,
+.en-price-form h4,
+.en-drawer-body section h4 {
+  margin: 0 0 8px;
+  color: #33443b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.en-price-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.en-price-reason {
+  flex: 1 1 220px;
+}
+
+.en-price-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.en-price-notice {
+  color: #2f6b4f;
+  font-size: 12px;
+}
+
+/* 说明列可能很长，限宽截断并保留 title，避免把表格撑到横向滚动。 */
+.en-price-reason-cell {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #6b7a72;
+  font-size: 12px;
+}

@@ -53,7 +53,29 @@ public final class CostModels {
     /** 物料池份额键：整个物料一个池，归属另由 order_id 表达。 */
     public static final String SHARE_POOL = "POOL";
 
+    /**
+     * 成本项里的「其中」还原额：车间一能源。
+     *
+     * <p>这笔钱已经在订单材料成本里（铜杆单价含能源），单独列出只为让订单能回答
+     * 「我的成本里有多少是车间一的电水气」。它<b>不再计入合计</b>，否则与铜杆成本重复。</p>
+     */
+    public static final String RESTORED_WORKSHOP1_ENERGY = "WORKSHOP1_ENERGY";
+    /** 还原规则：能源随铜杆成本按加权平均流转，不另起一套分摊。 */
+    public static final String RESTORE_RULE_ENERGY_IN_MATERIAL = "ENERGY_IN_MATERIAL_COST";
+    /** 还原规则版本。口径变化必须改这个值。 */
+    public static final int RESTORE_RULE_VERSION = 1;
+
+    /**
+     * 订单成本按来源分账的规则名。
+     *
+     * <p>不是一个新的成本项，只是给已有金额贴来源：自产池含材料与能源，外购池只含采购价。
+     * 与还原额一样写进批次快照，避免被当成一笔费用再加一遍。</p>
+     */
+    public static final String COST_ORIGIN_RULE = "COST_BY_MATERIAL_ORIGIN";
+
     /** 缺项码。 */
+    /** 核算中途失败时写入的缺项：它表达「这次没算成」，不是「数据缺失」。 */
+    public static final String CODE_INTERNAL_ERROR = "INTERNAL_ERROR";
     public static final String CODE_OPENING_COST_MISSING = "OPENING_COST_MISSING";
     public static final String CODE_RECEIPT_AMOUNT_MISSING = "RECEIPT_AMOUNT_MISSING";
     public static final String CODE_MATERIAL_AMOUNT_MISSING = "MATERIAL_AMOUNT_MISSING";
@@ -67,6 +89,14 @@ public final class CostModels {
     public static final String CODE_COST_CARRY_MISSING = "COST_CARRY_MISSING";
     /** 成品已直接归属订单，但找不到该次产出的入库估值（成本仍按归属重量带不进来）。 */
     public static final String CODE_DIRECT_OUTPUT_COST_NOT_COVERED = "DIRECT_OUTPUT_COST_NOT_COVERED";
+    /**
+     * 期初或调入的铜杆没有能源成本依据，其中含多少车间一能源无法还原。
+     *
+     * <p>与 {@code OPENING_COST_MISSING} 不同：那个说的是「连材料金额都没有」，成本整体算不出；
+     * 这个只影响「成本里有多少是能源」这一个拆分口径，材料成本本身是完整可用的。
+     * 所以它只挂在还原额上，绝不能让订单总成本因此变成缺失。</p>
+     */
+    public static final String CODE_ROD_ENERGY_BASIS_MISSING = "ROD_ENERGY_BASIS_MISSING";
 
     private CostModels() {
     }
@@ -99,27 +129,32 @@ public final class CostModels {
 
     public static String message(String code) {
         return switch (code) {
-            case CODE_OPENING_COST_MISSING -> "期初只有数量没有成本金额：请在库存流水登记期初成本，未登记时均价不可得。";
-            case CODE_RECEIPT_AMOUNT_MISSING -> "到货只有数量没有成本金额：请在库存流水登记到货金额，未登记时均价不可得。";
-            case CODE_MATERIAL_AMOUNT_MISSING -> "本次投料材料金额未录入，入库成本只能按已知部分入账。";
-            case CODE_WORKSHOP1_ENERGY_MISSING -> "车间一能源尚未按日归集，入库成本缺这一部分。";
-            case CODE_WORKSHOP2_ENERGY_MISSING -> "车间二能源尚未分摊到本次产出，入库成本缺这一部分。";
-            case CODE_ROD_COST_MISSING -> "本次称重未关联到已有明确成本的领杆份额。";
-            case CODE_CORRECTION_COST_MISSING -> "更正后的成本依据未提供，差额无法计算。";
-            case CODE_ORDER_ATTRIBUTION_MISSING -> "领用未明确归属订单，成本只能留在公共池。";
-            case CODE_PUBLIC_POOL_NOT_TRACKED -> "公共成品自由池尚未按规格单独记账，自由公共数量与均价不可得。";
-            case CODE_SOURCE_REVISION_NOT_TRACKED -> "来源修订号尚未落地，本次运行无法核对「计算期间来源是否变化」。";
-            case CODE_COST_CARRY_MISSING -> "找不到该入库对应的上游产出或交接依据。";
+            case CODE_INTERNAL_ERROR -> "本次核算中途出错，已撤销本次写入，未产生新的成本结果。请重试；"
+                    + "若再次失败，请联系管理员查看服务日志。";
+            case CODE_OPENING_COST_MISSING -> "期初库存仅有数量、未登记金额：请补登期初成本，否则无法计算单价。";
+            case CODE_RECEIPT_AMOUNT_MISSING -> "本批入库仅有数量、未登记金额：请补登入库金额，否则无法计算单价。";
+            case CODE_MATERIAL_AMOUNT_MISSING -> "本次投料未录入材料金额，入库成本仅包含已确认部分。";
+            case CODE_WORKSHOP1_ENERGY_MISSING -> "车间一当日能源成本尚未归集，本次入库成本不完整。";
+            case CODE_WORKSHOP2_ENERGY_MISSING -> "车间二当日能源成本尚未分摊至本次产出，本次入库成本不完整。";
+            case CODE_ROD_COST_MISSING -> "本次称重未找到对应铜杆领用成本，该项成本未计入。";
+            case CODE_CORRECTION_COST_MISSING -> "更正后未提供成本依据，估算毛利无法计算。";
+            case CODE_ORDER_ATTRIBUTION_MISSING -> "本批领用未归属至具体订单，成本计入未分配部分。";
+            case CODE_PUBLIC_POOL_NOT_TRACKED -> "未归属订单的成品未单独记账，其数量与单价均无法计算。";
+            case CODE_SOURCE_REVISION_NOT_TRACKED -> "上游数据无修订标识，无法判断核算期间数据是否发生变更。";
+            case CODE_COST_CARRY_MISSING -> "本批入库未找到对应产出或交接记录，价值无法衔接。";
             case CODE_DIRECT_OUTPUT_COST_NOT_COVERED ->
-                    "成品已直接归属该订单，但找不到该次产出的入库成本估值，无法按归属重量带入；"
-                            + "当前金额只是已归集部分，不作为完整成本。";
-            case "COST_RUN_MISSING" -> "尚未产生核算运行，成本视图与订单盈亏都还没有依据。";
-            case "QUANTITY_MISMATCH" -> "成本视图的期末数量与库存余额不一致，说明期间还有未处理的数量事实；此时不给均价。";
-            case "CANCELLED" -> "订单已取消，保留历史实际与成本，不计算也不展示利润。";
-            case "AMOUNT_UNCONFIRMED" -> "约定金额尚未人工确认，不能估算最终盈亏。";
-            case "COST_INCOMPLETE" -> "必要成本仍缺项（材料、能源或价格），不给出完整总成本。";
-            case "PRODUCTION_NOT_COMPLETED" -> "生产尚未结束，盈亏属于进行中的估算，不作为最终结果。";
-            case "ORDER_COST_NOT_COVERED" -> "本次运行没有为该订单产生成本项：尚未发生可核算的领料或能源归属，不等于成本为零。";
+                    "成品成本已计入本订单，但未找到对应产出的入库成本；"
+                            + "当前金额仅为已归集部分，非最终成本。";
+            case CODE_ROD_ENERGY_BASIS_MISSING ->
+                    "期初铜杆没有能源成本依据，其中含多少车间一能源无法还原；"
+                            + "下方金额只包含已能追溯的部分，材料成本本身不受影响。";
+            case "COST_RUN_MISSING" -> "尚未核算，成本与盈亏均无依据。";
+            case "QUANTITY_MISMATCH" -> "期末数量与库存余额不一致，存在未处理的出入库单据，暂不计算单价。";
+            case "CANCELLED" -> "订单已取消，保留已发生的实际与成本，不计列利润。";
+            case "AMOUNT_UNCONFIRMED" -> "约定金额未确认，无法估算最终盈亏。";
+            case "COST_INCOMPLETE" -> "材料、能源或价格未齐备，暂不计算总成本。";
+            case "PRODUCTION_NOT_COMPLETED" -> "生产未结束，当前盈亏为过程估算值，非最终结果。";
+            case "ORDER_COST_NOT_COVERED" -> "本次核算未为本订单生成成本明细：无可核算的领料或能源归属，不代表成本为零。";
             default -> code;
         };
     }

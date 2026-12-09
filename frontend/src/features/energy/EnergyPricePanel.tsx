@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, ENERGY_SCOPE_LABELS, ENERGY_TYPES, api } from '../../lib/api';
 import type {
-  EnergyPricePageResult, EnergyPriceSummary, EnergyType, WorkshopOption,
+  AffectedScope, CostingStatus, EnergyPricePageResult, EnergyType, PendingRecalc,
+  PendingRecalcPage, WorkshopOption,
 } from '../../lib/api';
-import { formatPrice, historicalPriceImpact, localToday, priceError } from './energyPriceFormat';
+import { formatPrice, historicalPriceImpact, priceError } from './energyPriceFormat';
+import { money } from './costingFormat';
 import { CostingRunsPanel } from './CostingRunsPanel';
-import type { AffectedScope } from '../../lib/api';
+import { today } from '../../lib/dataClock';
 import './energy.css';
 
 /**
@@ -17,17 +19,18 @@ import './energy.css';
  *   <li>「某天该用哪个价」——选定车间与用能日后的匹配结果，专用优先、无则回退通用。</li>
  * </ul>
  *
- * <p>录错价不改行：走「更正原价格」，原值原样留在历史里。价格是核算依据，
- * 改掉它会让已经算过的账无法复算。</p>
+ * <p>录错价不改行：同一天同范围再录一次，新价生效、旧价自动留档（2026-12-03 起
+ * 不再提供「更正原价格」）。价格是核算依据，改掉它会让已经算过的账无法复算——
+ * 而已经算过的账本来也不会因为改价而变。</p>
  */
 
 const OPERATOR_STORAGE_KEY = 'en-operator-name';
 
-/** 更正后受影响区间的核算状态。三值来自接口校验，未知值原样回退，不吞信息。 */
+/** 登记价格后受影响区间的核算状态。三值来自接口校验，未知值原样回退，不吞信息。 */
 const CORRECTION_STATUS_LABELS: Record<string, string> = {
-  PENDING: '待补算',
-  COMPLETE: '已核算',
-  NOT_APPLICABLE: '未涉及核算区间',
+  PENDING: '该区间需重新核算',
+  COMPLETE: '该区间已核算',
+  NOT_APPLICABLE: '该区间无需补算',
 };
 
 function newRequestId(): string {
@@ -67,9 +70,11 @@ export function EnergyPricePanel() {
   const [data, setData] = useState<EnergyPricePageResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string; scope: AffectedScope; status: CostingStatus;
+  } | null>(null);
   const [workshops, setWorkshops] = useState<WorkshopOption[]>([]);
-  const [dialog, setDialog] = useState<{mode: 'create'} | {mode: 'correct'; row: EnergyPriceSummary} | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   const controller = useRef<AbortController | null>(null);
 
@@ -111,6 +116,17 @@ export function EnergyPricePanel() {
 
   useEffect(() => { reload(page); }, [reload, page]);
 
+  // 常驻待办：价目与已核算的账对不对得上，不能只靠「刚保存过」那一条提示。
+  // 提示条可以关掉，待办不能——它什么时候消失由数据决定，不由人点关闭。
+  const [pending, setPending] = useState<PendingRecalcPage | null>(null);
+  const loadPending = useCallback(() => {
+    api.pendingRecalculations()
+      .then(result => setPending(result.data))
+      // 读不到待办不该把整页挡掉：价格列表本身还能看能录。
+      .catch(() => setPending(null));
+  }, []);
+  useEffect(() => { loadPending(); }, [loadPending]);
+
   useEffect(() => () => controller.current?.abort(), []);
 
   const matched = data?.matchedPrice ?? null;
@@ -128,8 +144,10 @@ export function EnergyPricePanel() {
     },
     [workshops]);
 
-  const [showRuns, setShowRuns] = useState(false);
-  const [impact, setImpact] = useState<{from: string; to: string; operator: string; requestId: string} | null>(null);
+  // 补算不自动跟着改价跑：它对整段区间重算一次成本，有副作用，得由人按下按钮。
+  // 这里只是把「这次改价影响到哪一段」备好，等读者在提示条上点「重新核算该区间」。
+  const [impact, setImpact] = useState<
+    {from: string; to: string; operator: string; requestId: string; workshopIds: string[]} | null>(null);
   const [recalculating, setRecalculating] = useState(false);
   const [recalcError, setRecalcError] = useState('');
   const impactDialog = useRef<HTMLDialogElement>(null);
@@ -139,34 +157,54 @@ export function EnergyPricePanel() {
 
   const recalculate = async () => {
     if (!impact || recalculating) return;
+    // 待办里带了涉及哪些车间：按它们限定范围，不顺手把全库重算一遍。
+    const scope = {from: impact.from, to: impact.to, workshopIds: impact.workshopIds};
     setRecalculating(true);
     setRecalcError('');
     try {
       const result = await api.costingRecalculate({
-        requestId: impact.requestId, operatorName: impact.operator, reason: `能源价格调整（${impact.from} 至 ${impact.to}），更新完整成本台账`,
+        requestId: impact.requestId, operatorName: impact.operator,
+        reason: `能源价格调整（${impact.from} 至 ${impact.to}），更新完整成本台账`,
       });
       setImpact(null);
       const receipt = result.data;
-      setNotice(receipt.status === 'COMPLETED'
-        ? `能源调价补算已完成，核算运行 #${receipt.costRunId}。`
-        : `核算运行 #${receipt.costRunId} 已登记，仍有成本待核算。${receipt.missingItems.map(item => item.message).join('、')}`);
+      setNotice({
+        text: receipt.status === 'COMPLETED'
+          ? `能源调价补算已完成，核算运行 #${receipt.costRunId}。`
+          : `核算运行 #${receipt.costRunId} 已登记，仍有成本待核算：`
+            + receipt.missingItems.map(item => item.message).join('、'),
+        scope,
+        status: receipt.status === 'COMPLETED' ? 'COMPLETE' : 'PENDING',
+      });
+      // 补算完成后待办应当自愈消失；重新拉一次，让页面说的是账上的事实而不是本地推断。
+      loadPending();
     } catch (error) {
       setRecalcError(error instanceof Error ? error.message : '补算失败，请重试。');
     } finally { setRecalculating(false); }
   };
 
-  const handleSaved = (message: string, scope: AffectedScope, operator: string) => {
-    const historical = historicalPriceImpact(scope);
-    if (historical) {
-      setRecalcError('');
-      setImpact({from: historical.from, to: historical.to,
-        operator, requestId: newRequestId()});
-    }
-    setDialog(null);
-    setNotice(message);
+  /** 从常驻待办直接发起补算：区间与车间都由待办给出，不用人再填。 */
+  const startRecalc = (item: PendingRecalc) => {
+    setRecalcError('');
+    setImpact({
+      from: item.from, to: item.to,
+      operator: rememberedOperator() || '未填写经办人',
+      requestId: newRequestId(),
+      workshopIds: item.workshopIds,
+    });
+  };
+
+  const handleSaved = (message: string, scope: AffectedScope, status: CostingStatus) => {
+    setDialogOpen(false);
+    setNotice({text: message, scope, status});
     setPage(1);
     reload(1);
+    // 刚改完价，待办可能刚长出来（或刚被同价重录消掉），立刻按账上的事实重算一遍。
+    loadPending();
   };
+
+  // 「更正原价格」已停用（2026-12-03）：已算过的账不会因改价而变，改价只会让查价页
+  // 与成本页对不上。录错价的出路改为「新增」，同一天同范围直接覆盖，旧行自动留档。
 
   return (
     <div className="en-price">
@@ -180,7 +218,7 @@ export function EnergyPricePanel() {
           </select>
         </label>
         <label className="en-field">
-          <span>价格范围</span>
+          <span>适用范围</span>
           <select value={filters.scope}
             onChange={event => { setFilters({...filters, scope: event.target.value}); setPage(1); }}>
             <option value="">全部范围</option>
@@ -189,31 +227,36 @@ export function EnergyPricePanel() {
           </select>
         </label>
         <label className="en-field">
-          <span>生效日起</span>
+          <span>生效日期起</span>
           <input type="date" value={filters.effectiveFrom}
             onChange={event => { setFilters({...filters, effectiveFrom: event.target.value}); setPage(1); }} />
         </label>
         <label className="en-field">
-          <span>生效日止</span>
+          <span>生效日期止</span>
           <input type="date" value={filters.effectiveTo}
             onChange={event => { setFilters({...filters, effectiveTo: event.target.value}); setPage(1); }} />
         </label>
         <label className="en-checkbox">
           <input type="checkbox" checked={filters.includeHistory}
             onChange={event => { setFilters({...filters, includeHistory: event.target.checked}); setPage(1); }} />
-          <span>含已更正的历史价</span>
+          <span>含已失效的旧价格</span>
         </label>
-        <button type="button" className="button button-primary en-add" onClick={() => setDialog({mode: 'create'})}>
-          新增价格
+        <button type="button" className="button button-primary en-add" onClick={() => setDialogOpen(true)}>
+          维护价格
         </button>
       </div>
 
       <p className="en-hint en-scope-note">
-        「通用」对所有车间生效，作为兜底价；「车间专用」只对所选车间生效，匹配时优先于通用价。
+        「通用」对所有车间生效，车间未单独定价时适用；「车间专用」仅对所选车间生效，优先级高于通用价。
       </p>
+      {/* 原先这里还有一段 60 字的「到户综合单价」口径说明。撤掉的理由：同一句话
+          在登记弹窗里已经写过一遍（见 PriceDialog 底部提示），页面上再摆一遍，
+          等于让人先读一段、填的时候再读一遍。口径该在动手那一刻给，不是进门时给。 */}
 
-      <div className="en-match">
-        <p className="en-match-title">按实际用能日查适用价</p>
+      {/* 「查询指定日期适用价格」原先是一整块常驻区域，默认空着，只写一句
+          「请先选择能源类型」，占掉一整条横向空间。改成默认收起，需要时点开。 */}
+      <details className="en-match">
+        <summary className="en-match-title">查询某个日期当天适用的价格</summary>
         <div className="en-match-controls">
           <label className="en-field">
             <span>车间</span>
@@ -223,8 +266,8 @@ export function EnergyPricePanel() {
             </select>
           </label>
           <label className="en-field">
-            <span>实际用能日</span>
-            <input type="date" value={matchDate} max={localToday()}
+            <span>用能日期</span>
+            <input type="date" value={matchDate} max={today()}
               onChange={event => setMatchDate(event.target.value)} />
           </label>
           {matchWorkshop && matchDate && (
@@ -236,32 +279,79 @@ export function EnergyPricePanel() {
         </div>
         <div className="en-match-result">
           {!filters.energyType
-            ? <span className="en-muted">
-                请先在上方选择能源类型。价格按能源分别维护，未选能源无法匹配单价。
-              </span>
+            ? <span className="en-muted">先在上方选择能源类型。</span>
             : !matchWorkshop || !matchDate
-              ? <span className="en-muted">选择车间与日期后，显示当天适用的价格。</span>
+              ? <span className="en-muted">选择车间与日期后，此处显示当日适用价格。</span>
               : loading
                 ? <span className="en-muted">查询中…</span>
                 : matched
                   ? <span>
                       适用价 <strong>{formatPrice(matched.unitPriceYuanPerUnit)}</strong> 元/{matched.unitCode}
                       <span className="en-match-meta">
-                        {ENERGY_SCOPE_LABELS[matched.scope]} · 自 {matched.effectiveDate} 生效 · 价格编号 {matched.priceId}
+                        {ENERGY_SCOPE_LABELS[matched.scope]} · 自 {matched.effectiveDate} 起生效 · 价格编号 {matched.priceId}
                       </span>
                     </span>
-                  : <span className="en-missing">该日无适用价格：用量保留，单价与费用为空，请先录入价格。</span>}
+                  : <span className="en-missing">当日无可用价格：用量照常记录，单价与费用暂为空，请先录入价格。</span>}
         </div>
         {matchWorkshop && matchDate && filters.energyType && (
           <p className="en-match-hint">
             {filters.scope === 'GENERAL'
-              ? '当前范围选的是通用价，下方列表不再按车间过滤；要只看该车间的专价，把「价格范围」改为车间专用。'
-              : '选定车间后，下方列表只显示该车间的价格；点「清除」恢复全部车间。'}
+              ? '当前筛选为通用价，下方列表不按车间过滤；如需查看本车间专用价，请将「适用范围」改为车间专用。'
+              : '选择车间后，下方列表仅显示该车间价格；点击「清除」恢复全部车间。'}
           </p>
         )}
-      </div>
+      </details>
 
-      {notice && <p className="en-notice" role="status">{notice}
+      {/* 常驻待办：价改过、账还没跟着算的区间。它和下面那条 notice 回答的不是同一个问题——
+          notice 说「刚才做了什么」，这条说「还有什么没做」。后者不能靠点关闭消掉：
+          什么时候消失由账决定，不由人决定。 */}
+      {pending && pending.items.length > 0 && (
+        <div className="en-notice en-pending" role="status">
+          <strong>待补算 {pending.items.length} 项</strong>
+          <span className="en-pending-lede">
+            价目已改，但已核算的账仍按旧价。补算完成后本条自动消失。
+          </span>
+          <ul className="en-pending-list">
+            {pending.items.map(item => (
+              <li key={item.energyType}>
+                <span>
+                  {item.energyTypeName}：{item.from}
+                  {item.to !== item.from && ` 至 ${item.to}`}，共 {item.staleDays} 天
+                  {item.oldUnitPrice != null && item.newUnitPrice != null
+                    && `；单价 ${formatPrice(item.oldUnitPrice)} → ${formatPrice(item.newUnitPrice)} 元/${item.unitCode ?? ''}`}
+                  {item.estimatedDeltaYuan != null && `；预计差额 ${money(item.estimatedDeltaYuan)}`}
+                </span>
+                <button type="button" className="en-link" onClick={() => startRecalc(item)}>
+                  补算该区间
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {notice && <p className="en-notice" role="status">{notice.text}
+        {/* 只有确有耗用的区间才有可补的核算。未涉及核算区间时不放这个按钮，
+            否则会把人引向一次什么都不改变的空补算。 */}
+        {notice.status === 'PENDING' && (
+          <button type="button" className="en-link" onClick={() => {
+            const historical = historicalPriceImpact(
+              {from: notice.scope.from, to: notice.scope.to ?? null}, today());
+            if (!historical) {
+              setNotice({...notice, text: notice.text + '受影响区间尚未结束，暂无需补算。'});
+              return;
+            }
+            setRecalcError('');
+            setImpact({
+              from: historical.from, to: historical.to,
+              operator: rememberedOperator() || '未填写经办人',
+              requestId: newRequestId(),
+              workshopIds: [],
+            });
+          }}>
+            重新核算该区间
+          </button>
+        )}
         <button type="button" className="en-link" onClick={() => setNotice(null)}>关闭</button>
       </p>}
       {error && <p className="en-error" role="alert">{error}</p>}
@@ -271,57 +361,49 @@ export function EnergyPricePanel() {
           <thead>
             <tr>
               <th scope="col">能源</th>
-              <th scope="col">范围</th>
-              <th scope="col">生效日</th>
-              <th scope="col">单价</th>
-              <th scope="col">状态</th>
+              <th scope="col">适用范围</th>
+              <th scope="col">生效日期</th>
+              <th scope="col" title="到户综合单价：含基本电费、力调电费、污水处理费等全部附加，不是目录电价">单价</th>
               <th scope="col">经办人</th>
-              <th scope="col">说明</th>
-              <th scope="col">操作</th>
             </tr>
           </thead>
           <tbody>
             {loading && !data && (
-              <tr><td colSpan={8} className="en-empty">正在读取…</td></tr>
+              <tr><td colSpan={5} className="en-empty">读取中…</td></tr>
             )}
             {!loading && data && data.items.length === 0 && (
-              <tr><td colSpan={8} className="en-empty">
+              <tr><td colSpan={5} className="en-empty">
                 {hasFilter
                   ? <>
-                      当前筛选条件下没有价格记录。上方的适用价按实际用能日单独匹配，不受这里筛选影响；
-                      可放宽能源类型、价格范围或生效日
-                      {filtersByWorkshop ? '，或点「清除」恢复全部车间' : ''}后再看。
+                      当前筛选条件下无价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
+                      可放宽能源类型、适用范围或生效日期
+                      {filtersByWorkshop ? '，或点击「清除」恢复全部车间' : ''}后重试。
                     </>
-                  : '尚未录入价格。建议先建通用价，再按车间细化；没有价格时，用能记录停留在待核算。'}
+                  : '尚未录入价格。建议先录入一条通用价，再按车间细化；无价格时，用能记录将停留在待核算状态。'}
               </td></tr>
             )}
             {data?.items.map(row => (
-              <tr key={row.priceId} className={row.current ? undefined : 'en-row-history'}>
+              // 变更原因不再占一列：多数行是「—」，偶尔一行有字，却要占掉一格宽。
+              // 但它不能消失——价格是核算依据，为什么改这一笔必须能查。挂到整行悬停上：
+              // 想追问的人鼠标停一下就有，不追问的人不会被一列横线打扰。
+              <tr key={row.priceId} className={row.current ? undefined : 'en-row-history'}
+                  title={row.reason ? `变更原因：${row.reason}` : undefined}>
                 <td>{ENERGY_TYPES.find(item => item.code === row.energyType)?.label ?? row.energyType}</td>
                 <td>
                   {ENERGY_SCOPE_LABELS[row.scope]}
                   <span className="en-scope-detail">{workshopName(row.workshopId)}</span>
                 </td>
-                <td className="en-mono">{row.effectiveDate}</td>
+                {/* 「状态」列已删（2026-12-03）：11 行全是「当前有效」，一列只有一个值。
+                    失效行整行变灰并加「已失效」小字，需要时一眼能认出来。 */}
+                <td className="en-mono">
+                  {row.effectiveDate}
+                  {!row.current && <span className="en-scope-detail">已失效</span>}
+                </td>
                 <td className="en-mono" title={`${row.unitPriceYuanPerUnit} 元/${row.unitCode}`}>
                   {formatPrice(row.unitPriceYuanPerUnit)}
                   <span className="en-unit">元/{row.unitCode}</span>
                 </td>
-                <td>
-                  {row.current
-                    ? <span className="en-badge en-badge-current">当前有效</span>
-                    : <span className="en-badge">已被更正</span>}
-                </td>
                 <td>{row.operatorName ?? '—'}</td>
-                <td className="en-reason" title={row.reason ?? undefined}>{row.reason ?? '—'}</td>
-                <td>
-                  {row.current && row.effectiveDate > localToday() && (
-                    <button type="button" className="en-link"
-                      onClick={() => setDialog({mode: 'correct', row})}>
-                      更正原价格
-                    </button>
-                  )}
-                </td>
               </tr>
             ))}
           </tbody>
@@ -337,21 +419,32 @@ export function EnergyPricePanel() {
         </div>
       </div>
 
-      <details className="en-run-tools" onToggle={e => setShowRuns(e.currentTarget.open)}><summary>成本补算与历史记录</summary>{showRuns && <CostingRunsPanel/>}</details>
       {impact && <dialog ref={impactDialog} className="price-impact" aria-labelledby="impact-title"
-        onCancel={e => {e.preventDefault(); if (!recalculating) setImpact(null);}}>
-        <h3 id="impact-title">历史能源价格已更新</h3>
+        onCancel={event => {event.preventDefault(); if (!recalculating) setImpact(null);}}>
+        <h3 id="impact-title">按新价格重算成本</h3>
         <p>生效区间涉及 {impact.from} 至 {impact.to} 的用能记录。现在按各日适用价格重新生成完整成本台账？</p>
         {recalcError && <p role="alert">{recalcError}</p>}
-        <footer><button className="button" disabled={recalculating} onClick={() => setImpact(null)}>稍后处理</button>
-          <button className="button button-primary" disabled={recalculating} onClick={recalculate}>{recalculating ? '正在补算…' : '确认补算'}</button></footer>
+        <footer>
+          <button className="button" disabled={recalculating} onClick={() => setImpact(null)}>稍后处理</button>
+          <button className="button button-primary" disabled={recalculating} onClick={recalculate}>
+            {recalculating ? '正在补算…' : '确认补算'}
+          </button>
+        </footer>
       </dialog>}
-      {dialog?.mode === 'create'  && (
-        <PriceDialog workshops={workshops} onClose={() => setDialog(null)} onSaved={handleSaved} />
-      )}
-      {dialog?.mode === 'correct' && (
-        <PriceDialog workshops={workshops} origin={dialog.row}
-          onClose={() => setDialog(null)} onSaved={handleSaved} />
+      {/* 核算记录（S2-K10）放这里，不占页签：调价是账变旧的起因，改完价想追「这一版是谁算的、
+          算出多少」就在同一页往下翻，不必记住一个内部版本号再跑别的页签去查。
+          默认收起——它属审计口径，平时不占版面。 */}
+      <details className="en-sheet-details en-runs-fold">
+        <summary>
+          <span className="en-sheet-summary-title">核算记录</span>
+          <span className="en-sheet-summary-aside">调价后重算的历次结果，含失败的那次</span>
+        </summary>
+        <CostingRunsPanel showCurrent={false} />
+      </details>
+
+      {dialogOpen && (
+        <PriceDialog workshops={workshops}
+          onClose={() => setDialogOpen(false)} onSaved={handleSaved} />
       )}
     </div>
   );
@@ -359,22 +452,25 @@ export function EnergyPricePanel() {
 
 interface PriceDialogProps {
   workshops: WorkshopOption[];
-  origin?: EnergyPriceSummary;
   onClose: () => void;
-  onSaved: (message: string, scope: AffectedScope, operator: string) => void;
+  onSaved: (message: string, scope: AffectedScope, status: CostingStatus) => void;
 }
 
 /**
- * 新增与更正共用一个弹窗：两者字段相同，差别只在"从空白开始"还是"从原价带出"，
- * 以及提交走哪个接口。分成两个组件会把同一套校验写两遍。
+ * 登记能源价格。
+ *
+ * <p>只有「新增」一种模式：2026-12-03 起「更正原价格」停用。理由是已算过的账不会因为
+ * 改价而变（核算把当时的价快照存在分摊行里），改完会出现「查价页显示 0.85、11-19
+ * 那张单仍按 0.80 算」的不一致，而且没有任何提示。</p>
+ *
+ * <p>录错价的出路是「重录一遍」：同一天同范围允许再录，后录入的生效，旧行自动留档。
+ * 这比先找原价再改少一步，也不会漏改。</p>
  */
-function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
-  const correcting = origin !== undefined;
-  const [energyType, setEnergyType] = useState<EnergyType>(origin?.energyType ?? 'ELECTRICITY');
-  const [workshopId, setWorkshopId] = useState<string>(origin?.workshopId ?? '');
-  const [effectiveDate, setEffectiveDate] = useState(origin?.effectiveDate ?? localToday());
-  const [unitPrice, setUnitPrice] = useState(origin?.unitPriceYuanPerUnit ?? '');
-  const [reason, setReason] = useState('');
+function PriceDialog({workshops, onClose, onSaved}: PriceDialogProps) {
+  const [energyType, setEnergyType] = useState<EnergyType>('ELECTRICITY');
+  const [workshopId, setWorkshopId] = useState<string>('');
+  const [effectiveDate, setEffectiveDate] = useState(today());
+  const [unitPrice, setUnitPrice] = useState('');
   const [operatorName, setOperatorName] = useState(rememberedOperator());
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -386,9 +482,8 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
     const errors: Record<string, string> = {};
     const priceProblem = priceError(unitPrice);
     if (priceProblem) errors.unitPriceYuanPerUnit = priceProblem;
-    if (!effectiveDate) errors.effectiveDate = '生效日为必填项。';
+    if (!effectiveDate) errors.effectiveDate = '生效日期为必填项。';
     if (!operatorName.trim()) errors.operatorName = '经办人为必填项。';
-    if (correcting && !reason.trim()) errors.reason = '更正原因不得为空，它会进入变更记录。';
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return;
 
@@ -397,60 +492,39 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
     rememberOperator(operatorName.trim());
     const requestId = newRequestId();
 
-    const done = (message: string, scope: AffectedScope) => { setSaving(false); onSaved(message, scope, operatorName.trim()); };
+    const done = (message: string, scope: AffectedScope, status: CostingStatus) => {
+      setSaving(false);
+      onSaved(message, scope, status);
+    };
     const fail = (cause: unknown) => {
       setSaving(false);
       setFailure(cause instanceof ApiError ? cause.message : '保存失败，请稍后重试。');
     };
 
-    if (correcting) {
-      api.correctEnergyPrice(origin.priceId, {
-        energyType,
-        // 空字符串即"改为通用范围"，必须显式传 null，漏传会被当成"范围不变"。
-        workshopId: workshopId || null,
-        effectiveDate,
-        unitCode: unit,
-        unitPriceYuanPerUnit: unitPrice.trim(),
-      }, {requestId, operatorName: operatorName.trim(), expectedVersion: origin.version, reason: reason.trim()})
-        .then(result => {
-          const scope = result.data.affectedScope;
-          const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
-          done(`已更正：原价格编号 ${result.data.previousPriceId} 退出当前有效，新价格编号 ${result.data.priceId} 自 ${range} 生效；`
-            + `核算状态 ${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`, scope);
-        })
-        .catch(fail);
-    } else {
-      api.createEnergyPrice({
-        energyType,
-        workshopId: workshopId || null,
-        effectiveDate,
-        unitCode: unit,
-        unitPriceYuanPerUnit: unitPrice.trim(),
-      }, {requestId, operatorName: operatorName.trim()})
-        .then(result => {
-          const scope = result.data.affectedScope;
-          const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
-          done(`已新增价格编号 ${result.data.priceId}，自 ${range} 生效。`, scope);
-        })
-        .catch(fail);
-    }
+    api.createEnergyPrice({
+      energyType,
+      workshopId: workshopId || null,
+      effectiveDate,
+      unitCode: unit,
+      unitPriceYuanPerUnit: unitPrice.trim(),
+    }, {requestId, operatorName: operatorName.trim()})
+      .then(result => {
+        const scope = result.data.affectedScope;
+        const range = scope.to ? `${scope.from} 至 ${scope.to}` : `${scope.from} 起`;
+        done(`已登记价格 ${result.data.priceId}，自 ${range} 起用；`
+          + `${CORRECTION_STATUS_LABELS[result.data.status] ?? result.data.status}。`
+          + '已经算过的历史成本仍按原价格，不会跟着变。', scope, result.data.status);
+      })
+      .catch(fail);
   };
 
   return (
-    <div className="en-overlay" role="dialog" aria-modal="true" aria-label={correcting ? '更正原价格' : '新增价格'}>
+    <div className="en-overlay" role="dialog" aria-modal="true" aria-label="登记能源价格">
       <div className="en-dialog">
         <header>
-          <h3>{correcting ? '更正原价格' : '新增价格'}</h3>
+          <h3>登记能源价格</h3>
           <button type="button" className="en-close" aria-label="关闭" onClick={onClose}>×</button>
         </header>
-
-        {correcting && (
-          <div className="en-origin">
-            <p>原价格编号 {origin.priceId}：{formatPrice(origin.unitPriceYuanPerUnit)} 元/{origin.unitCode}，
-              自 {origin.effectiveDate} 生效，{ENERGY_SCOPE_LABELS[origin.scope]}。</p>
-            <p className="en-muted">保存后原价格保留在历史里，只退出「当前有效」，不会被删除。</p>
-          </div>
-        )}
 
         <div className="en-form">
           <label className="en-field">
@@ -467,7 +541,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
             </select>
           </label>
           <label className="en-field">
-            <span>生效日</span>
+            <span>生效日期</span>
             <input type="date" value={effectiveDate} onChange={event => setEffectiveDate(event.target.value)} />
             {fieldErrors.effectiveDate && <em className="en-field-error">{fieldErrors.effectiveDate}</em>}
           </label>
@@ -477,7 +551,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
               onChange={event => setUnitPrice(event.target.value)} />
             {fieldErrors.unitPriceYuanPerUnit
               ? <em className="en-field-error">{fieldErrors.unitPriceYuanPerUnit}</em>
-              : <em className="en-hint">可填 0（自产或免费）；单位随能源类型自动带出。</em>}
+              : <em className="en-hint">可填 0（自产或免费）；单位自动带出。</em>}
           </label>
           <label className="en-field en-field-wide">
             <span>经办人</span>
@@ -485,20 +559,15 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
               onChange={event => setOperatorName(event.target.value)} />
             {fieldErrors.operatorName && <em className="en-field-error">{fieldErrors.operatorName}</em>}
           </label>
-          {correcting && (
-            <label className="en-field en-field-wide">
-              <span>更正原因</span>
-              <textarea rows={2} value={reason} placeholder="说明为什么要改，例如：核对约定价格后更正原录入值"
-                onChange={event => setReason(event.target.value)} />
-              {fieldErrors.reason && <em className="en-field-error">{fieldErrors.reason}</em>}
-            </label>
-          )}
         </div>
 
+        {/* 只留一条提醒，说两件事：这条价怎么生效、单价填什么。
+            顺带交代「同一天再录一次会覆盖」——这是录错价唯一的修正方式，
+            不写出来，用户会以为又录重了。 */}
         <p className="en-dialog-note">
-          {correcting
-            ? '更正会生成一条新价格，并让原价格退出当前有效；受影响范围的核算需要重新补算。'
-            : '按实际用能日生效；已核定的历史核算保留原价格依据，不会被这次新增改写。'}
+          按用能日生效，已算过的历史成本不受影响；同一天同范围再录一次会覆盖旧价。
+          {' '}
+          单价填<strong>账单总额 ÷ 用量</strong>。
         </p>
 
         {failure && <p className="en-error" role="alert">{failure}</p>}
@@ -506,7 +575,7 @@ function PriceDialog({workshops, origin, onClose, onSaved}: PriceDialogProps) {
         <footer>
           <button type="button" className="button" onClick={onClose} disabled={saving}>取消</button>
           <button type="button" className="button button-primary" onClick={submit} disabled={saving}>
-            {saving ? '保存中…' : correcting ? '确认更正' : '保存'}
+            {saving ? '保存中…' : '保存'}
           </button>
         </footer>
       </div>

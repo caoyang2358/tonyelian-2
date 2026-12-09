@@ -1,12 +1,14 @@
 package cn.copper.phase2.costing;
 
 import cn.copper.phase2.common.BusinessException;
+import cn.copper.phase2.common.DataClock;
 import cn.copper.phase2.common.ErrorCode;
 import cn.copper.phase2.common.Json;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,9 +31,13 @@ public class CostQueryService {
     private static final int MAX_PAGE_SIZE = 200;
 
     private final CostRepository repo;
+    private final MaterialPriceService prices;
+    private final DataClock clock;
 
-    public CostQueryService(CostRepository repo) {
+    public CostQueryService(CostRepository repo, MaterialPriceService prices, DataClock clock) {
         this.repo = repo;
+        this.prices = prices;
+        this.clock = clock;
     }
 
     // ---------------------------------------------------------------- K01
@@ -50,6 +56,19 @@ public class CostQueryService {
         Map<Long, Map<String, Object>> snapshot = run == null
                 ? Map.of() : snapshotByMaterial(run.inputSnapshot());
 
+        // 按价估值只是「数量 × 该物料自己的维护单价」，与账面成本是两套数：
+        // 账面来自成本流水（含铜料与能源），估值只回答「现在值多少」。两者并列给出，谁也不覆盖谁。
+        LocalDate asOf = clock.today();
+        List<MaterialPriceModels.CurrentPrice> materialPrices = prices.currentPrices(asOf);
+        // 价格按物料（含规格）取，不按类型：铜丝不同规格各有各的价，
+        // 用类型匹配会让 Φ2.0 拿到 Φ2.6 的数。
+        Map<Long, MaterialPriceModels.CurrentPrice> priceByMaterial = new LinkedHashMap<>();
+        materialPrices.forEach(price -> {
+            if (price.materialId() != null && price.unitPriceYuanPerTon() != null) {
+                priceByMaterial.put(price.materialId(), price);
+            }
+        });
+
         List<Map<String, Object>> items = new ArrayList<>();
         int matched = 0;
         for (CostRepository.MaterialRow material : repo.materials()) {
@@ -65,7 +84,8 @@ public class CostQueryService {
                 continue;
             }
             items.add(stockItem(material, balances.get(material.materialId()), reservations,
-                    values.get(material.materialId()), snapshot.get(material.materialId()), run));
+                    values.get(material.materialId()), snapshot.get(material.materialId()), run,
+                    priceByMaterial.get(material.materialId())));
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
@@ -75,6 +95,7 @@ public class CostQueryService {
         envelope.put("total", matched);
         envelope.put("costRun", runSummary(run));
         envelope.put("unitCostBasis", "MOVING_WEIGHTED_AVERAGE");
+        envelope.put("asOfDate", asOf.toString());
         envelope.put("missingItems", run == null
                 ? List.of(CostModels.missing(CODE_COST_RUN_MISSING_TEXT))
                 : List.of());
@@ -83,12 +104,80 @@ public class CostQueryService {
 
     private static final String CODE_COST_RUN_MISSING_TEXT = "COST_RUN_MISSING";
 
+    // ---------------------------------------------------------------- 账龄
+
+    /**
+     * 四类事实的中文名。前三类进「过期」判定；材料价单列在 ignored 里，
+     * 但同样要有中文名——否则页面会直接印出 MATERIAL_PRICE 这种内部枚举。
+     */
+    private static final Map<String, String> KIND_LABELS = Map.of(
+            "STOCK_MOVEMENT", "库存流水",
+            "METER_READING", "抄表",
+            "ENERGY_PRICE", "能源价格",
+            "FINISHED_ALLOCATION", "订单归属",
+            "MATERIAL_PRICE", "材料单价");
+
+    /**
+     * 账龄：账上的结果还能不能代表库里的事实。
+     *
+     * <p>回答的是「改完之后账旧没旧」，而不是「有没有改过价」。两者差别很实际：
+     * 改材料单价不动账（材料价不进成本流水，只乘估值列），若一并算作过期，
+     * 重算完提示仍在，就成了永久误报——用户会以为重算没生效。</p>
+     *
+     * <p>所以只认三类真正进入核算的事实：库存流水、抄表、能源价格。
+     * 材料价单独放在 {@code ignored} 里并附原因，让「改了价但不用重算」这件事
+     * 由页面说出口，而不是留给用户猜。</p>
+     *
+     * <p>判据用录入时刻而非业务日期，见 {@link CostRepository#staleness}。</p>
+     */
+    public Map<String, Object> staleness() {
+        CostRepository.RunRow run = repo.latestPublishedRun().orElse(null);
+        Map<String, Object> data = new LinkedHashMap<>();
+        if (run == null || run.completedAt() == null) {
+            // 从没算过，或算过却没留下完成时刻：都无法证明账是对的，一律按过期处理。
+            data.put("stale", true);
+            data.put("costRunId", run == null ? null : run.costRunId());
+            data.put("costRunCompletedAt", null);
+            data.put("changes", List.of());
+            data.put("ignored", List.of());
+            return data;
+        }
+
+        List<Map<String, Object>> changes = new ArrayList<>();
+        List<Map<String, Object>> ignored = new ArrayList<>();
+        for (CostRepository.StalenessRow row
+                : repo.staleness(Timestamp.valueOf(run.completedAt().toLocalDateTime()))) {
+            if (row.count() == 0) {
+                continue;
+            }
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("kind", row.kind());
+            entry.put("label", KIND_LABELS.getOrDefault(row.kind(), row.kind()));
+            entry.put("count", row.count());
+            entry.put("latestAt", row.latestAt());
+            if ("MATERIAL_PRICE".equals(row.kind())) {
+                entry.put("reason", "材料价不参与核算，改价只影响库存价值的估值列，已核算的账不受影响。");
+                ignored.add(entry);
+            } else {
+                changes.add(entry);
+            }
+        }
+
+        data.put("costRunId", run.costRunId());
+        data.put("costRunCompletedAt", run.completedAt());
+        data.put("changes", changes);
+        data.put("ignored", ignored);
+        data.put("stale", !changes.isEmpty());
+        return data;
+    }
+
     private Map<String, Object> stockItem(CostRepository.MaterialRow material,
                                           CostRepository.BalanceRow balance,
                                           Map<Long, BigDecimal> reservations,
                                           CostRepository.MaterialValue value,
                                           Map<String, Object> snapshot,
-                                          CostRepository.RunRow run) {
+                                          CostRepository.RunRow run,
+                                          MaterialPriceModels.CurrentPrice ownPrice) {
         BigDecimal physical = balance == null
                 ? BigDecimal.ZERO.setScale(CostModels.TON_SCALE) : balance.physicalQuantityTon();
         BigDecimal reserved = reservations.getOrDefault(material.materialId(),
@@ -135,7 +224,8 @@ public class CostQueryService {
         item.put("specification", material.specification());
         item.put("physicalQuantityTon", CostModels.ton(physical));
         item.put("reservedQuantityTon", CostModels.ton(reserved));
-        item.put("availableQuantityTon", CostModels.ton(physical.subtract(reserved)));
+        BigDecimal available = physical.subtract(reserved);
+        item.put("availableQuantityTon", CostModels.ton(available));
         item.put("knownValueYuan", CostModels.money(knownValue));
         item.put("totalValueYuan", CostModels.money(totalValue));
         item.put("unitCostYuanPerTon", CostModels.unit(totalValue == null ? null : unitCost));
@@ -143,20 +233,60 @@ public class CostQueryService {
         item.put("costRunId", run == null ? null : run.costRunId());
         item.put("balanceVersion", balance == null ? 0L : balance.version());
 
-        // 公共成品自由池要按规格单独记账（V6 没有这张表）。没有它就只能说「不可得」，
-        // 不能把整个物料的均价当成公共池均价。
-        if ("FINISHED_WIRE".equals(material.type())) {
-            item.put("freePublicQuantityTon", null);
-            item.put("freePublicValueYuan", null);
-            item.put("freePublicUnitCostYuanPerTon", null);
-            missing.add(CostModels.CODE_PUBLIC_POOL_NOT_TRACKED);
+        // 自由公共份额：实物量减有效预留后仍未归属任何订单的部分，按本物料统一均价折算价值。
+        //
+        // 口径依据：核算采用移动加权平均，同一物料内的单位成本唯一，因此自由份额的价值
+        // ＝ 自由量 × 均价，与已归属份额的价值相加恰好等于总在库价值——既不重复也不遗漏。
+        // 成品铜丝走同一口径：其规格就是物料本身，不存在「跨规格借用均价」的问题。
+        //
+        // 早期版本对 FINISHED_WIRE 直接返回 null 并报 PUBLIC_POOL_NOT_TRACKED，理由是缺少
+        // 按规格独立记账的公共池台账。该缺项表达的是「未实现」，而非「数据缺失」，会让
+        // 整个物料被判定为不完整；现改为按上述口径给出可复算的数值。
+        // 若将来引入批次成本（FIFO / 指定批次），自由份额必须改从公共池台账取值，
+        // 因为一个物料内会存在多个单位成本。
+        //
+        // 同时修正原先的对称性问题：数量取「实物 − 预留」，金额却取总的在库价值，
+        // 只在 reserved = 0 时偶然相等；reserved > 0 时会把已归属部分的价值重复计入自由份额。
+        BigDecimal freeQuantity = physical.subtract(reserved);
+        if (freeQuantity.signum() < 0) {
+            freeQuantity = BigDecimal.ZERO.setScale(CostModels.TON_SCALE);
+        }
+        BigDecimal freeValue = null;
+        if (totalValue != null) {
+            // 实物为 0 时自由份额就是明确的零，不是「不可得」——除以 0 才算不可得。
+            freeValue = physical.signum() > 0
+                    ? totalValue.multiply(freeQuantity)
+                            .divide(physical, CostModels.AMOUNT_SCALE, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        }
+        item.put("freePublicQuantityTon", CostModels.ton(freeQuantity));
+        item.put("freePublicValueYuan", CostModels.money(freeValue));
+        item.put("freePublicUnitCostYuanPerTon", CostModels.unit(freeValue == null ? null : unitCost));
+
+        // 按物料价估值：数量 × 该物料自己的维护单价。没维护过就没有金额——
+        // 「不知道值多少」与「值 0 元」是两件事，也不能借铜板价顶上一个看起来合理的数：
+        // 铜杆、铜丝与铜板不是同一件东西，借来的价会把加工增值抹平。
+        if (ownPrice == null || ownPrice.unitPriceYuanPerTon() == null) {
+            item.put("valuationPriceYuanPerTon", null);
+            item.put("valuationEffectiveDate", null);
+            item.put("estimatedTotalValueYuan", null);
+            item.put("estimatedReservedValueYuan", null);
+            item.put("estimatedAvailableValueYuan", null);
         } else {
-            item.put("freePublicQuantityTon", CostModels.ton(physical.subtract(reserved)));
-            item.put("freePublicValueYuan", CostModels.money(totalValue));
-            item.put("freePublicUnitCostYuanPerTon", CostModels.unit(totalValue == null ? null : unitCost));
+            BigDecimal unitPrice = ownPrice.unitPriceYuanPerTon();
+            item.put("valuationPriceYuanPerTon", CostModels.unit(unitPrice));
+            item.put("valuationEffectiveDate", ownPrice.effectiveDate());
+            item.put("estimatedTotalValueYuan", estimate(physical, unitPrice));
+            item.put("estimatedReservedValueYuan", estimate(reserved, unitPrice));
+            item.put("estimatedAvailableValueYuan", estimate(available, unitPrice));
         }
         item.put("missingItems", missing.stream().distinct().map(CostModels::missing).toList());
         return item;
+    }
+
+    /** 数量 × 单价，按分保留。数量为 0 时是明确的 0，不是「算不出来」。 */
+    private static BigDecimal estimate(BigDecimal quantityTon, BigDecimal unitPrice) {
+        return quantityTon.multiply(unitPrice).setScale(CostModels.AMOUNT_SCALE, RoundingMode.HALF_UP);
     }
 
     // ---------------------------------------------------------------- K02
@@ -322,7 +452,9 @@ public class CostQueryService {
      * 仓储未打桩时按空集合处理，不改变既有判定。
      */
     private Set<Long> uncoveredOrders(long costRunId) {
-        Set<Long> found = repo.ordersWithUncoveredDirectOutput(costRunId);
+        // 查询侧给空集合 = 按全部订单判定：它回答「这一版账里有没有漏算的订单」，
+        // 与「这次重算碰了哪几张单」无关。
+        Set<Long> found = repo.ordersWithUncoveredDirectOutput(costRunId, List.of());
         return found == null ? Set.of() : found;
     }
 
@@ -348,6 +480,25 @@ public class CostQueryService {
         List<Map<String, Object>> items = new ArrayList<>();
         LinkedHashSet<String> missing = new LinkedHashSet<>();
         BigDecimal known = null;
+        RestoredSnapshot restoredSnapshot = run == null
+                ? new RestoredSnapshot(Map.of(), Map.of()) : restoredOf(run.inputSnapshot());
+        Map<String, Map<String, Object>> restoredBySource = restoredSnapshot.bySource();
+        BigDecimal restoredTotal = BigDecimal.ZERO;
+        boolean restoredSeen = false;
+        boolean restoredComplete = true;
+        LinkedHashSet<String> restoredMissing = new LinkedHashSet<>();
+        // 来源构成：自产材料 / 自产能源 / 外购成品 / 其他。它和成本合计是同一笔钱，
+        // 只是按来源拆开——合计由成本项求和给出，这里绝不另加一遍。
+        CostOriginSnapshot originSnapshot = run == null
+                ? new CostOriginSnapshot(Map.of(), Map.of()) : originOf(run.inputSnapshot());
+        Map<String, Map<String, Object>> originBySource = originSnapshot.bySource();
+        BigDecimal originSelfMaterial = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        BigDecimal originSelfEnergy = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        BigDecimal originPurchased = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        BigDecimal originOther = BigDecimal.ZERO.setScale(CostModels.AMOUNT_SCALE);
+        boolean originSeen = false;
+        boolean originComplete = true;
+        LinkedHashSet<String> originMissing = new LinkedHashSet<>();
         if (run != null) {
             List<CostRepository.OrderItemRow> rows = repo.orderItems(run.costRunId(), orderId);
             for (CostRepository.OrderItemRow row : rows) {
@@ -361,6 +512,60 @@ public class CostQueryService {
                 item.put("energyAllocationId", row.energyAllocationId());
                 List<String> rowMissing = missingCodes(row.missingItems());
                 item.put("missingItems", rowMissing.stream().map(CostModels::missing).toList());
+                Map<String, Object> restored = restoredBySource.get(row.sourceKey());
+                if (restored != null) {
+                    item.put("restored", restoredBlock(restored));
+                    BigDecimal energy = decimal(restored.get("energyYuan"));
+                    if (energy != null) {
+                        restoredTotal = restoredTotal.add(energy);
+                        restoredSeen = true;
+                    }
+                    if (!Boolean.TRUE.equals(restored.get("complete"))) {
+                        restoredComplete = false;
+                        restoredMissing.addAll(strings(restored.get("missingItems")));
+                    }
+                } else if (CostModels.ITEM_ROD_ISSUE.equals(row.itemType())
+                        || CostModels.ITEM_PUBLIC_FINISHED.equals(row.itemType())) {
+                    // 这两类成本项里本来就含车间一能源。拆不出来不等于不含，
+                    // 所以标成「未能完整还原」，而不是当作 0 元写出去。
+                    restoredComplete = false;
+                }
+                Map<String, Object> origin = originBySource.get(row.sourceKey());
+                if (origin != null) {
+                    originSeen = true;
+                    BigDecimal selfMaterial = decimal(origin.get("selfMaterialYuan"));
+                    BigDecimal selfEnergy = decimal(origin.get("selfEnergyYuan"));
+                    BigDecimal purchased = decimal(origin.get("purchasedYuan"));
+                    BigDecimal other = decimal(origin.get("otherYuan"));
+                    if (selfMaterial != null) {
+                        originSelfMaterial = originSelfMaterial.add(selfMaterial);
+                    }
+                    if (selfEnergy != null) {
+                        originSelfEnergy = originSelfEnergy.add(selfEnergy);
+                    }
+                    if (purchased != null) {
+                        originPurchased = originPurchased.add(purchased);
+                    }
+                    if (other != null) {
+                        originOther = originOther.add(other);
+                    }
+                    if (!Boolean.TRUE.equals(origin.get("complete")) || selfEnergy == null) {
+                        originComplete = false;
+                        originMissing.addAll(strings(origin.get("missingItems")));
+                    }
+                } else if (CostModels.ITEM_WORKSHOP_ENERGY.equals(row.itemType())
+                        && row.amountYuan() != null) {
+                    // 车间二能源直接归属订单，它本身就是一笔电水气费，没有材料与外购可拆，
+                    // 所以核算快照不给它来源块。但「成本构成」必须把它算进来：漏掉它，自产
+                    // 能源就少一块，构成合计比成本合计小，差额会被读成「钱算错了」。
+                    // 口径上它 100% 是能源，不需要任何配比假设。
+                    originSeen = true;
+                    originSelfEnergy = originSelfEnergy.add(row.amountYuan());
+                } else if (row.amountYuan() != null) {
+                    // 有金额却没来源记录（发货对应的入库流水不在本批次范围内就是这样）：
+                    // 这笔钱进了合计却拆不出来源。标成不完整，别让页面以为几行已经加平了。
+                    originComplete = false;
+                }
                 items.add(item);
                 if (row.amountYuan() != null) {
                     known = known == null ? row.amountYuan() : known.add(row.amountYuan());
@@ -402,6 +607,38 @@ public class CostQueryService {
         costBlock.put("costRunId", run == null ? null : run.costRunId());
         data.put("cost", costBlock);
         data.put("costItems", items);
+        // 「其中：车间一能源」。它是成本项的组成部分，不再计入合计，
+        // 所以单独一块下发，且不进 missingItems——进那里会让整单的「成本合计」变成缺失。
+        if (restoredSeen) {
+            Map<String, Object> restoredBlock = new LinkedHashMap<>();
+            restoredBlock.put("code", CostModels.RESTORED_WORKSHOP1_ENERGY);
+            restoredBlock.put("label", "车间一能源");
+            restoredBlock.put("amountYuan", CostModels.money(restoredTotal));
+            restoredBlock.put("complete", restoredComplete);
+            restoredBlock.put("rule", restoredSnapshot.rule());
+            restoredBlock.put("missingItems", restoredMissing.stream().map(CostModels::missing).toList());
+            data.put("restoredCost", restoredBlock);
+        } else {
+            data.put("restoredCost", null);
+        }
+        // 成本构成与成本合计是同一笔钱的两个视角：合计回答「多少」，构成回答「这笔钱
+        // 来自自产还是外购」。外购份额只含采购价，所以它永远不会出现在「自产能耗」里。
+        if (originSeen) {
+            Map<String, Object> composition = new LinkedHashMap<>();
+            composition.put("selfMaterialYuan", CostModels.money(originSelfMaterial));
+            composition.put("selfEnergyYuan", CostModels.money(originSelfEnergy));
+            composition.put("purchasedYuan", CostModels.money(originPurchased));
+            composition.put("otherYuan", CostModels.money(originOther));
+            composition.put("totalYuan", CostModels.money(originSelfMaterial.add(originSelfEnergy)
+                    .add(originPurchased).add(originOther)));
+            composition.put("hasPurchased", originPurchased.signum() > 0);
+            composition.put("complete", originComplete);
+            composition.put("rule", originSnapshot.rule());
+            composition.put("missingItems", originMissing.stream().map(CostModels::missing).toList());
+            data.put("costComposition", composition);
+        } else {
+            data.put("costComposition", null);
+        }
         List<String> missingList = new ArrayList<>(missing);
         if (run == null) {
             missingList.add(CODE_COST_RUN_MISSING_TEXT);
@@ -411,8 +648,67 @@ public class CostQueryService {
         }
         data.put("missingItems", missingList.stream().map(CostModels::missing).toList());
         data.put("recalculationPending", totalCost == null);
+        // 估算毛利与列表同一套判定，不在这里重新推一遍门禁：抽屉把它当主角显示，
+        // 若这里自己算一个数，就可能与列表给出不一致的结论（列表说不可展示、抽屉却给出金额）。
+        // 直接复用 orderItem 的判定，保证同一单在两个位置读到的结论一致。
+        CostRepository.OrderCostTotal pnlTotal = run == null ? null
+                : repo.orderCostTotals(run.costRunId()).stream()
+                    .filter(row -> row.orderId() != null && row.orderId() == orderId)
+                    .findFirst().orElse(null);
+        Map<String, Object> pnl = orderItem(order, pnlTotal, run,
+                run != null && uncoveredOrders(run.costRunId()).contains(orderId));
+        data.put("estimatedProfitYuan", pnl.get("estimatedProfitYuan"));
+        data.put("profitDisplayable", pnl.get("profitDisplayable"));
+        data.put("profitBlockedReason", pnl.get("profitBlockedReason"));
         data.put("calculationScope", "MATERIAL_AND_ENERGY_ONLY");
         data.put("version", order.version());
+        return data;
+    }
+
+    // ---------------------------------------------------------------- K08
+
+    /**
+     * 车间一能源的去向：投入的一笔钱，最后进了订单、留在铜杆、留在铜丝，还是在制。
+     *
+     * <p>不带批次参数时看最近一次已提交的核算，与 K01/K03 的「当前运行」同一个口径，
+     * 不会出现「库存看的是 30 次、去向看的是 28 次」这种对不上的情况。</p>
+     *
+     * <p>没有去向快照时明确返回 {@code available=false} 与原因，不返回一组 0——
+     * 那会被读成「一分钱能源都没投入」。</p>
+     */
+    public Map<String, Object> energyPool(Long costRunId) {
+        CostRepository.RunRow run = costRunId == null
+                ? repo.latestPublishedRun().orElse(null)
+                : repo.run(costRunId).orElseThrow(
+                        () -> new BusinessException(ErrorCode.NOT_FOUND, "核算批次不存在。"));
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("costRunId", run == null ? null : String.valueOf(run.costRunId()));
+        data.put("status", run == null ? "NOT_RUN" : run.status());
+        data.put("completedAt", run == null ? null : run.completedAt());
+
+        Object parsed = run == null ? null : parseJson(run.inputSnapshot());
+        Map<String, Object> pool = parsed instanceof Map<?, ?> snapshot
+                && snapshot.get("workshop1EnergyPool") instanceof Map<?, ?> raw
+                ? asMap(raw) : null;
+        if (pool == null) {
+            data.put("available", false);
+            data.put("reason", run == null ? "COST_RUN_MISSING" : "COST_RUN_WITHOUT_ENERGY_POOL");
+            return data;
+        }
+
+        data.put("available", true);
+        data.put("rule", pool.get("rule") instanceof Map<?, ?> rule ? asMap(rule) : null);
+        for (String field : List.of("investedYuan", "toOrdersYuan", "inRodStockYuan",
+                "inWireStockYuan", "inProgressYuan", "differenceYuan")) {
+            data.put(field, pool.get(field) == null ? null : String.valueOf(pool.get(field)));
+        }
+        data.put("complete", Boolean.TRUE.equals(pool.get("complete")));
+        data.put("missingItems", strings(pool.get("missingItems")).stream()
+                .map(CostModels::missing).toList());
+        Object difference = pool.get("differenceYuan");
+        data.put("balanced", difference != null
+                && new BigDecimal(String.valueOf(difference)).signum() == 0);
         return data;
     }
 
@@ -451,8 +747,91 @@ public class CostQueryService {
         return result;
     }
 
-    private static List<String> missingCodes(String json) {
-        Object parsed = parseJson(json);
+    /** 还原额按成本项来源键索引；规则单独拿出来，供页面说明「这个数怎么来的」。 */
+    private record RestoredSnapshot(Map<String, Object> rule, Map<String, Map<String, Object>> bySource) {
+    }
+
+    /** 来源构成同样按成本项来源键索引，与还原额共用一副键，页面才能按行对上。 */
+    private record CostOriginSnapshot(Map<String, Object> rule, Map<String, Map<String, Object>> bySource) {
+    }
+
+    private static CostOriginSnapshot originOf(String inputSnapshot) {
+        Object parsed = parseJson(inputSnapshot);
+        if (!(parsed instanceof Map<?, ?> snapshot)
+                || !(snapshot.get("costOrigin") instanceof Map<?, ?> block)) {
+            return new CostOriginSnapshot(Map.of(), Map.of());
+        }
+        Map<String, Object> rule = block.get("rule") instanceof Map<?, ?> raw
+                ? asMap(raw) : Map.of();
+        Map<String, Map<String, Object>> bySource = new LinkedHashMap<>();
+        if (block.get("items") instanceof List<?> items) {
+            for (Object raw : items) {
+                if (raw instanceof Map<?, ?> item && item.get("sourceKey") != null) {
+                    bySource.put(String.valueOf(item.get("sourceKey")), asMap(item));
+                }
+            }
+        }
+        return new CostOriginSnapshot(rule, bySource);
+    }
+
+    private static RestoredSnapshot restoredOf(String inputSnapshot) {
+        Object parsed = parseJson(inputSnapshot);
+        if (!(parsed instanceof Map<?, ?> snapshot)
+                || !(snapshot.get("restoredCost") instanceof Map<?, ?> block)) {
+            return new RestoredSnapshot(Map.of(), Map.of());
+        }
+        Map<String, Object> rule = block.get("rule") instanceof Map<?, ?> raw
+                ? asMap(raw) : Map.of();
+        Map<String, Map<String, Object>> bySource = new LinkedHashMap<>();
+        if (block.get("items") instanceof List<?> items) {
+            for (Object raw : items) {
+                if (raw instanceof Map<?, ?> item && item.get("sourceKey") != null) {
+                    bySource.put(String.valueOf(item.get("sourceKey")), asMap(item));
+                }
+            }
+        }
+        return new RestoredSnapshot(rule, bySource);
+    }
+
+    private static Map<String, Object> asMap(Map<?, ?> raw) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        raw.forEach((key, entry) -> value.put(String.valueOf(key), entry));
+        return value;
+    }
+
+    private static Map<String, Object> restoredBlock(Map<String, Object> restored) {
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("code", restored.get("code"));
+        block.put("amountYuan", restored.get("energyYuan"));
+        block.put("complete", restored.get("complete"));
+        block.put("missingItems", strings(restored.get("missingItems")).stream()
+                .map(CostModels::missing).toList());
+        return block;
+    }
+
+    private static BigDecimal decimal(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return new BigDecimal(String.valueOf(value));
+        } catch (NumberFormatException notNumeric) {
+            return null;
+        }
+    }
+
+    private static List<String> strings(Object value) {
+        if (!(value instanceof List<?> list)) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>(list.size());
+        for (Object raw : list) {
+            result.add(String.valueOf(raw));
+        }
+        return result;
+    }
+
+    private static List<String> missingCodes(String json) {        Object parsed = parseJson(json);
         if (!(parsed instanceof List<?> list)) {
             return List.of();
         }

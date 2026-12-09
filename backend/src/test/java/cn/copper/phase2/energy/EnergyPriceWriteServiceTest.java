@@ -16,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -85,7 +86,23 @@ class EnergyPriceWriteServiceTest {
 
     private static EnergyPriceWriteService service(EnergyRepository repository,
                                                    ChangeLogRepository changeLog) {
-        return new EnergyPriceWriteService(repository, changeLog, passThrough());
+        // 默认「已核算的价与当日应适用价不一致」，保持需要 PENDING 语义的用例；
+        // 无需补算的场景单独构造（见「影响区间内没有价差」）。
+        EnergyRecalcScanService scan = mock(EnergyRecalcScanService.class);
+        when(scan.pendingOf(anyString(), any(), any(), any())).thenReturn(Optional.of(pending()));
+        return service(repository, scan, changeLog);
+    }
+
+    private static EnergyPriceWriteService service(EnergyRepository repository,
+                                                   EnergyRecalcScanService scan,
+                                                   ChangeLogRepository changeLog) {
+        return new EnergyPriceWriteService(repository, changeLog, passThrough(), scan);
+    }
+
+    /** 一条待补算：判定本身在 EnergyRecalcScanServiceTest 里测，这里只验证状态怎么取。 */
+    private static EnergyModels.PendingRecalc pending() {
+        return new EnergyModels.PendingRecalc("ELECTRICITY", "电", "2026-11-19", "2026-11-19", 1,
+                "kWh", "0.8500000000", "0.9000000000", "51.00", "5", List.of("1"));
     }
 
     @Test
@@ -109,8 +126,10 @@ class EnergyPriceWriteServiceTest {
         // 后面没有更晚的价：影响一直向后生效，不编造一个结束日。
         assertNull(result.affectedScope().to());
         assertEquals(java.util.List.of("2"), result.affectedScope().workshopIds());
-        // 核算服务未接入，不能伪造运行号。
+        // 价格变更不自动触发补算，不能伪造运行号。
         assertNull(result.costRunId());
+        // 影响区间内有耗用（默认 mock 为 true），状态为待补算。
+        assertEquals("PENDING", result.status());
     }
 
     @Test
@@ -133,18 +152,31 @@ class EnergyPriceWriteServiceTest {
         assertEquals("张工", captor.getValue().operatorName());
     }
 
+    /**
+     * 同一天同范围再录一次：不再拒绝，改为停用旧行、以新行承接。
+     *
+     * <p>这是「更正原价格」停用后录错价的唯一出路（2026-12-03）。旧行整体保留、
+     * 只把 is_current 置 0，并把它的主键记到新行的 supersedes_price_id 上，链路不断。</p>
+     */
     @Test
-    void 同能源同范围同生效日重复时提示核对原价格() {
+    void 同日同范围重复录入时以新录的为准并保留旧行() {
         EnergyRepository repository = mock(EnergyRepository.class);
+        ChangeLogRepository changeLog = mock(ChangeLogRepository.class);
         when(repository.workshopExists(anyLong())).thenReturn(true);
-        when(repository.existsCurrent(anyString(), any(), any(), any())).thenReturn(true);
+        when(repository.currentAt(anyString(), any(), any()))
+                .thenReturn(Optional.of(new PriceRow(9100L, "ELECTRICITY", 1L, LocalDate.of(2026, 12, 1),
+                        "kWh", new BigDecimal("0.85"), true, null, "张工", null, 0L,
+                        OffsetDateTime.parse("2026-11-17T14:56:20+08:00"))));
+        when(repository.insert(anyString(), any(), any(), anyString(), any(), any(), any(), anyString()))
+                .thenReturn(9300L);
+        when(repository.nextEffectiveDate(anyString(), any(), any(), any())).thenReturn(Optional.empty());
+        when(changeLog.insert(any())).thenReturn(9602L);
 
-        BusinessException error = assertThrows(BusinessException.class,
-                () -> service(repository, mock(ChangeLogRepository.class)).create(json(CREATE_BODY)));
+        service(repository, changeLog).create(json(CREATE_BODY));
 
-        assertEquals(ErrorCode.DUPLICATE_CODE, error.errorCode());
-        assertTrue(error.getMessage().contains("更正原价格"));
-        verify(repository, never()).insert(anyString(), any(), any(), anyString(), any(), any(), any(), anyString());
+        // 旧行退出当前有效集合，新行指向它
+        verify(repository).deactivate(9100L);
+        verify(repository).insert(eq("ELECTRICITY"), any(), any(), eq("kWh"), any(), eq(9100L), any(), anyString());
     }
 
     @Test
@@ -250,6 +282,37 @@ class EnergyPriceWriteServiceTest {
         assertEquals(LocalDate.parse("2027-01-31"), result.affectedScope().to());
         // 原行只退出"当前有效"，不能被物理删除。
         verify(repository).deactivate(9201L);
+    }
+
+    @Test
+    void 影响区间内没有价差时状态为无需补算() {
+        EnergyRepository repository = mock(EnergyRepository.class);
+        EnergyRecalcScanService scan = mock(EnergyRecalcScanService.class);
+        ChangeLogRepository changeLog = mock(ChangeLogRepository.class);
+        when(repository.lockRow(9201L)).thenReturn(Optional.of(
+                row(9201L, "ELECTRICITY", 2L, "2027-01-01", "1.0000000000", 0)));
+        when(repository.existsCurrent(anyString(), any(), any(), eq(9201L))).thenReturn(false);
+        when(repository.workshopExists(2L)).thenReturn(true);
+        when(repository.insert(anyString(), any(), any(), anyString(), any(), eq(9201L), any(), anyString()))
+                .thenReturn(9203L);
+        when(repository.nextEffectiveDate(anyString(), any(), any(), eq(9203L)))
+                .thenReturn(Optional.of(LocalDate.parse("2027-02-01")));
+        when(changeLog.insert(any())).thenReturn(9602L);
+        // 未来生效的协议价：区间内还没有已核算的耗用，不存在待补算的账。
+        when(scan.pendingOf(anyString(), any(), any(), any())).thenReturn(Optional.empty());
+
+        PriceCorrectionResult result = service(repository, scan, changeLog).correct("9201", json("""
+                {
+                  "requestId": "30000000-0000-4000-8000-000000000003",
+                  "expectedVersion": 0,
+                  "changes": {"unitPriceYuanPerUnit": "0.9500000000"},
+                  "reason": "提前录入下一年度协议价",
+                  "operatorName": "张工"
+                }
+                """));
+
+        // 报「待补算」会让人去找一个不存在的待办，这里必须如实说无需补算。
+        assertEquals("NOT_APPLICABLE", result.status());
     }
 
     @Test

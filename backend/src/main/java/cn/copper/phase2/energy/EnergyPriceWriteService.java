@@ -18,6 +18,7 @@ import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * S2-E05 新增生效价、S2-E06 原价更正。
@@ -26,8 +27,11 @@ import java.util.Map;
  * 并把原行退出当前有效集合。原价格、原版本、原经办人全部保留，因为已核定的核算版本
  * 引用着它们——删掉或覆盖会让历史账无法复算。</p>
  *
- * <p>{@code costRunId} 与 {@code status} 是核算服务的产物。核算模块尚未实现，
- * 这里返回 null 与 PENDING，表示"已排队待补算"，而不是伪造一个运行号。</p>
+ * <p>{@code costRunId} 恒为 null：价格变更不自动触发补算，K05 的区间是显式入参，
+ * 要不要重算由人决定，这里不伪造运行号。{@code status} 回答的是「有没有待办」——
+ * 影响区间内已核算的耗用里，只要有哪一天用的价与当日应适用价不一致，就标
+ * {@code PENDING}（待补算）；价没变、或那段时间还没核算过，则标
+ * {@code NOT_APPLICABLE}（无需补算）。判据见 {@link EnergyRecalcScanService}。</p>
  */
 @Service
 public class EnergyPriceWriteService {
@@ -50,12 +54,24 @@ public class EnergyPriceWriteService {
     private final EnergyRepository repository;
     private final ChangeLogRepository changeLog;
     private final IdempotencyService idempotency;
+    private final EnergyRecalcScanService recalcScan;
 
     public EnergyPriceWriteService(EnergyRepository repository, ChangeLogRepository changeLog,
-                                   IdempotencyService idempotency) {
+                                   IdempotencyService idempotency, EnergyRecalcScanService recalcScan) {
         this.repository = repository;
         this.changeLog = changeLog;
         this.idempotency = idempotency;
+        this.recalcScan = recalcScan;
+    }
+
+    /**
+     * 当前待补算清单：只读，不改任何成本。
+     *
+     * <p>页面用它做常驻待办——提示条可以关掉，待办不能：只要价目与已核算的账还对不上，
+     * 这条就一直挂在那儿，补算完成后自动消失。</p>
+     */
+    public EnergyModels.PendingRecalcPage pendingRecalculations() {
+        return recalcScan.page();
     }
 
     /** E05 新增一条生效价格。 */
@@ -75,11 +91,23 @@ public class EnergyPriceWriteService {
 
     private PriceWriteResult doCreate(CreateRequest request) {
         assertWorkshopExists(request.workshopId());
-        assertNoDuplicate(request.energyType(), request.workshopId(), request.effectiveDate(), null);
+
+        // 同一天同范围重复录入不再拒绝，改为「以新录的为准」：旧行退出当前有效集合，
+        // 新行承接匹配。这是「更正原价格」停用后录错价的唯一出路——记错电价重录一遍
+        // 即可，不必先去把原行删掉，那条路本身还要按对象逐个解释。
+        //
+        // 旧行不删、不丢字段，只是 is_current 置 0，`includeHistory` 仍查得到；
+        // 若这次录入是承接某条被替换的行，顺手记下 supersedes_price_id，链路不断。
+        Optional<PriceRow> replaced = repository
+                .currentAt(request.energyType(), request.workshopId(), request.effectiveDate());
+        if (replaced.isPresent()) {
+            repository.deactivate(replaced.get().priceId());
+        }
 
         long priceId = repository.insert(request.energyType(), request.workshopId(),
                 request.effectiveDate(), request.unitCode(), request.unitPrice(),
-                null, request.reason(), request.operatorName());
+                replaced.map(PriceRow::priceId).orElse(null),
+                request.reason(), request.operatorName());
 
         Map<String, Object> after = snapshot(request);
         changeLog.insert(new ChangeLogWrite(OBJECT_TYPE, String.valueOf(priceId), "CREATE",
@@ -90,7 +118,8 @@ public class EnergyPriceWriteService {
         return new PriceWriteResult(String.valueOf(priceId), 0, request.energyType(),
                 idOrNull(request.workshopId()),
                 scopeName(request.workshopId()), request.effectiveDate(), request.unitCode(),
-                EnergyRepository.plain(request.unitPrice()), null, scope);
+                EnergyRepository.plain(request.unitPrice()), null, scope,
+                statusOf(request.energyType(), scope));
     }
 
     private PriceCorrectionResult doCorrect(long priceId, CorrectionRequest request) {
@@ -141,7 +170,31 @@ public class EnergyPriceWriteService {
 
         AffectedScope scope = affectedScope(energyType, workshopId, effectiveDate, newPriceId);
         return new PriceCorrectionResult(String.valueOf(priceId), String.valueOf(newPriceId), 0,
-                String.valueOf(priceId), String.valueOf(changeLogId), scope, null, "PENDING");
+                String.valueOf(priceId), String.valueOf(changeLogId), scope, null,
+                statusOf(energyType, scope));
+    }
+
+    /**
+     * 这次价格变更有没有留下待补算。
+     *
+     * <p>判据 2026-12-08 收紧：原来是「影响区间内有没有耗用」，现在改成「区间内已核算的
+     * 耗用里，用的价跟当日应适用价是否不一致」。两个理由——</p>
+     *
+     * <ul>
+     *   <li><b>原来会误报</b>：某天有耗用但从没核算过，那是首次核算，不是重算；提示「需重新
+     *       核算」会把人引向一次重复劳动。</li>
+     *   <li><b>原来会漏报</b>：价改回同一个数（同日重录）也有耗用，重算结果一个字都不会变。</li>
+     * </ul>
+     *
+     * <p>这个判据是自愈的：补算一完成，两边立刻一致，待办消失，不需要「已处理」标记。
+     * 生效日在未来时直接判定无需补算——它还影响不到任何已发生的耗用。</p>
+     */
+    private String statusOf(String energyType, AffectedScope scope) {
+        Long workshopId = scope.workshopIds().isEmpty()
+                ? null : Long.valueOf(scope.workshopIds().get(0));
+        return recalcScan.pendingOf(energyType, workshopId, scope.from(), scope.to()).isPresent()
+                ? EnergyModels.COSTING_STATUS_PENDING
+                : EnergyModels.COSTING_STATUS_NOT_APPLICABLE;
     }
 
     /**
@@ -240,7 +293,7 @@ public class EnergyPriceWriteService {
             errors.put("operatorName", "经办人为必填项。");
         }
         if (reason == null) {
-            errors.put("reason", "更正原因不得为空，它要进入变更记录。");
+            errors.put("reason", "更正原因不得为空，该内容将写入变更记录。");
         } else if (reason.length() > EnergyModels.REASON_MAX) {
             errors.put("reason", "更正原因不得超过 " + EnergyModels.REASON_MAX + " 个字符。");
         }
