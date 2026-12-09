@@ -19,21 +19,20 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 铜原材料单价的存取。
+ * 物料单价的存取。
  *
  * <p>只做读写，不判业务规则：能不能改、该不该提示「已有同日价格」由服务层决定，
  * 因为那些话是给人看的，放在 SQL 旁边迟早会写歪。</p>
  *
- * <p>查询一律按 {@code scope_key} 定位主体：物料价用它自己的 {@code material_id}，
- * 纯铜基准价用 0（对应 {@code material_id IS NULL}）。直接用 {@code material_id = ?}
- * 的话，基准价的 {@code NULL} 永远匹配不上任何行，而 {@code IS NULL} 又得为每个调用点
- * 单独写一个分支。</p>
+ * <p>查询一律按 {@code scope_key} 定位主体。表上这个生成列是
+ * {@code COALESCE(material_id, 0)}：唯一索引里 NULL 互不相等，所以要生成一个可比较的键。
+ * 2026-12-09 去掉「铜市场参考价」后，新写入的价必有 {@code material_id}，
+ * 但表里还留着 {@code material_id IS NULL} 的历史行（scope_key = 0）——它们不再被任何
+ * 查询读到，也不删：价格是估值依据，删掉一条，按它估过的数就解释不清了。</p>
  */
 @Repository
 public class MaterialPriceRepository {
 
-    /** 纯铜基准价的主体编号。与表上的生成列 {@code scope_key} 同口径。 */
-    public static final long BASE_SCOPE = 0L;
 
     /** 一行价格。{@code current} 为 false 表示已被更正替换，仅供追溯。 */
     public record Row(long priceId, Long materialId, String materialType, LocalDate effectiveDate,
@@ -108,11 +107,17 @@ public class MaterialPriceRepository {
         this.jdbc = jdbc;
     }
 
-    /** 分页列表。默认只给当前有效价，打开历史才连被更正的一起给。 */
+    /**
+     * 分页列表。默认只给当前有效价，打开历史才连被同日重录替换的一起给。
+     *
+     * <p>只列具体物料的价：旧口径那条「铜市场参考价」（{@code material_id IS NULL}）
+     * 概念已去掉，再列出来会让人以为还能维护它。</p>
+     */
     public List<Row> search(String materialType, Long materialId, boolean includeHistory,
                             int offset, int size) {
         List<Object> args = new ArrayList<>();
-        StringBuilder sql = new StringBuilder(SELECT_LIST).append(" WHERE 1 = 1");
+        StringBuilder sql = new StringBuilder(SELECT_LIST)
+                .append(" WHERE p.material_id IS NOT NULL");
         if (materialType != null) {
             sql.append(" AND p.material_type = ?");
             args.add(materialType);
@@ -132,7 +137,8 @@ public class MaterialPriceRepository {
 
     public long count(String materialType, Long materialId, boolean includeHistory) {
         List<Object> args = new ArrayList<>();
-        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM p2_material_price WHERE 1 = 1");
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(*) FROM p2_material_price WHERE material_id IS NOT NULL");
         if (materialType != null) {
             sql.append(" AND material_type = ?");
             args.add(materialType);
@@ -248,7 +254,12 @@ public class MaterialPriceRepository {
                 """, ROW_MAPPER, scopeKey, Date.valueOf(on)).stream().findFirst();
     }
 
-    public long insert(Long materialId, String materialType, LocalDate effectiveDate,
+    /**
+     * 插入一条物料单价。
+     *
+     * <p>{@code materialId} 是基本类型：价必须挂在具体物料上，没有「不选物料」这种写法了。</p>
+     */
+    public long insert(long materialId, String materialType, LocalDate effectiveDate,
                        BigDecimal unitPriceYuanPerTon, Long supersedesPriceId, String reason,
                        String operatorName) {
         KeyHolder keyHolder = new GeneratedKeyHolder();
@@ -259,11 +270,7 @@ public class MaterialPriceRepository {
                          supersedes_price_id, is_current, reason, operator_name, version, recorded_at)
                     VALUES (?, ?, ?, ?, ?, 1, ?, ?, 0, NOW(3))
                     """, Statement.RETURN_GENERATED_KEYS);
-            if (materialId == null) {
-                ps.setNull(1, java.sql.Types.BIGINT);
-            } else {
-                ps.setLong(1, materialId);
-            }
+            ps.setLong(1, materialId);
             ps.setString(2, materialType);
             ps.setDate(3, Date.valueOf(effectiveDate));
             ps.setBigDecimal(4, unitPriceYuanPerTon);
@@ -278,7 +285,7 @@ public class MaterialPriceRepository {
         }, keyHolder);
         Number key = keyHolder.getKey();
         if (key == null) {
-            throw new IllegalStateException("铜价主键未返回。");
+            throw new IllegalStateException("物料单价主键未返回。");
         }
         return key.longValue();
     }

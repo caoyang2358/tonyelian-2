@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 铜原材料单价接口。
+ * 物料单价接口。
  *
  * <p>单独占 {@code /costing/material-prices} 子路径，不并进库存成本那几个端点：
  * 价格是人工维护的输入，库存成本是投影出来的结果，两者的写入权限与审计要求不同。</p>
@@ -31,7 +31,7 @@ public class MaterialPriceController {
         this.service = service;
     }
 
-    /** 价格列表，同时给出当日各件物料实际采用的价（含回落关系）。 */
+    /** 价格列表，同时给出当日各件物料实际采用的价（各用各的价，无回落）。 */
     @GetMapping
     public ApiResponse<PricePage> prices(
             @RequestParam(required = false) String materialType,

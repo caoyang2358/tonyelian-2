@@ -6,7 +6,7 @@ import './costing.css';
 import './energy.css';
 
 /**
- * 物料单价的维护抽屉：按<strong>具体物料</strong>维护，外加一条铜原材料基准价。
+ * 物料单价的维护抽屉：<strong>只按具体物料</strong>维护。
  *
  * <p>两个动作：看当前用哪个价、登记一条新价。录错价就直接同日重录一遍——
  * 「更正」已于 2026-12-03 停用（物料价只用于估值、不参与核算，且这一列答的是
@@ -17,15 +17,15 @@ import './energy.css';
  * <p>为什么按物料而不是按物料类型：铜丝有 Φ2.0、Φ2.6 等多个规格，它们是不同的物料，
  * 价格也不一样。挂在类型上，新增一个规格就会直接拿到另一个规格的价，页面还看不出来。</p>
  *
- * <p>两类价回答两个问题：各物料自己的价用来算「按物料价估值」，铜原材料价是纯铜基准，
- * 用来算「按铜价估值」，两者之差是加工增值。物料没单独定价时会借用基准价，
- * 这个借用关系必须在录入前就看见，而不是算完才发现口径不对。</p>
+ * <p><b>每条价只属于一件物料，不借用、不回落</b>（2026-12-09）。原先这里还有一条
+ * 「铜市场参考价」（不属于任何物料的纯铜基准），并让未定价物料借铜板价。两者都去掉了：
+ * 铜价每天在变，存一条基准价第二天就是错的数，想按市价看一眼去库存页的
+ * 「按参考铜价估算库存」手输即可；而铜杆是浇铸出来的、铜丝是拉拔出来的，与铜板不是
+ * 同一件东西，借铜板价会把加工增值抹成零。所以铜杆、铜丝的价格要靠人各自维护一条，
+ * 没维护的行现在标「未维护单价」，而不是顶上一个看起来合理的数。</p>
  */
 
 const OPERATOR_STORAGE_KEY = 'en-operator-name';
-
-/** 下拉里的占位项。与空字符串区分开：空串是「纯铜基准价」，占位是「还没选」。 */
-const PICK_PLACEHOLDER = '__pick__';
 
 function newRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -44,7 +44,7 @@ function rememberOperator(name: string) {
 }
 
 interface FormState {
-  /** 具体物料编号；空字符串表示纯铜基准价，占位值表示还没选。 */
+  /** 具体物料编号；空串表示还没选。 */
   materialId: string;
   effectiveDate: string;
   unitPrice: string;
@@ -53,7 +53,7 @@ interface FormState {
 }
 
 const EMPTY_FORM: FormState = {
-  materialId: PICK_PLACEHOLDER,
+  materialId: '',
   effectiveDate: '',
   unitPrice: '',
   reason: '',
@@ -65,15 +65,6 @@ function materialLabel(name: string | null, specification: string | null): strin
   if (!name) return '—';
   return specification ? `${name}（${specification}）` : name;
 }
-
-/**
- * 纯铜基准价不是物料，用固定文案，避免它看起来像一件库存。
- *
- * <p>2026-12-08 会议第 4 条：铜板、铜杆、各规格铜丝是实际物料，铜市场参考价只是
- * 用于估值的价格信息，<b>不应作为额外库存物料</b>。库里的铜原料只有铜板，
- * 这一条不进库存表、不占库存数量，只回答「这些铜还原成纯铜值多少」。</p>
- */
-const RAW_LABEL = '铜原材料（估值基准，非库存物料）';
 
 export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
   asOfDate: string | null; onClose: () => void; onSaved: () => void;
@@ -114,7 +105,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
 
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
-    if (form.materialId === PICK_PLACEHOLDER) errors.materialId = '请选择要定价的物料。';
+    if (!form.materialId) errors.materialId = '请选择要定价的物料。';
     if (!form.effectiveDate) errors.effectiveDate = '请填写生效日。';
     const price = Number(form.unitPrice);
     if (!form.unitPrice.trim() || !Number.isFinite(price) || price <= 0) {
@@ -132,10 +123,6 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
     const operatorName = form.operatorName.trim();
     const price = Number(form.unitPrice);
     const requestId = newRequestId();
-    // 空串是「纯铜基准价」，它不是物料，只给类型不给物料编号。
-    const target = form.materialId === ''
-      ? {materialType: 'COPPER_RAW' as const}
-      : {materialId: form.materialId};
     const done = (message: string) => {
       rememberOperator(operatorName);
       setNotice(message);
@@ -155,7 +142,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
     };
 
     api.createMaterialPrice({
-      ...target,
+      materialId: form.materialId,
       effectiveDate: form.effectiveDate,
       unitPriceYuanPerTon: price,
       reason: form.reason.trim() || undefined,
@@ -168,8 +155,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
   };
 
   const current = data?.currentPrices ?? [];
-  // 基准价不是物料，不进「物料」下拉的物料分组，单独放在最后一项。
-  const materialTargets = current.filter(price => price.materialId != null);
+  const missing = current.filter(price => price.unitPriceYuanPerTon == null);
 
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
@@ -193,42 +179,37 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
             <h4>当日采用的价</h4>
             <table className="en-table en-table-compact">
               <thead>
-                <tr><th>物料</th><th>单价</th><th>生效日</th><th>来源</th></tr>
+                <tr><th>物料</th><th>单价</th><th>生效日</th></tr>
               </thead>
               <tbody>
                 {current.map(price => (
-                  <tr key={price.materialId ?? 'raw'}>
-                    <td>
-                      {price.materialId == null
-                        ? RAW_LABEL
-                        : materialLabel(price.materialName, price.specification)}
-                    </td>
+                  <tr key={price.materialId}>
+                    <td>{materialLabel(price.materialName, price.specification)}</td>
                     <td className="en-mono">
                       {price.unitPriceYuanPerTon != null
                         ? <>{unitCost(price.unitPriceYuanPerTon)}<span className="en-unit">元/吨</span></>
                         : <span className="en-missing">尚未维护</span>}
                     </td>
                     <td className="en-mono">{price.effectiveDate ?? '—'}</td>
-                    <td>
-                      {price.unitPriceYuanPerTon == null
-                        ? <span className="en-muted">—</span>
-                        : price.inherited
-                          ? <span className="en-scope-chip">借用{price.sourceMaterialTypeLabel ?? '铜原材料'}价</span>
-                          : <span className="en-badge en-badge-complete">单独维护</span>}
-                    </td>
                   </tr>
                 ))}
                 {loading && current.length === 0 && (
-                  <tr><td className="en-empty" colSpan={4}>读取中…</td></tr>
+                  <tr><td className="en-empty" colSpan={3}>读取中…</td></tr>
                 )}
               </tbody>
             </table>
             <p className="en-hint">
-              库里的铜原料只有铜板一件；铜原材料是「估值基准」，只用来回答「这些铜还原成纯铜值多少」，
-              它不出现在库存表里，也不占库存数量。各物料自己的价算「按物料价估值」，基准价算「按铜价估值」，
-              两者之差是加工增值。价格按物料维护——同一类型的不同规格是两件物料，各有各的价，不会互相套用。
-              没单独定价的物料会借用基准价，并在来源列标出。
+              价格按<strong>具体物料</strong>维护：一件物料一条价，同类型的不同规格不互相套用。
+              每条价只属于它自己那件物料，不借用、不回落；没维护就是「尚未维护」，
+              上面这张表会如实列出来。
             </p>
+            {missing.length > 0 && (
+              <p className="en-hint">
+                还有 {missing.length} 件物料没有自己的价：
+                {missing.map(price => materialLabel(price.materialName, price.specification)).join('、')}。
+                它们在库存页按「未维护单价」显示，不参与估值。
+              </p>
+            )}
           </section>
 
           <section className="en-price-form">
@@ -239,13 +220,13 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                     <span>物料</span>
                     <select value={form.materialId}
                             onChange={event => update({materialId: event.target.value})}>
-                      <option value={PICK_PLACEHOLDER}>请选择物料</option>
-                      {materialTargets.map(price => (
-                        <option key={price.materialId!} value={price.materialId!}>
+                      <option value="">请选择物料</option>
+                      {current.map(price => (
+                        <option key={price.materialId} value={price.materialId}>
                           {materialLabel(price.materialName, price.specification)}
+                          {price.unitPriceYuanPerTon == null ? '（尚未维护）' : ''}
                         </option>
                       ))}
-                      <option value="">{RAW_LABEL}</option>
                     </select>
                     {fieldErrors.materialId && <em className="en-field-error">{fieldErrors.materialId}</em>}
                   </label>
@@ -298,11 +279,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                   {data?.items.map(item => (
                     <tr key={item.priceId} className={item.current ? undefined : 'en-row-gap'}>
                       <td className="en-mono">{item.effectiveDate}</td>
-                      <td>
-                        {item.materialId == null
-                          ? RAW_LABEL
-                          : materialLabel(item.materialName, item.specification)}
-                      </td>
+                      <td>{materialLabel(item.materialName, item.specification)}</td>
                       <td className="en-mono">{money(item.unitPriceYuanPerTon)}</td>
                       <td>
                         {item.current
