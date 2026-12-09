@@ -85,6 +85,10 @@ public class CostRepository {
                          OffsetDateTime startedAt, OffsetDateTime completedAt, long version) {
     }
 
+    /** 一类「核算之后新录入的事实」：改了几条、最晚一条是什么时候录的。 */
+    public record StalenessRow(String kind, long count, OffsetDateTime latestAt) {
+    }
+
     public record LedgerRow(long stockCostLedgerId, long costRunId, long materialId, Long orderId,
                             Long movementId, String entryType, String sourceType, long sourceId,
                             String shareKey, LocalDate businessDate, BigDecimal quantityBasisTon,
@@ -393,15 +397,89 @@ public class CostRepository {
                 """, RUN, costRunId).stream().findFirst();
     }
 
-    /** 当前有效结果＝最近一次已提交承诺结果的运行；执行中与失败的候选不能作为当前结果。 */
+    /**
+     * 当前有效结果＝最近一次**写出了成本**的已提交运行。
+     *
+     * <p>执行中与失败的候选不能当当前结果，这点原先就有。2026-12-09 自检又发现一类：
+     * 收窄到空范围的重算（比如只给一个不存在的物料编号）状态同样是 {@code COMPLETED}，
+     * 但它一行台账都没写。把它当成当前结果，库存页的「实际成本」、订单盈亏的合计全部变成空，
+     * 而状态还写着「已完成」——账面上看像「成本丢了」，实际只是这次什么都没算。</p>
+     *
+     * <p>所以加一条：至少写入过一行成本台账，或写入过一行订单计费项，才算候选。
+     * 判据用「写没写过行」而不是「范围大不大」——范围大小是相对的，写出多少行是事实。</p>
+     */
     public Optional<RunRow> latestPublishedRun() {
         return jdbc.query("""
-                SELECT cost_run_id, previous_cost_run_id, status, trigger_type, rule_version,
-                       affected_scope, input_snapshot, missing_items, reason, operator_name,
-                       requested_at, started_at, completed_at, version
-                  FROM p2_cost_run WHERE status IN ('COMPLETED', 'INCOMPLETE')
-                 ORDER BY cost_run_id DESC LIMIT 1
+                SELECT r.cost_run_id, r.previous_cost_run_id, r.status, r.trigger_type,
+                       r.rule_version, r.affected_scope, r.input_snapshot, r.missing_items,
+                       r.reason, r.operator_name,
+                       r.requested_at, r.started_at, r.completed_at, r.version
+                  FROM p2_cost_run r
+                 WHERE r.status IN ('COMPLETED', 'INCOMPLETE')
+                   AND (EXISTS (SELECT 1 FROM p2_stock_cost_ledger l WHERE l.cost_run_id = r.cost_run_id)
+                     OR EXISTS (SELECT 1 FROM p2_order_cost_item i WHERE i.cost_run_id = r.cost_run_id))
+                 ORDER BY r.cost_run_id DESC LIMIT 1
                 """, RUN).stream().findFirst();
+    }
+
+    /**
+     * 核算运行列表：最近若干次，新的在前。
+     *
+     * <p>只取列表用得上的几列，不带 {@code input_snapshot}／{@code affected_scope} 两个大 JSON——
+     * 列表上没人读快照，把它们拉出来只会让每页多传几百 KB。要看快照去 K06 单条详情。</p>
+     *
+     * <p>失败的运行也要列：那是「这一次没算成」的凭据，删掉就没人知道账为什么停在这一版。</p>
+     */
+    public List<RunRow> recentRuns(int limit) {
+        return jdbc.query("""
+                SELECT cost_run_id, previous_cost_run_id, status, trigger_type, rule_version,
+                       NULL AS affected_scope, NULL AS input_snapshot, NULL AS missing_items,
+                       reason, operator_name,
+                       requested_at, started_at, completed_at, version
+                  FROM p2_cost_run
+                 ORDER BY cost_run_id DESC LIMIT ?
+                """, RUN, limit);
+    }
+
+    /**
+     * 账龄：最近一次核算之后，又录入了哪些会改变成本的事实。
+     *
+     * <p>判据是<b>录入时刻</b>（{@code recorded_at}），不是业务日期。重算覆盖的是「核算完成那一刻
+     * 之前已录入的事实」，之后再录的必然不在账上——补录一笔上周的流水同样要重算，所以按业务日期
+     * 比会漏掉它。</p>
+     *
+     * <p>抄表排除 {@code SIMULATED}：演示用的模拟读数由启动补缺口逻辑持续写入，
+     * 不排除就会让「账已过期」永久成立，提示当场失效。模拟读数也不是人改出来的事实。</p>
+     *
+     * <p>材料价一并计数、但由调用方归类为「不影响账」：材料价不参与核算，只乘估值列。
+     * 统计出来是为了能明确告诉用户「改了价，但账不用重算」，而不是让他自己去猜。</p>
+     *
+     * <p><b>订单归属单独计一类</b>（2026-12-09）：{@code p2_finished_allocation} 由订单与计划侧
+     * （公共池交付）和生产记录侧（直产归属）写入，一行归属决定一笔成本落到哪张订单上。
+     * 它多数时候与库存流水同时产生、会被流水那一行带出来；但订单取消释放、交付拆分这些
+     * 只改归属行不补流水的动作也会出现——那时若只数流水，账龄条会沉默，
+     * 订单盈亏里就有一笔按旧归属算出来的钱。</p>
+     */
+    public List<StalenessRow> staleness(Timestamp since) {
+        return jdbc.query("""
+                SELECT 'STOCK_MOVEMENT' AS kind, COUNT(*) AS cnt, MAX(recorded_at) AS latest
+                  FROM p2_stock_movement WHERE recorded_at > ?
+                UNION ALL
+                SELECT 'METER_READING', COUNT(*), MAX(recorded_at)
+                  FROM p2_meter_reading WHERE recorded_at > ? AND reading_source <> 'SIMULATED'
+                UNION ALL
+                SELECT 'ENERGY_PRICE', COUNT(*), MAX(recorded_at)
+                  FROM p2_energy_price WHERE recorded_at > ?
+                UNION ALL
+                SELECT 'FINISHED_ALLOCATION', COUNT(*), MAX(recorded_at)
+                  FROM p2_finished_allocation WHERE recorded_at > ?
+                UNION ALL
+                SELECT 'MATERIAL_PRICE', COUNT(*), MAX(recorded_at)
+                  FROM p2_material_price WHERE recorded_at > ?
+                """,
+                (rs, rowNum) -> new StalenessRow(rs.getString("kind"), rs.getLong("cnt"),
+                        offset(rs.getTimestamp("latest"))),
+                since, since, since, since, since);
     }
 
     /**
@@ -576,12 +654,39 @@ public class CostRepository {
                 r.getLong(1),r.getLong(2),r.getLong(3),0,r.getBigDecimal(4),r.getLong(5)));
     }
 
-    public Set<Long> ordersWithUncoveredDirectOutput(long costRunId) {
+    /**
+     * 哪些订单「成品已归属、但本次运行没算进成本」。
+     *
+     * <p><b>只统计这次真的算了成本的那些订单</b>（{@code scopeOrderIds}）。原先不加这个条件，
+     * 一次收窄到空范围的重算（例如只给一个不存在的物料编号）会写出 0 行台账，然后把这些订单
+     * 全部判成「成本未覆盖」，连带把它们的核算状态改成 {@code INCOMPLETE}——账面上看起来像
+     * 「五张单都算不全了」，实际只是这次没算它们。缺项的含义是「算了但缺依据」，
+     * 不是「这次没轮到它」。</p>
+     *
+     * @param scopeOrderIds 本次运行涉及成本计算的订单；为空表示按全部订单判定
+     */
+    public Set<Long> ordersWithUncoveredDirectOutput(long costRunId, Collection<Long> scopeOrderIds) {
+        // 范围过滤按参数个数拼 IN；没给范围就不加条件（= 全部订单）。
+        // 空集合绝不能拼成 `IN ()`——那是语法错，而「这次一个订单都没碰」恰恰是合法输入。
+        boolean scoped = scopeOrderIds != null && !scopeOrderIds.isEmpty();
+        // 参数顺序必须与下面的 SQL 一一对应：
+        //   第一段：[范围 IN ...] → costRunId
+        //   第二段：[范围 IN ...] → costRunId
+        // 原先写成「costRunId, 范围, costRunId, 范围」，而 SQL 里 IN 在 NOT EXISTS 之前，
+        // 于是每个 ? 都错位一格，查询静默返回空集——看起来像「没有未覆盖订单」，
+        // 实际是把判断关掉了。这类错位不会报错，只会给出一个看似合理的空结果。
+        String filter = scopeFilter(scopeOrderIds);
+        List<Object> args = new ArrayList<>();
+        if (scoped) args.addAll(scopeOrderIds);
+        args.add(costRunId);
+        if (scoped) args.addAll(scopeOrderIds);
+        args.add(costRunId);
         return new LinkedHashSet<>(jdbc.queryForList("""
                 SELECT DISTINCT fa.order_id
                   FROM p2_finished_allocation fa
                  WHERE fa.source_type = 'DIRECT_OUTPUT'
                    AND fa.allocated_quantity_ton > fa.released_quantity_ton
+                """ + filter.replace("{alias}", "fa") + """
                    AND NOT EXISTS (
                          SELECT 1 FROM p2_order_cost_item i
                           WHERE i.cost_run_id = ? AND i.order_id = fa.order_id
@@ -592,10 +697,24 @@ public class CostRepository {
                 FROM p2_delivery_item di JOIN p2_delivery d ON d.delivery_id=di.delivery_id
                 JOIN p2_finished_allocation fa ON fa.finished_allocation_id=di.finished_allocation_id
                 WHERE fa.source_type='PUBLIC_STOCK'
+                """ + filter.replace("{alias}", "d") + """
                   AND NOT EXISTS (SELECT 1 FROM p2_order_cost_item i WHERE i.cost_run_id=?
                     AND i.order_id=d.order_id AND i.item_type='PUBLIC_FINISHED'
                     AND i.source_key=CONCAT('DELIVERY:',di.delivery_item_id))
-                """, Long.class, costRunId,costRunId));
+                """, Long.class, args.toArray()));
+    }
+
+    /** `AND {alias}.order_id IN (?, ?, …)`；没给范围时返回空串，表示不限定订单。 */
+    private static String scopeFilter(Collection<Long> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return "";
+        }
+        return " AND {alias}.order_id IN (" + placeholders(orderIds.size()) + ")";
+    }
+
+    /** `?, ?, ?`——IN 列表的占位符。 */
+    private static String placeholders(int count) {
+        return String.join(", ", java.util.Collections.nCopies(count, "?"));
     }
 
     /**

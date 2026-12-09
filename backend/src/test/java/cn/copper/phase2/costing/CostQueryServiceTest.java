@@ -43,7 +43,7 @@ class CostQueryServiceTest {
         when(repo.latestPublishedRun()).thenReturn(Optional.of(run));
         when(repo.orderCostTotals(RUN_ID)).thenReturn(List.of(
                 new CostRepository.OrderCostTotal(ORDER_ID, new BigDecimal("900000.00"), 4, 0)));
-        when(repo.ordersWithUncoveredDirectOutput(RUN_ID)).thenReturn(Set.of());
+        when(repo.ordersWithUncoveredDirectOutput(RUN_ID, List.of())).thenReturn(Set.of());
         when(repo.orders(isNull(), isNull(), anyInt(), anyInt())).thenReturn(List.of(
                 new CostRepository.OrderRow(ORDER_ID, "DEMO-R-9301", "联调客户", 2L,
                         new BigDecimal("10.000"), DUE, new BigDecimal("1000000.00"),
@@ -101,7 +101,7 @@ class CostQueryServiceTest {
     @SuppressWarnings("unchecked")
     void uncoveredDirectOutputBlocksCompleteCost() {
         CostRepository repo = repository("NORMAL_COMPLETED");
-        when(repo.ordersWithUncoveredDirectOutput(RUN_ID)).thenReturn(Set.of(ORDER_ID));
+        when(repo.ordersWithUncoveredDirectOutput(RUN_ID, List.of())).thenReturn(Set.of(ORDER_ID));
         Map<String, Object> item = firstOrder(repo);
 
         assertThat(item.get("totalCostAmountYuan")).isNull();
@@ -113,6 +113,79 @@ class CostQueryServiceTest {
         List<Map<String, Object>> missing = (List<Map<String, Object>>) item.get("missingItems");
         assertThat(missing).extracting(entry -> entry.get("code"))
                 .contains(CostModels.CODE_DIRECT_OUTPUT_COST_NOT_COVERED);
+    }
+
+    // ---------------------------------------------------------------- K04 成本构成
+
+    private static CostQueryService detailService(String inputSnapshot,
+                                                  List<CostRepository.OrderItemRow> items) {
+        CostRepository repo = mock(CostRepository.class);
+        CostRepository.RunRow run = new CostRepository.RunRow(RUN_ID, null, "COMPLETED",
+                "MANUAL_RECALCULATION", CostModels.RULE_VERSION, "{}", inputSnapshot, "[]",
+                "联调补算", "E03联调", OffsetDateTime.now(), OffsetDateTime.now(),
+                OffsetDateTime.now(), 1L);
+        when(repo.latestPublishedRun()).thenReturn(Optional.of(run));
+        when(repo.order(ORDER_ID)).thenReturn(Optional.of(new CostRepository.OrderRow(
+                ORDER_ID, "DEMO-R-9301", "联调客户", 2L, new BigDecimal("10.000"), DUE,
+                new BigDecimal("1000000.00"), new BigDecimal("1000000.00"), true,
+                "NORMAL_COMPLETED", "PENDING", "COMPLETED", null, null, 3L)));
+        when(repo.orderItems(RUN_ID, ORDER_ID)).thenReturn(items);
+        when(repo.ordersWithUncoveredDirectOutput(RUN_ID, List.of())).thenReturn(Set.of());
+        DataClock clock = mock(DataClock.class);
+        when(clock.today()).thenReturn(LocalDate.of(2026, 12, 6));
+        return new CostQueryService(repo, mock(MaterialPriceService.class), clock);
+    }
+
+    private static CostRepository.OrderItemRow item(long id, String type, String sourceKey,
+                                                    String amount, String missingItems) {
+        return new CostRepository.OrderItemRow(id, RUN_ID, ORDER_ID, null, null, type, sourceKey,
+                LocalDate.of(2026, 11, 19), amount == null ? null : new BigDecimal(amount), missingItems);
+    }
+
+    private static final String ORIGIN_SNAPSHOT = """
+            {"costOrigin":{"rule":{"code":"COST_BY_MATERIAL_ORIGIN","basis":"自产按投入材料与能源计价",
+             "version":"S2-COST-1.0"},"items":[
+             {"orderId":9301,"sourceKey":"ALLOC:3","selfMaterialYuan":"189452.00",
+              "selfEnergyYuan":"228.00","purchasedYuan":"0.00","otherYuan":"0.00",
+              "complete":true,"missingItems":[]}]}}
+            """;
+
+    @Test
+    @DisplayName("成本构成：直接归属订单的车间能源也要算进自产能源，否则几行加起来比成本合计少")
+    @SuppressWarnings("unchecked")
+    void compositionCountsDirectWorkshopEnergy() {
+        // 真实情形（SO-DEMO-0001）：成品归属 189,680 里含 228 能源，另有 240+60 能源直接归属本单。
+        // 漏掉后者，构成就是 189,680，比成本合计 189,980 少 300——读者只会以为算错了。
+        CostQueryService service = detailService(ORIGIN_SNAPSHOT, List.of(
+                item(1, CostModels.ITEM_PUBLIC_FINISHED, "ALLOC:3", "189680.00", "[]"),
+                item(2, CostModels.ITEM_WORKSHOP_ENERGY, "ENERGY:2:2026-11-19:ELECTRICITY", "240.00", "[]"),
+                item(3, CostModels.ITEM_WORKSHOP_ENERGY, "ENERGY:2:2026-11-19:WATER", "60.00", "[]")));
+
+        Map<String, Object> detail = service.orderDetail(ORDER_ID);
+        Map<String, Object> composition = (Map<String, Object>) detail.get("costComposition");
+        Map<String, Object> cost = (Map<String, Object>) detail.get("cost");
+
+        assertThat(composition.get("selfEnergyYuan")).isEqualTo("528.00");
+        assertThat(composition.get("totalYuan")).isEqualTo("189980.00");
+        assertThat(composition.get("totalYuan")).isEqualTo(cost.get("totalCostAmountYuan"));
+    }
+
+    @Test
+    @DisplayName("成本构成：有金额却查不到来源的项不硬摊，标成不完整而不是装作已经加平")
+    @SuppressWarnings("unchecked")
+    void compositionMarksUntraceableItemIncomplete() {
+        CostQueryService service = detailService(ORIGIN_SNAPSHOT, List.of(
+                item(1, CostModels.ITEM_PUBLIC_FINISHED, "ALLOC:3", "189680.00", "[]"),
+                item(2, CostModels.ITEM_PUBLIC_FINISHED, "DELIVERY:99", "1000.00", "[]")));
+
+        Map<String, Object> detail = service.orderDetail(ORDER_ID);
+        Map<String, Object> composition = (Map<String, Object>) detail.get("costComposition");
+        Map<String, Object> cost = (Map<String, Object>) detail.get("cost");
+
+        assertThat(composition.get("complete")).isEqualTo(false);
+        // 拆不出来源的那 1,000 留在成本合计里，构成只列能拆开的——差额由页面说出来，不倒挤。
+        assertThat(composition.get("totalYuan")).isEqualTo("189680.00");
+        assertThat(cost.get("totalCostAmountYuan")).isEqualTo("190680.00");
     }
 
     // ---------------------------------------------------------------- K08 能源去向

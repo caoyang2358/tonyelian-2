@@ -172,7 +172,22 @@ public class CostRunService {
         }
 
         List<String> missing = new ArrayList<>(outcome.missingItems());
-        Set<Long> uncovered = repo.ordersWithUncoveredDirectOutput(runId);
+        // 只判定本次真的算了成本的订单：收窄到空范围的重算不该把别的订单判成「算不全」。
+        // 「算了」包括两种落点——写出计费项的订单，以及成了成本计算依据的订单
+        // （外购成品若走公共池，订单本身可能一条计费项都没有，但它的成本确实进了台账）。
+        // 只数计费项会漏掉后者，于是又把它判成未覆盖。
+        Set<Long> touchedOrders = new LinkedHashSet<>();
+        outcome.orders().forEach(draft -> touchedOrders.add(draft.orderId()));
+        outcome.materials().forEach(material -> material.ledger().stream()
+                .map(CostEngine.LedgerDraft::orderId)
+                .filter(java.util.Objects::nonNull)
+                .forEach(touchedOrders::add));
+        // 本次一张订单都没碰（例如收窄到一个不存在的物料）：那就没有「未覆盖」可言，
+        // 不去问库，也不改任何订单的状态。空集合若照常下传，仓储会把它当成「不限订单」
+        // 而按全库判定，反而把所有订单判成算不全——这正是 2026-12-09 自检抓到的缺陷。
+        Set<Long> uncovered = touchedOrders.isEmpty()
+                ? Set.of()
+                : repo.ordersWithUncoveredDirectOutput(runId, touchedOrders);
         if (!uncovered.isEmpty()) {
             missing.add(CostModels.CODE_DIRECT_OUTPUT_COST_NOT_COVERED);
         }
@@ -222,6 +237,49 @@ public class CostRunService {
         }
         completeByOrder.forEach((orderId, complete) ->
                 repo.updateAccountingState(orderId, complete ? "COMPLETED" : "INCOMPLETE"));
+    }
+
+    /**
+     * 核算运行列表（S2-K10）：回答「这份账是谁、什么时候、为什么算的」。
+     *
+     * <p>页面上另有账龄条回答「现在这版还作不作数」，两者分工不同：账龄条只有一行结论，
+     * 这里给出全部历次，供追查「12-08 那版为什么和上一版不一样」。每次重算必留一条，
+     * 失败的那次也留（状态 FAILED，附原因），因为它解释了「为什么账停在这一版」。</p>
+     *
+     * <p>没有分页：核算按人触发，一天不会几十次；给 limit 上限就够，也免得为翻页再写一套。</p>
+     */
+    public Map<String, Object> runs(Integer limit) {
+        int size = limit == null ? 20 : Math.max(1, Math.min(limit, 100));
+        // 「当前使用的是哪一版」必须由同一套发布规则给出（latestPublishedRun 已排除空运行），
+        // 否则列表第一行高亮的可能是一次什么都没算的空跑。
+        Long useRunId = repo.latestPublishedRun().map(CostRepository.RunRow::costRunId).orElse(null);
+        List<Map<String, Object>> items = repo.recentRuns(size).stream().map(row -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("costRunId", row.costRunId());
+            item.put("previousCostRunId", row.previousCostRunId());
+            item.put("status", row.status());
+            item.put("triggerType", row.triggerType());
+            item.put("reason", row.reason());
+            item.put("operatorName", row.operatorName());
+            item.put("requestedAt", row.requestedAt());
+            item.put("completedAt", row.completedAt());
+            CostRepository.RunSummary summary = repo.runSummary(row.costRunId());
+            // 金额只给已完成的：执行中的那次还没有数，给 0 会被读成「算出零成本」。
+            item.put("ledgerRows", summary.ledgerRows());
+            item.put("costDeltaYuan", row.completedAt() == null ? null : summary.costDeltaYuan());
+            // 一行都没写出来的运行（收窄到空范围）状态仍是 COMPLETED，列在列表里会被读成
+            // 「一次成功的核算，算出 ¥0」。标出来，并且让页面知道它不是当前使用的那一版。
+            item.put("emptyRun", summary.ledgerRows() == 0 && summary.orderItemCount() == 0);
+            item.put("inUse", useRunId != null && useRunId == row.costRunId());
+            return item;
+        }).toList();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("items", items);
+        // latestRunId 保持「最新那条记录」，inUseRunId 才是「当前账用的是哪一版」。
+        // 两者不同时，说明最近一次重算没有产出结果，页面要照实说。
+        data.put("latestRunId", items.isEmpty() ? null : items.get(0).get("costRunId"));
+        data.put("inUseRunId", useRunId);
+        return data;
     }
 
     public Map<String, Object> run(long costRunId) {
@@ -436,6 +494,17 @@ public class CostRunService {
     private Prepared prepare(ScopeRequest request) {
         CostRepository.Scope scope = narrow(request);
         List<CostRepository.MovementRow> movementRows = repo.movements(scope);
+
+        // 范围收窄到一笔都没有：直接拒绝，别让它跑成一次「状态 COMPLETED、结果 0 行」的空运行。
+        // 为什么不让它跑完：那种运行会进核算记录、也可能被当成当前账，页面要么显示「已完成但成本为空」，
+        // 要么要额外解释「这次没算东西」。缺项、状态、页面提示都是为了描述真实算出来的账，
+        // 而不是为了描述一次「什么也没算」的点击。只在收窄时判：不传范围的全量重算不受影响。
+        boolean narrowed = !request.materialIds().isEmpty() || request.from() != null
+                || request.to() != null || !request.sourceReferences().isEmpty();
+        if (narrowed && movementRows.isEmpty()) {
+            throw BusinessException.invalid("requestedScope",
+                    "按给定范围找不到任何库存流水，无需重算；如需全量重算请不要传范围。");
+        }
 
         List<CostEngine.Movement> movements = movementRows.stream()
                 .map(row -> new CostEngine.Movement(row.movementId(), row.materialId(), row.orderId(),

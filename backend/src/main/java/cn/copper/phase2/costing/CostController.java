@@ -76,6 +76,13 @@ public class CostController {
         return ApiResponse.success(runs.recalculate(body));
     }
 
+    // S2-K10 运行列表：历次核算（含失败的），回答「这版是谁、何时、为何算的」
+    @GetMapping("/runs")
+    public ApiResponse<Map<String, Object>> runs(
+            @RequestParam(required = false) Integer limit) {
+        return ApiResponse.success(runs.runs(limit));
+    }
+
     // S2-K06 运行查询
     @GetMapping("/runs/{costRunId}")
     public ApiResponse<Map<String, Object>> run(@PathVariable long costRunId) {
@@ -87,5 +94,11 @@ public class CostController {
     public ApiResponse<Map<String, Object>> energyPool(
             @RequestParam(name = "costRunId", required = false) Long costRunId) {
         return ApiResponse.success(queries.energyPool(costRunId));
+    }
+
+    // S2-K09 账龄：最近一次核算之后有没有新录入的事实
+    @GetMapping("/staleness")
+    public ApiResponse<Map<String, Object>> staleness() {
+        return ApiResponse.success(queries.staleness());
     }
 }
