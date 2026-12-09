@@ -2,14 +2,13 @@ import {requestApi} from '../../lib/api';
 
 export type PageData<T>={items:T[];page:number;pageSize:number;total:number};
 export type Material={materialId:string;code:string;name:string;type:string;specification:string;unit:string;enabled:boolean;version:number};
-export type Inventory={materialId:string;code:string;name:string;type:string;specification:string;physicalQuantityTon:string;reservedQuantityTon:string;availableQuantityTon:string;version:number};
-export type Order={orderId:string;orderNo:string;customerName:string;wireMaterialId:string;wireSpecification:string;requiredQuantityTon:string;dueDate:string;manualPlannedRodTon:string|null;contractAmountYuan:string|null;amountConfirmed:boolean;plannedQuantityTon:string;manualPriority:boolean;productionResult:string;deliveryResult:string;accountingState:string;version:number;allocatedTon:string;unfinishedTasks:boolean};
+export type Inventory={materialId:string;code:string;name:string;type:string;specification:string;physicalQuantityTon:string;reservedQuantityTon:string;availableQuantityTon:string;version:number;orderReservedTon:string};
+export type Order={orderId:string;orderNo:string;customerName:string;wireMaterialId:string;wireSpecification:string;requiredQuantityTon:string;dueDate:string;manualPlannedRodTon:string|null;contractAmountYuan:string|null;amountConfirmed:boolean;plannedQuantityTon:string;manualPriority:boolean;productionResult:string;deliveryResult:string;version:number;preparedTon:string;deliveredTon:string;shortageTon:string;unfinishedTasks:boolean;stockOnlyPlan:boolean};
 export type Capacity={workshopId:string;workshopCode:string;workshopName:string;maxDailyOutputTon:string;version:number};
 export type CapacityDay={date:string;workshopId:string;workshopName:string;normalCapacityTon:string;overrideCapacityTon:string|null;effectiveCapacityTon:string;plannedQuantityTon:string;remainingCapacityTon:string;overrideVersion:number|null};
 export type PlanTask={taskId:string;planId:string;productionDate:string;sequenceNo:number;workshopId:string;workshopName:string;materialId:string;materialName:string;specification:string;orderNumbers:string|null;customerNames:string|null;plannedQualifiedTon:string;status:string;version:number};
 export type PlanConfirmation={planId:string;version:number;taskIds:string[];affectedOrderIds:string[];netNewRodTon:string;plannedPlateTon:string;completionDate:string;warnings:string[]};
 export type Movement={movementId:string;materialName:string;movementType:string;businessDate:string;quantityDeltaTon:number;physicalAfterTon:number;costAmountYuan:number|null;orderNo:string|null;operatorName:string;reason:string|null};
-export type OrderCost={cost:{knownCostAmountYuan:string|null;totalCostAmountYuan:string|null};missingItems:{message?:string;code:string}[]};
 export type ProgressTask={taskId:string;kind:'WIRE_OUTPUT'|'ROD_OUTPUT'|'ROD_SUPPLY';workshopName:string;materialName:string;plannedDate:string;actualFrom:string|null;actualTo:string|null;plannedTon:string;actualTon:string|null;status:string};
 export type OrderProgress={tasks:ProgressTask[];plannedStockRodTon:string};
 export type OpenPlan={planId:string;taskCount:number};
@@ -39,6 +38,6 @@ export const planningApi={
   movements:(signal?:AbortSignal)=>requestApi('/api/v1/inventory/movements',pass<Movement[]>,{signal}),
   move:(body:Record<string,unknown>)=>requestApi('/api/v1/inventory/manual-movements',pass<unknown>,{method:'POST',body}),
   deliver:(id:string,body:Record<string,unknown>)=>requestApi(`/api/v1/orders/${encodeURIComponent(id)}/deliveries`,pass<{deliveryId:string;quantityTon:string}>,{method:'POST',body}),
-  orderCost:(id:string,signal?:AbortSignal)=>requestApi(`/api/v1/costing/orders/${encodeURIComponent(id)}`,pass<OrderCost>,{signal}),
+  allocateStock:(id:string,body:Record<string,unknown>)=>requestApi(`/api/v1/orders/${encodeURIComponent(id)}/stock-allocations`,pass<{allocationId:string;quantityTon:string}>,{method:'POST',body}),
   confirmPlan:(body:Record<string,unknown>)=>requestApi('/api/v1/planning/plan-confirmations',pass<PlanConfirmation>,{method:'POST',body}),
 };

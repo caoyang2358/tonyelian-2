@@ -10,12 +10,20 @@ public final class PlanningModels {
                                String specification, String unit, boolean enabled, long version) {}
     public record InventoryItem(String materialId, String code, String name, String type,
                                 String specification, String physicalQuantityTon,
-                                String reservedQuantityTon, String availableQuantityTon, long version) {}
+                                String reservedQuantityTon, String availableQuantityTon, long version,
+                                String orderReservedTon) {}
     public record OrderItem(String orderId, String orderNo, String customerName, String wireMaterialId,
                             String wireSpecification, String requiredQuantityTon, LocalDate dueDate,
                             String manualPlannedRodTon, String contractAmountYuan, boolean amountConfirmed,
                             String plannedQuantityTon, boolean manualPriority, String productionResult, String deliveryResult,
-                            String accountingState, long version, String allocatedTon, boolean unfinishedTasks) {}
+                            String accountingState, long version, String allocatedTon, boolean unfinishedTasks,
+                            String preparedTon, String deliveredTon, boolean stockOnlyPlan) {
+        @com.fasterxml.jackson.annotation.JsonProperty("shortageTon")
+        public String shortageTon() {
+            return new java.math.BigDecimal(requiredQuantityTon).subtract(new java.math.BigDecimal(preparedTon))
+                    .subtract(new java.math.BigDecimal(deliveredTon)).max(java.math.BigDecimal.ZERO).toPlainString();
+        }
+    }
     public record CapacityItem(String workshopId, String workshopCode, String workshopName,
                                String maxDailyOutputTon, long version) {}
     public record CapacityDay(LocalDate date, String workshopId, String workshopName,
