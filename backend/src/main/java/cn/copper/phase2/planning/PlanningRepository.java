@@ -20,6 +20,14 @@ public class PlanningRepository {
     private static final String ORDER_PROGRESS = """
             COALESCE((SELECT SUM(a.allocated_quantity_ton-a.released_quantity_ton)
                 FROM p2_finished_allocation a WHERE a.order_id=o.order_id),0) allocated_ton,
+            COALESCE((SELECT SUM(r.reserved_quantity_ton-r.consumed_quantity_ton-r.released_quantity_ton)
+                FROM p2_finished_allocation a JOIN p2_stock_reservation r ON r.reservation_id=a.reservation_id
+                WHERE a.order_id=o.order_id AND a.material_id=o.wire_material_id AND r.material_id=a.material_id),0) prepared_ton,
+            COALESCE((SELECT SUM(d.quantity_ton) FROM p2_delivery d WHERE d.order_id=o.order_id),0) delivered_ton,
+            EXISTS(SELECT 1 FROM p2_stock_reservation r JOIN p2_plan p ON p.request_id=r.source_id
+                WHERE r.order_id=o.order_id AND r.source_type='PUBLIC_STOCK' AND r.task_id IS NULL
+                  AND p.status='ACTIVE' AND r.reserved_quantity_ton>r.consumed_quantity_ton+r.released_quantity_ton
+                  AND NOT EXISTS(SELECT 1 FROM p2_plan_task t WHERE t.plan_id=p.plan_id)) stock_only_plan,
             EXISTS(SELECT 1 FROM p2_task_order x JOIN p2_plan_task t ON t.task_id=x.task_id
                 JOIN p2_plan p ON p.plan_id=t.plan_id WHERE x.order_id=o.order_id
                 AND x.quantity_kind IN ('WIRE_OUTPUT','ROD_OUTPUT') AND p.status='ACTIVE'
@@ -50,7 +58,9 @@ public class PlanningRepository {
                         money(rs.getBigDecimal("contract_amount_yuan")), rs.getBoolean("amount_confirmed"), dec(rs.getBigDecimal("active_planned_ton")),
                         rs.getBoolean("manual_priority"), (rs.getTimestamp("cancelled_at")==null ? rs.getString("production_result") : "CANCELLED"),
                         rs.getString("delivery_result"), rs.getString("accounting_state"), rs.getLong("version"),
-                        dec(rs.getBigDecimal("allocated_ton")),rs.getBoolean("unfinished_tasks")), args.toArray());
+                        dec(rs.getBigDecimal("allocated_ton")),rs.getBoolean("unfinished_tasks"),
+                        dec(rs.getBigDecimal("prepared_ton")),dec(rs.getBigDecimal("delivered_ton")),
+                        rs.getBoolean("stock_only_plan")), args.toArray());
     }
 
     public long orderCount(String keyword, Long materialId, LocalDate from, LocalDate to) {
@@ -106,7 +116,7 @@ public class PlanningRepository {
                       AND p.status='ACTIVE' AND pt.superseded_by_plan_id IS NULL),0) active_planned_ton,
                   """ + ORDER_PROGRESS + """
                 FROM p2_customer_order o JOIN p2_material m ON m.material_id=o.wire_material_id
-                """+where, (rs,n)->new OrderItem(String.valueOf(rs.getLong("order_id")),rs.getString("order_no"),rs.getString("customer_name"),String.valueOf(rs.getLong("wire_material_id")),rs.getString("specification"),dec(rs.getBigDecimal("required_quantity_ton")),rs.getObject("due_date",LocalDate.class),dec(rs.getBigDecimal("manual_planned_rod_ton")),money(rs.getBigDecimal("contract_amount_yuan")),rs.getBoolean("amount_confirmed"),dec(rs.getBigDecimal("active_planned_ton")),rs.getBoolean("manual_priority"),(rs.getTimestamp("cancelled_at")==null ? rs.getString("production_result") : "CANCELLED"),rs.getString("delivery_result"),rs.getString("accounting_state"),rs.getLong("version"),dec(rs.getBigDecimal("allocated_ton")),rs.getBoolean("unfinished_tasks")),args);
+                """+where, (rs,n)->new OrderItem(String.valueOf(rs.getLong("order_id")),rs.getString("order_no"),rs.getString("customer_name"),String.valueOf(rs.getLong("wire_material_id")),rs.getString("specification"),dec(rs.getBigDecimal("required_quantity_ton")),rs.getObject("due_date",LocalDate.class),dec(rs.getBigDecimal("manual_planned_rod_ton")),money(rs.getBigDecimal("contract_amount_yuan")),rs.getBoolean("amount_confirmed"),dec(rs.getBigDecimal("active_planned_ton")),rs.getBoolean("manual_priority"),(rs.getTimestamp("cancelled_at")==null ? rs.getString("production_result") : "CANCELLED"),rs.getString("delivery_result"),rs.getString("accounting_state"),rs.getLong("version"),dec(rs.getBigDecimal("allocated_ton")),rs.getBoolean("unfinished_tasks"),dec(rs.getBigDecimal("prepared_ton")),dec(rs.getBigDecimal("delivered_ton")),rs.getBoolean("stock_only_plan")),args);
     }
 
     public long insertOrder(OrderWrite w, long materialId, BigDecimal qty, LocalDate due, BigDecimal rod, BigDecimal amount) {
@@ -127,9 +137,12 @@ public class PlanningRepository {
     public List<InventoryItem> inventory(){return jdbc.query("""
             SELECT m.*,COALESCE(b.physical_quantity_ton,0) physical,
               COALESCE((SELECT SUM(r.reserved_quantity_ton-r.consumed_quantity_ton-r.released_quantity_ton) FROM p2_stock_reservation r WHERE r.material_id=m.material_id),0) reserved,
+              COALESCE((SELECT SUM(r.reserved_quantity_ton-r.consumed_quantity_ton-r.released_quantity_ton)
+                FROM p2_stock_reservation r JOIN p2_finished_allocation a ON a.reservation_id=r.reservation_id
+                WHERE r.material_id=m.material_id AND a.material_id=m.material_id),0) order_reserved,
               COALESCE(b.version,0) balance_version FROM p2_material m LEFT JOIN p2_stock_balance b ON b.material_id=m.material_id
             WHERE m.enabled=TRUE ORDER BY FIELD(m.material_type,'COPPER_PLATE','COPPER_ROD','FINISHED_WIRE'),m.specification
-            """,(rs,n)->{BigDecimal p=rs.getBigDecimal("physical"),r=rs.getBigDecimal("reserved");return new InventoryItem(String.valueOf(rs.getLong("material_id")),rs.getString("material_code"),rs.getString("material_name"),rs.getString("material_type"),rs.getString("specification"),dec(p),dec(r),dec(p.subtract(r)),rs.getLong("balance_version"));});}
+            """,(rs,n)->{BigDecimal p=rs.getBigDecimal("physical"),r=rs.getBigDecimal("reserved");return new InventoryItem(String.valueOf(rs.getLong("material_id")),rs.getString("material_code"),rs.getString("material_name"),rs.getString("material_type"),rs.getString("specification"),dec(p),dec(r),dec(p.subtract(r)),rs.getLong("balance_version"),dec(rs.getBigDecimal("order_reserved")));});}
 
     public List<CapacityItem> capacities(){return jdbc.query("""
             SELECT c.*,w.workshop_code,w.workshop_name FROM p2_workshop_capacity c JOIN dim_workshop w ON w.workshop_id=c.workshop_id ORDER BY w.workshop_code

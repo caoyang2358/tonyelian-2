@@ -19,7 +19,10 @@
 button.pl-summary-card { text-align: left; cursor: pointer; }
 button.pl-summary-card[aria-pressed="true"] { border-color: var(--brand); background: #e9f4ed; }
 .pl-toolbar label > :is(input, select) { padding: 8px; border: 1px solid var(--line); border-radius: 7px; }
-.pl-cost { padding: 0 20px 20px; }
+.pl-order-section { padding: 0 20px 20px; }
+.pl-quantity { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pl-table td.pl-shortage { color: #934017; font-weight: 600; }
+.pl-inventory-note { font-size: .875rem; color: var(--muted); line-height: 1.5; }
 .pl-modal.pl-modal-wide { width: min(820px,100%); }
 .pl-progress { padding: 4px 20px 16px; }
 .pl-progress h4,.pl-progress h5 { margin: 0 0 8px; color:#213b31; }

@@ -4,6 +4,7 @@ import cn.copper.phase2.costing.CostQueryService;
 import cn.copper.phase2.costing.CostRunService;
 import cn.copper.phase2.production.StockService;
 import cn.copper.phase2.production.ProductionCommandService;
+import cn.copper.phase2.production.DayStatusService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,11 +35,22 @@ class LocalPlanningFlowTest {
     @Autowired CostRunService costing;
     @Autowired CostQueryService costQueries;
     @Autowired ProductionCommandService production;
+    @Autowired DayStatusService dayStatus;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlanCancellation cancellation;
 
     private static String key() { return UUID.randomUUID().toString(); }
     private static LocalDate today() { return LocalDate.now(ZoneId.of("Asia/Shanghai")); }
+
+    private void registerRod(long taskId,long version,LocalDate date,String quantity) {
+        String plate = String.valueOf(repository.materialId("COPPER-PLATE"));
+        inventory.move(new InventoryOperations.MovementWrite(key(),plate,"OTHER_RECEIPT",date.toString(),
+                quantity,"100.00","测试员","核对前入库测试"));
+        production.recordPlateInput(taskId,Map.of("requestId",key(),"expectedVersion",version,
+                "actualDate",date.toString(),"inputQuantityTon",quantity,"operatorName","测试员"));
+        production.recordRodOutput(taskId,Map.of("requestId",key(),"expectedVersion",version+1,
+                "actualDate",date.toString(),"qualifiedQuantityTon",quantity,"operatorName","测试员"));
+    }
 
     @Test void purchaseAndIssueThenDeliverOnceAndCalculateActualCost() {
         String tag = key().substring(0, 8);
@@ -52,10 +64,25 @@ class LocalPlanningFlowTest {
                 "0.500", null, "测试员", "样品领用"));
         var order = planning.createOrder(new PlanningModels.OrderWrite(key(), "TEST-"+tag, "测试客户",
                 material.id(), "1.200", date, null, "180.00", true, "测试员"));
-        var command = new InventoryOperations.DeliveryWrite(key(), order.version(), date, "测试员", "订单交付");
+        assertThat(planning.order(order.id()).preparedTon()).isEqualTo("0.000");
+        assertThat(planning.order(order.id()).shortageTon()).isEqualTo("1.200");
+        var allocation = new InventoryOperations.AllocateWrite(key(),order.version(),"0.700","测试员");
+        assertThat(inventory.allocate(order.id(),allocation)).isEqualTo(inventory.allocate(order.id(),allocation));
+        var prepared = planning.order(order.id());
+        assertThat(prepared.preparedTon()).isEqualTo("0.700");
+        assertThat(prepared.shortageTon()).isEqualTo("0.500");
+        assertThat(prepared.stockOnlyPlan()).isFalse();
+        var balance=repository.inventory().stream().filter(i->i.materialId().equals(material.id())).findFirst().orElseThrow();
+        assertThat(balance.physicalQuantityTon()).isEqualTo("2.500");
+        assertThat(balance.orderReservedTon()).isEqualTo("0.700");
+        assertThat(balance.availableQuantityTon()).isEqualTo("1.800");
+        var command = new InventoryOperations.DeliveryWrite(key(), prepared.version(), date, "测试员", "订单交付");
         assertThat(inventory.deliver(order.id(), command)).isEqualTo(inventory.deliver(order.id(), command));
         assertThat(stock.readBalance(Long.parseLong(material.id())).physicalTon()).isEqualByComparingTo("1.300");
         assertThat(planning.order(order.id()).deliveryResult()).isEqualTo("FULL_DELIVERED");
+        assertThat(planning.order(order.id()).preparedTon()).isEqualTo("0.000");
+        assertThat(planning.order(order.id()).deliveredTon()).isEqualTo("1.200");
+        assertThat(new BigDecimal(planning.order(order.id()).shortageTon())).isZero();
         costing.recalculate(Map.of("requestId",key(),"reason","验证实际出库成本","operatorName","测试员"));
         var cost = (Map<?,?>)costQueries.orderDetail(Long.parseLong(order.id())).get("cost");
         assertThat(cost.get("totalCostAmountYuan")).isEqualTo("120.00");
@@ -79,10 +106,14 @@ class LocalPlanningFlowTest {
                 .filter(t -> t.taskId().equals(plan.taskIds().get(0))).findFirst().orElseThrow();
         assertThat(task.materialId()).isEqualTo(materialId);
         assertThat(task.orderNumbers()).isEqualTo(planning.order(order.id()).orderNo());
-        production.recordRodOutput(Long.parseLong(task.taskId()),Map.of(
-                "requestId",key(),"expectedVersion",task.version(),"actualDate",now.toString(),
-                "qualifiedQuantityTon","0.400","operatorName","测试员"));
+        registerRod(Long.parseLong(task.taskId()),task.version(),now,"0.400");
+        assertThat(planning.order(order.id()).preparedTon()).isEqualTo(requested.subtract(BigDecimal.ONE).toPlainString());
+        long workshop=Long.parseLong(task.workshopId());
+        var day=dayStatus.dayStatus(workshop,now.toString());
+        dayStatus.confirmDay(workshop,now.toString(),Map.of("requestId",key(),"operatorName","测试员",
+                "expectedVersion",day.get("version"),"expectedSourceRevision",day.get("sourceRevision")));
         assertThat(planning.order(order.id()).allocatedTon()).isEqualTo(requested.subtract(new BigDecimal("0.600")).toPlainString());
+        assertThat(planning.order(order.id()).preparedTon()).isEqualTo(requested.subtract(new BigDecimal("0.600")).toPlainString());
         var progress = planning.productionProgress(order.id()).tasks();
         assertThat(progress).hasSize(1);
         assertThat(progress.get(0).kind()).isEqualTo("ROD_OUTPUT");
@@ -96,9 +127,7 @@ class LocalPlanningFlowTest {
         assertThat(planning.order(order.id()).plannedQuantityTon()).isEqualTo("1.600");
         var supplementalTask = planning.productionProgress(order.id()).tasks().stream()
                 .filter(t->t.taskId().equals(supplement.taskIds().get(0))).findFirst().orElseThrow();
-        production.recordRodOutput(Long.parseLong(supplementalTask.taskId()),Map.of(
-                "requestId",key(),"expectedVersion",0,"actualDate",now.toString(),
-                "qualifiedQuantityTon","0.200","operatorName","测试员"));
+        registerRod(Long.parseLong(supplementalTask.taskId()),0,now,"0.200");
         var latestOrder=planning.order(order.id());
         assertThatThrownBy(()->cancellation.cancel(order.id(),new PlanningModels.PlanCancellationWrite(
                 key(),supplement.planId(),latestOrder.version(),"测试有生产实绩时拒绝取消","测试员")))

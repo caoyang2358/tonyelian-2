@@ -32,6 +32,8 @@ public class InventoryOperations {
                                 String operatorName, String reason) {}
     public record DeliveryWrite(String requestId, long expectedVersion, String businessDate,
                                 String operatorName, String reason) {}
+    public record AllocateWrite(String requestId, long expectedVersion, String quantityTon, String operatorName) {}
+    public record AllocationResult(String allocationId, String quantityTon) {}
     public record MovementItem(String movementId, String materialName, String movementType,
                                LocalDate businessDate, BigDecimal quantityDeltaTon, BigDecimal physicalAfterTon,
                                BigDecimal costAmountYuan, String orderNo, String operatorName, String reason) {}
@@ -149,6 +151,28 @@ public class InventoryOperations {
                         version=version+1 WHERE order_id=?
                     """, new BigDecimal(order.plannedQuantityTon()).signum()==0, id);
             return new DeliveryResult(String.valueOf(delivery), requiredTon.toPlainString());
+        });
+    }
+
+    public AllocationResult allocate(String rawId, AllocateWrite w) {
+        long id = id(rawId,"orderId");
+        String operator = required(w.operatorName(),"operatorName",100);
+        BigDecimal quantity = number(w.quantityTon(),"quantityTon",3,15);
+        if (quantity.signum()==0) throw BusinessException.invalid("quantityTon","分配重量必须大于零。");
+        return idempotency.execute(w.requestId(),"ORDER_STOCK_ALLOCATE",List.of(id,w),AllocationResult.class,()->{
+            var order=planning.lockOrder(id).orElseThrow(()->BusinessException.notFound("订单不存在。"));
+            stock.checkVersion(w.expectedVersion(),order.version(),"订单");
+            if (!"PENDING".equals(order.deliveryResult()) || "CANCELLED".equals(order.productionResult()))
+                throw BusinessException.invalid("orderId","只能为尚未交付且未取消的订单分配库存。");
+            long material=Long.parseLong(order.wireMaterialId());
+            var balance=stock.lockBalance(material);
+            if(quantity.compareTo(new BigDecimal(order.shortageTon()))>0)
+                throw BusinessException.invalid("quantityTon","分配量不能超过订单尚缺数量。");
+            if(quantity.compareTo(available(material,balance.physicalTon()))>0)
+                throw BusinessException.invalid("quantityTon","同规格公共可用库存不足，不能使用其他订单或生产任务的预留。");
+            var allocation=allocatePublic(id,material,quantity,operator,w.requestId());
+            jdbc.update("UPDATE p2_customer_order SET version=version+1 WHERE order_id=?",id);
+            return new AllocationResult(String.valueOf(allocation.id()),quantity.toPlainString());
         });
     }
 
