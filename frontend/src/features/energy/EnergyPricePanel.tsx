@@ -6,6 +6,7 @@ import type {
 } from '../../lib/api';
 import { formatPrice, historicalPriceImpact, priceError } from './energyPriceFormat';
 import { money } from './costingFormat';
+import { CostingRunsPanel } from './CostingRunsPanel';
 import { today } from '../../lib/dataClock';
 import './energy.css';
 
@@ -430,6 +431,17 @@ export function EnergyPricePanel() {
           </button>
         </footer>
       </dialog>}
+      {/* 核算记录（S2-K10）放这里，不占页签：调价是账变旧的起因，改完价想追「这一版是谁算的、
+          算出多少」就在同一页往下翻，不必记住一个内部版本号再跑别的页签去查。
+          默认收起——它属审计口径，平时不占版面。 */}
+      <details className="en-sheet-details en-runs-fold">
+        <summary>
+          <span className="en-sheet-summary-title">核算记录</span>
+          <span className="en-sheet-summary-aside">调价后重算的历次结果，含失败的那次</span>
+        </summary>
+        <CostingRunsPanel showCurrent={false} />
+      </details>
+
       {dialogOpen && (
         <PriceDialog workshops={workshops}
           onClose={() => setDialogOpen(false)} onSaved={handleSaved} />

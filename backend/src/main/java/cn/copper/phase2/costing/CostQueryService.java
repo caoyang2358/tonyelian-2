@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -55,22 +56,18 @@ public class CostQueryService {
         Map<Long, Map<String, Object>> snapshot = run == null
                 ? Map.of() : snapshotByMaterial(run.inputSnapshot());
 
-        // 铜价估值与账面成本是两套数：账面成本来自成本流水（含铜料与能源），
-        // 铜价估值只是「数量 × 当日铜价」。两者并列给出，谁也不覆盖谁。
+        // 按价估值只是「数量 × 该物料自己的维护单价」，与账面成本是两套数：
+        // 账面来自成本流水（含铜料与能源），估值只回答「现在值多少」。两者并列给出，谁也不覆盖谁。
         LocalDate asOf = clock.today();
-        List<MaterialPriceModels.CurrentPrice> copperPrices = prices.currentPrices(asOf);
+        List<MaterialPriceModels.CurrentPrice> materialPrices = prices.currentPrices(asOf);
         // 价格按物料（含规格）取，不按类型：铜丝不同规格各有各的价，
         // 用类型匹配会让 Φ2.0 拿到 Φ2.6 的数。
         Map<Long, MaterialPriceModels.CurrentPrice> priceByMaterial = new LinkedHashMap<>();
-        copperPrices.forEach(price -> {
+        materialPrices.forEach(price -> {
             if (price.materialId() != null && price.unitPriceYuanPerTon() != null) {
                 priceByMaterial.put(price.materialId(), price);
             }
         });
-        // 纯铜基准价：每行的「按铜价估值」都乘它，与各物料自己的价分开。
-        MaterialPriceModels.CurrentPrice rawPrice = copperPrices.stream()
-                .filter(price -> price.materialId() == null)
-                .findFirst().orElse(null);
 
         List<Map<String, Object>> items = new ArrayList<>();
         int matched = 0;
@@ -88,7 +85,7 @@ public class CostQueryService {
             }
             items.add(stockItem(material, balances.get(material.materialId()), reservations,
                     values.get(material.materialId()), snapshot.get(material.materialId()), run,
-                    priceByMaterial.get(material.materialId()), rawPrice));
+                    priceByMaterial.get(material.materialId())));
         }
 
         Map<String, Object> envelope = new LinkedHashMap<>();
@@ -99,8 +96,6 @@ public class CostQueryService {
         envelope.put("costRun", runSummary(run));
         envelope.put("unitCostBasis", "MOVING_WEIGHTED_AVERAGE");
         envelope.put("asOfDate", asOf.toString());
-        envelope.put("copperPrices", copperPrices);
-        envelope.put("copperPriceMaintained", rawPrice != null && rawPrice.unitPriceYuanPerTon() != null);
         envelope.put("missingItems", run == null
                 ? List.of(CostModels.missing(CODE_COST_RUN_MISSING_TEXT))
                 : List.of());
@@ -109,14 +104,80 @@ public class CostQueryService {
 
     private static final String CODE_COST_RUN_MISSING_TEXT = "COST_RUN_MISSING";
 
+    // ---------------------------------------------------------------- 账龄
+
+    /**
+     * 四类事实的中文名。前三类进「过期」判定；材料价单列在 ignored 里，
+     * 但同样要有中文名——否则页面会直接印出 MATERIAL_PRICE 这种内部枚举。
+     */
+    private static final Map<String, String> KIND_LABELS = Map.of(
+            "STOCK_MOVEMENT", "库存流水",
+            "METER_READING", "抄表",
+            "ENERGY_PRICE", "能源价格",
+            "FINISHED_ALLOCATION", "订单归属",
+            "MATERIAL_PRICE", "材料单价");
+
+    /**
+     * 账龄：账上的结果还能不能代表库里的事实。
+     *
+     * <p>回答的是「改完之后账旧没旧」，而不是「有没有改过价」。两者差别很实际：
+     * 改材料单价不动账（材料价不进成本流水，只乘估值列），若一并算作过期，
+     * 重算完提示仍在，就成了永久误报——用户会以为重算没生效。</p>
+     *
+     * <p>所以只认三类真正进入核算的事实：库存流水、抄表、能源价格。
+     * 材料价单独放在 {@code ignored} 里并附原因，让「改了价但不用重算」这件事
+     * 由页面说出口，而不是留给用户猜。</p>
+     *
+     * <p>判据用录入时刻而非业务日期，见 {@link CostRepository#staleness}。</p>
+     */
+    public Map<String, Object> staleness() {
+        CostRepository.RunRow run = repo.latestPublishedRun().orElse(null);
+        Map<String, Object> data = new LinkedHashMap<>();
+        if (run == null || run.completedAt() == null) {
+            // 从没算过，或算过却没留下完成时刻：都无法证明账是对的，一律按过期处理。
+            data.put("stale", true);
+            data.put("costRunId", run == null ? null : run.costRunId());
+            data.put("costRunCompletedAt", null);
+            data.put("changes", List.of());
+            data.put("ignored", List.of());
+            return data;
+        }
+
+        List<Map<String, Object>> changes = new ArrayList<>();
+        List<Map<String, Object>> ignored = new ArrayList<>();
+        for (CostRepository.StalenessRow row
+                : repo.staleness(Timestamp.valueOf(run.completedAt().toLocalDateTime()))) {
+            if (row.count() == 0) {
+                continue;
+            }
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("kind", row.kind());
+            entry.put("label", KIND_LABELS.getOrDefault(row.kind(), row.kind()));
+            entry.put("count", row.count());
+            entry.put("latestAt", row.latestAt());
+            if ("MATERIAL_PRICE".equals(row.kind())) {
+                entry.put("reason", "材料价不参与核算，改价只影响库存价值的估值列，已核算的账不受影响。");
+                ignored.add(entry);
+            } else {
+                changes.add(entry);
+            }
+        }
+
+        data.put("costRunId", run.costRunId());
+        data.put("costRunCompletedAt", run.completedAt());
+        data.put("changes", changes);
+        data.put("ignored", ignored);
+        data.put("stale", !changes.isEmpty());
+        return data;
+    }
+
     private Map<String, Object> stockItem(CostRepository.MaterialRow material,
                                           CostRepository.BalanceRow balance,
                                           Map<Long, BigDecimal> reservations,
                                           CostRepository.MaterialValue value,
                                           Map<String, Object> snapshot,
                                           CostRepository.RunRow run,
-                                          MaterialPriceModels.CurrentPrice ownPrice,
-                                          MaterialPriceModels.CurrentPrice rawPrice) {
+                                          MaterialPriceModels.CurrentPrice ownPrice) {
         BigDecimal physical = balance == null
                 ? BigDecimal.ZERO.setScale(CostModels.TON_SCALE) : balance.physicalQuantityTon();
         BigDecimal reserved = reservations.getOrDefault(material.materialId(),
@@ -202,44 +263,25 @@ public class CostQueryService {
         item.put("freePublicValueYuan", CostModels.money(freeValue));
         item.put("freePublicUnitCostYuanPerTon", CostModels.unit(freeValue == null ? null : unitCost));
 
-        // 两套估算，都是「数量 × 维护价」，只差乘的是哪个价：
-        //   按物料价（estimated*）：该物料自己的价；未单独维护时回落铜原材料价，由 inherited 标出
-        //   按铜价（rawEstimated*）：铜原材料基准价，回答「还原成纯铜值多少」
-        // 两者之差就是加工增值。它们都不进成本流水、不影响 complete：没维护价时整块为空，
-        // 而不是 0——「不知道值多少」与「值 0 元」是两件事。
-        putValuation(item, "valuation", "estimated", ownPrice, physical, reserved, available);
-        putValuation(item, "raw", "rawEstimated", rawPrice, physical, reserved, available);
+        // 按物料价估值：数量 × 该物料自己的维护单价。没维护过就没有金额——
+        // 「不知道值多少」与「值 0 元」是两件事，也不能借铜板价顶上一个看起来合理的数：
+        // 铜杆、铜丝与铜板不是同一件东西，借来的价会把加工增值抹平。
+        if (ownPrice == null || ownPrice.unitPriceYuanPerTon() == null) {
+            item.put("valuationPriceYuanPerTon", null);
+            item.put("valuationEffectiveDate", null);
+            item.put("estimatedTotalValueYuan", null);
+            item.put("estimatedReservedValueYuan", null);
+            item.put("estimatedAvailableValueYuan", null);
+        } else {
+            BigDecimal unitPrice = ownPrice.unitPriceYuanPerTon();
+            item.put("valuationPriceYuanPerTon", CostModels.unit(unitPrice));
+            item.put("valuationEffectiveDate", ownPrice.effectiveDate());
+            item.put("estimatedTotalValueYuan", estimate(physical, unitPrice));
+            item.put("estimatedReservedValueYuan", estimate(reserved, unitPrice));
+            item.put("estimatedAvailableValueYuan", estimate(available, unitPrice));
+        }
         item.put("missingItems", missing.stream().distinct().map(CostModels::missing).toList());
         return item;
-    }
-
-    /**
-     * 把一套「数量 × 价」的估算写进 item。
-     *
-     * @param pricePrefix 价格字段前缀：valuation 为物料自身价，raw 为铜原材料基准价
-     * @param valuePrefix 金额字段前缀：estimated 为自身价口径，rawEstimated 为基准价口径
-     */
-    private static void putValuation(Map<String, Object> item, String pricePrefix, String valuePrefix,
-                                     MaterialPriceModels.CurrentPrice price,
-                                     BigDecimal physical, BigDecimal reserved, BigDecimal available) {
-        if (price == null || price.unitPriceYuanPerTon() == null) {
-            item.put(pricePrefix + "PriceYuanPerTon", null);
-            item.put(pricePrefix + "EffectiveDate", null);
-            item.put(pricePrefix + "Inherited", null);
-            item.put(pricePrefix + "SourceType", null);
-            item.put(valuePrefix + "TotalValueYuan", null);
-            item.put(valuePrefix + "ReservedValueYuan", null);
-            item.put(valuePrefix + "AvailableValueYuan", null);
-            return;
-        }
-        BigDecimal unitPrice = price.unitPriceYuanPerTon();
-        item.put(pricePrefix + "PriceYuanPerTon", CostModels.unit(unitPrice));
-        item.put(pricePrefix + "EffectiveDate", price.effectiveDate());
-        item.put(pricePrefix + "Inherited", price.inherited());
-        item.put(pricePrefix + "SourceType", price.sourceMaterialType());
-        item.put(valuePrefix + "TotalValueYuan", estimate(physical, unitPrice));
-        item.put(valuePrefix + "ReservedValueYuan", estimate(reserved, unitPrice));
-        item.put(valuePrefix + "AvailableValueYuan", estimate(available, unitPrice));
     }
 
     /** 数量 × 单价，按分保留。数量为 0 时是明确的 0，不是「算不出来」。 */
@@ -410,7 +452,9 @@ public class CostQueryService {
      * 仓储未打桩时按空集合处理，不改变既有判定。
      */
     private Set<Long> uncoveredOrders(long costRunId) {
-        Set<Long> found = repo.ordersWithUncoveredDirectOutput(costRunId);
+        // 查询侧给空集合 = 按全部订单判定：它回答「这一版账里有没有漏算的订单」，
+        // 与「这次重算碰了哪几张单」无关。
+        Set<Long> found = repo.ordersWithUncoveredDirectOutput(costRunId, List.of());
         return found == null ? Set.of() : found;
     }
 
@@ -509,6 +553,18 @@ public class CostQueryService {
                         originComplete = false;
                         originMissing.addAll(strings(origin.get("missingItems")));
                     }
+                } else if (CostModels.ITEM_WORKSHOP_ENERGY.equals(row.itemType())
+                        && row.amountYuan() != null) {
+                    // 车间二能源直接归属订单，它本身就是一笔电水气费，没有材料与外购可拆，
+                    // 所以核算快照不给它来源块。但「成本构成」必须把它算进来：漏掉它，自产
+                    // 能源就少一块，构成合计比成本合计小，差额会被读成「钱算错了」。
+                    // 口径上它 100% 是能源，不需要任何配比假设。
+                    originSeen = true;
+                    originSelfEnergy = originSelfEnergy.add(row.amountYuan());
+                } else if (row.amountYuan() != null) {
+                    // 有金额却没来源记录（发货对应的入库流水不在本批次范围内就是这样）：
+                    // 这笔钱进了合计却拆不出来源。标成不完整，别让页面以为几行已经加平了。
+                    originComplete = false;
                 }
                 items.add(item);
                 if (row.amountYuan() != null) {
