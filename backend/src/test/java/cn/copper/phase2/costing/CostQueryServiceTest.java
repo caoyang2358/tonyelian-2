@@ -222,7 +222,7 @@ class CostQueryServiceTest {
                 "PENDING", "PENDING", "PENDING", null, null, 3L)));
         when(repo.orderItems(RUN_ID, ORDER_ID)).thenReturn(List.of());
         when(repo.ordersWithUncoveredDirectOutput(RUN_ID, List.of())).thenReturn(Set.of());
-        when(repo.orderFacts(ORDER_ID)).thenReturn(new CostRepository.OrderFacts(planned, completed, allocations, 0));
+        when(repo.orderFacts(ORDER_ID)).thenReturn(new CostRepository.OrderFacts(planned, completed, allocations, 0, null, null));
         DataClock clock = mock(DataClock.class);
         when(clock.today()).thenReturn(LocalDate.of(2026, 12, 6));
         Map<String, Object> detail = new CostQueryService(repo, mock(MaterialPriceService.class), clock)
@@ -277,7 +277,7 @@ class CostQueryServiceTest {
                 "PENDING", "PENDING", "PENDING", null, null, 3L)));
         when(repo.orderItems(RUN_ID, ORDER_ID)).thenReturn(List.of());
         when(repo.ordersWithUncoveredDirectOutput(RUN_ID, List.of())).thenReturn(Set.of());
-        when(repo.orderFacts(ORDER_ID)).thenReturn(new CostRepository.OrderFacts(0, 0, 0, 0));
+        when(repo.orderFacts(ORDER_ID)).thenReturn(new CostRepository.OrderFacts(0, 0, 0, 0, null, null));
         DataClock clock = mock(DataClock.class);
         when(clock.today()).thenReturn(LocalDate.of(2026, 12, 6));
         List<Map<String, Object>> missing = (List<Map<String, Object>>) new CostQueryService(repo,

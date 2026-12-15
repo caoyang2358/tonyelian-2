@@ -1096,6 +1096,10 @@ main[data-system="2"] .en-notice.en-stale-ignored {
 
 .en-sheet-row-text { min-width: 0; color: #5a6a61; font-size: 12.5px; line-height: 1.6; }
 
+/* 空态行右侧的「去补登」链接：靠右对齐，跟正文同一行高度。 */
+.en-sheet-row-link { margin-left: auto; flex: none; padding: 0; border: 0; background: transparent;
+  color: var(--brand); font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; }
+
 .en-table-statement { font-size: 12.5px; }
 .en-table-statement th { padding: 8px; background: #f8faf7; color: #8d9a93; font-size: 11px; font-weight: 500; }
 /* height:auto 是必需的：全局 td 给了 77px 行高，明细表照抄会把三行撑成一屏。 */

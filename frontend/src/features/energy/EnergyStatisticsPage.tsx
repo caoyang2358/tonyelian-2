@@ -101,7 +101,8 @@ function renderView(
     case 'costing': return <CostingOrdersPanel key={key}
                                                initialOrderId={link?.initialOrderId ?? null}
                                                onConsumeInitialOrder={link?.consumeOrder}
-                                               onOpenDay={link?.openDay} />;
+                                               onOpenDay={link?.openDay}
+                                               onOpenRecords={onOpenRecords} />;
     case 'stock': return <CostingStocksPanel key={key} />;
     case 'price': return <EnergyPricePanel key={key}
                                            initialTarget={link?.initialPrice ?? null}

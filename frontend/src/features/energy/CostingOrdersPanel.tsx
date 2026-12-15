@@ -34,12 +34,14 @@ const ACCOUNTING_OPTIONS = [
   {code: 'INCOMPLETE', label: '存在缺失项'},
 ];
 
-export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpenDay}: {
+export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpenDay, onOpenRecords}: {
   /** 从总量统计的分摊明细点订单号跳过来时要直接打开的订单。 */
   initialOrderId?: string | null;
   onConsumeInitialOrder?: () => void;
   /** 抽屉里点「能源分摊 #N」跳到当日结算单，带上分摊所属车间与业务日期。 */
   onOpenDay?: (workshopId: string, actualDate: string) => void;
+  /** 成本明细为空时去「生产记录」补登；带车间与日期。 */
+  onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void;
 } = {}) {
   const [accountingState, setAccountingState] = useState('');
   const [page, setPage] = useState(1);
@@ -207,7 +209,7 @@ export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpe
 
       {detailOrderId && (
         <OrderCostDrawer orderId={detailOrderId} onClose={() => setDetailOrderId(null)}
-                         onOpenDay={onOpenDay} />
+                         onOpenDay={onOpenDay} onOpenRecords={onOpenRecords} />
       )}
     </div>
   );
@@ -309,10 +311,12 @@ function profitStatusLabel(row: {profitDisplayable: boolean; profitBlockedReason
   }
 }
 
-function OrderCostDrawer({orderId, onClose, onOpenDay}: {
+function OrderCostDrawer({orderId, onClose, onOpenDay, onOpenRecords}: {
   orderId: string;
   onClose: () => void;
   onOpenDay?: (workshopId: string, actualDate: string) => void;
+  /** 成本明细为空（尚无产出、领料、能源归属）时，去「生产记录」补登当天记录。 */
+  onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void;
 }) {
   const [data, setData] = useState<CostOrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -383,6 +387,15 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
     item.code === 'ORDER_COST_NOT_COVERED'
       ? (data?.profitBlockedReason === 'AMOUNT_UNCONFIRMED' ? '约定金额未确认' : '成本项待补齐')
       : (COST_MISSING_LABELS[item.code] ?? (item.message?.split('。')[0] ?? item.message ?? ''));
+
+  // 「去生产记录补登」的落点：最早一条未完成计划任务的日期与车间（接口下发）；
+  // 没有计划任务时退到交期当天、车间一，仍能带人进生产记录页。
+  const recordsTarget: {workshopId: string; actualDate: string} | null = data
+    ? (data.firstPendingProductionDate
+      ? {workshopId: data.firstPendingWorkshopId ?? '1', actualDate: data.firstPendingProductionDate}
+      : {workshopId: '1', actualDate: data.dueDate})
+    : null;
+
 
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
@@ -573,6 +586,12 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                     <span className="en-sheet-row-text">
                       当前无可核算成本项。已排产，但尚未形成产出、领料或能源归属。
                     </span>
+                    {recordsTarget && onOpenRecords && (
+                      <button type="button" className="en-link en-sheet-row-link"
+                              onClick={() => onOpenRecords(recordsTarget)}>
+                        {`去生产记录补登（${recordsTarget.actualDate}）`}
+                      </button>
+                    )}
                   </p>
                 ) : shownCostItems.length === 0 ? (
                   <p className="en-sheet-row">
