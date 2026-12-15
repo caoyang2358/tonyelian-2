@@ -161,8 +161,8 @@ export function CostingStaleBanner({reload}: {reload?: () => void} = {}) {
       });
       const receipt = result.data;
       setDone(receipt.status === 'COMPLETED'
-        ? `已重算，核算运行 #${receipt.costRunId} 已是最新。`
-        : `核算运行 #${receipt.costRunId} 已登记，仍有成本依据待补齐。`);
+        ? `已重算，核算记录 #${receipt.costRunId} 已是最新。`
+        : `核算记录 #${receipt.costRunId} 已登记，仍有成本项待补齐。`);
       setOpen(false);
       setWhy('');
       load();
@@ -214,8 +214,8 @@ export function CostingStaleBanner({reload}: {reload?: () => void} = {}) {
   const note = hasChanges
     ? [...new Set(data.changes.map(noteOf).filter(Boolean))].join(' ')
     : (data.costRunId
-      ? '上次核算尚未完成，需要重新核算才能得到完整成本。'
-      : '还没有完成过核算，需要先算一次才能得到成本结果。');
+      ? '上次核算尚未完成，重新核算后才能得到完整成本。'
+      : '尚未完成过核算，需先核算一次才能得到成本结果。');
 
   return (
     <section className="en-notice en-stale" role="status">

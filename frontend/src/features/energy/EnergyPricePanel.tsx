@@ -259,7 +259,7 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
       </div>
 
       <p className="en-hint en-scope-note">
-        「通用」对所有车间生效，车间未单独定价时适用；「车间专用」仅对所选车间生效，优先级高于通用价。
+        通用价对所有车间生效；车间专用价仅对该车间生效，优先于通用价。
       </p>
       {/* 原先这里还有一段 60 字的「到户综合单价」口径说明。撤掉的理由：同一句话
           在登记弹窗里已经写过一遍（见 PriceDialog 底部提示），页面上再摆一遍，
@@ -303,7 +303,7 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
                         {ENERGY_SCOPE_LABELS[matched.scope]} · 自 {matched.effectiveDate} 起生效 · 价格编号 {matched.priceId}
                       </span>
                     </span>
-                  : <span className="en-missing">当日无可用价格：用量照常记录，单价与费用暂为空，请先录入价格。</span>}
+                  : <span className="en-missing">当日无生效单价：用量照常记录，费用暂不计算，请先录入价格。</span>}
         </div>
         {matchWorkshop && matchDate && filters.energyType && (
           <p className="en-match-hint">
@@ -387,11 +387,11 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
               <tr><td colSpan={5} className="en-empty">
                 {hasFilter
                   ? <>
-                      当前筛选条件下无价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
+                      当前筛选下没有价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
                       可放宽能源类型、适用范围或生效日期
                       {filtersByWorkshop ? '，或点击「清除」恢复全部车间' : ''}后重试。
                     </>
-                  : '尚未录入价格。建议先录入一条通用价，再按车间细化；无价格时，用能记录将停留在待核算状态。'}
+                  : '尚无价格记录。建议先录入一条通用价，再按车间细化；未维护单价时，用能记录停留在待核算状态。'}
               </td></tr>
             )}
             {data?.items.map(row => (
@@ -449,7 +449,7 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
       <details className="en-sheet-details en-runs-fold">
         <summary>
           <span className="en-sheet-summary-title">核算记录</span>
-          <span className="en-sheet-summary-aside">调价后重算的历次结果，含失败的那次</span>
+          <span className="en-sheet-summary-aside">调价后重算的历次结果，含失败记录</span>
         </summary>
         <CostingRunsPanel showCurrent={false} />
       </details>

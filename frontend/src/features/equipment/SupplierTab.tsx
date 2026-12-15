@@ -173,7 +173,7 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
           </div>
         </li>)}
       </ul>)}
-    <p className="eq-form-hint">供应商资料由设备管理共用；解绑只断开与本设备的关系，不删除供应商记录。</p>
+    <p className="eq-form-hint">供应商资料由设备管理共用；解绑仅取消与本设备的关联，不删除供应商资料。</p>
 
     {draft && <div className="eq-overlay" role="presentation"
                  onMouseDown={event => { if (event.target === event.currentTarget && !saving) setDraft(null); }}>

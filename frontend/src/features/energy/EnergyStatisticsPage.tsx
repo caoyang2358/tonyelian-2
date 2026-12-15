@@ -46,7 +46,7 @@ const VIEWS: View[] = [
   {
     id: 'stock',
     label: '库存价值',
-    hint: '铜板、铜杆与各规格铜丝的数量、订单占用，与实际成本、按物料价估值两个金额口径；按铜市价折算走上方「按参考铜价估算库存」手输试算',
+    hint: '铜板、铜杆与各规格铜丝的数量、订单占用，与实际成本、按物料价估值两个口径；按铜市价折算，在上方「按参考铜价估算库存」手输试算',
   },
   {
     id: 'price',
@@ -184,7 +184,7 @@ export function EnergyStatisticsPage({item, onOpenRecords}: EnergyStatisticsPage
 
       {active.blocked
         ? <div className="en-blocked">
-            <p className="en-blocked-title">{active.label}尚未接入</p>
+            <p className="en-blocked-title">{active.label}暂未接入</p>
             <p className="en-blocked-detail">{active.blocked}</p>
             <button type="button" className="button button-small"
                     onClick={() => { setPendingOrderId(null); setPendingDetail(null); setPendingPrice(null); setView('totals'); }}>

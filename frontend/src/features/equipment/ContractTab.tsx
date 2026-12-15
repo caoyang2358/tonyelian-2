@@ -154,7 +154,7 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
   }
 
   async function unbind(row: ContractSummary) {
-    if (!window.confirm(`确定把本设备从「${row.serviceOrganization}」这份合同中移除吗？合同与其他设备的覆盖关系会保留。`)) return;
+    if (!window.confirm(`确定把本设备从「${row.serviceOrganization}」这份合同中移出吗？合同仍保留给其他设备。`)) return;
     try {
       const result = await api.contractDetail(row.contractId);
       const detail = result.data;
