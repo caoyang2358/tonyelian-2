@@ -41,10 +41,37 @@ function momentOf(value: string | null): string {
   return value.slice(5, 16).replace('T', ' ');
 }
 
+/**
+ * 说明行的口气：按业务动作写一句「为什么改了就要重算」。
+ *
+ * <p>不用后端 {@code cause} 的原句（「订单已交付出库，交付出库按新成本重算后，订单盈亏才不是旧数。」
+ * 念起来绕口），一条变化给一句短话；多条时用「；」连起来，悬停仍能看后端原句。</p>
+ */
+const NOTE: Record<string, string> = {
+  ORDER_DELIVERY: '交付后需重算，订单盈亏才会同步更新。',
+  PRODUCTION_RECORD: '生产记录有变动，需重算才能计入最新成本。',
+  STOCK_ADJUSTMENT: '库存有手工调整，需重算才能反映最新数量与成本。',
+  OPENING_STOCK: '期初库存有登记，需重算才能把期初成本计入。',
+  STOCK_OTHER: '库存流水有变动，需重算才能计入最新成本。',
+  METER_READING: '人工抄表改变了能源用量，需重算才能更新能源费用与分摊。',
+  ENERGY_PRICE: '能源价格有调整，需重算才能按新价更新能源成本。',
+  FINISHED_ALLOCATION: '订单归属有变更，需重算才能更新订单盈亏。',
+};
+
 function describe(change: CostStalenessChange): string {
   const unit = UNIT[change.kind] ?? '条';
   const tail = change.latestAt ? `（最晚 ${momentOf(change.latestAt)}）` : '';
   return `${change.label} ${change.count} ${unit}${tail}`;
+}
+
+function noteOf(change: CostStalenessChange): string {
+  if (change.kind === 'ENERGY_PRICE') {
+    const label = change.label ?? '';
+    if (label.startsWith('电')) return '电价有调整，需重算才能按新价更新能源成本。';
+    if (label.startsWith('水')) return '水价有调整，需重算才能按新价更新能源费用。';
+    if (label.startsWith('燃气')) return '燃气价有调整，需重算才能按新价更新能源成本。';
+  }
+  return NOTE[change.kind] ?? change.cause ?? '';
 }
 
 /** 把多条变化并成一句「新增变化：…」。 */
@@ -181,11 +208,11 @@ export function CostingStaleBanner({reload}: {reload?: () => void} = {}) {
   }
 
   const hasChanges = data.changes.length > 0;
-  // 提示语固定四行：标题、上次核算时刻、新增变化、一句话说明。说明取第一条变化的 cause
-  // （后端按业务动作写好的那句「为什么会让成本变旧」），多条时说明放在每条的悬停上。
+  // 提示语固定四行：标题、上次核算时刻、新增变化、一句话说明。说明按业务动作取一句短话
+  // （见 NOTE）：订单交付就是「交付后需重算，订单盈亏才会同步更新。」，后端原句放悬停。
   const lastRunAt = data.costRunCompletedAt ? momentOf(data.costRunCompletedAt) : '';
   const note = hasChanges
-    ? (data.changes[0].cause ?? '')
+    ? [...new Set(data.changes.map(noteOf).filter(Boolean))].join(' ')
     : (data.costRunId
       ? '上次核算尚未完成，需要重新核算才能得到完整成本。'
       : '还没有完成过核算，需要先算一次才能得到成本结果。');
