@@ -276,11 +276,17 @@ main{padding:34px 39px 23px;flex:1;max-width:1580px;margin:0 auto;width:100%;min
 .ops-metric-mini-warn{background:#c2a04a}
 .ops-metric-mini-bad{background:#b5694a}
 /* 竖直柱状图 */
-.ops-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;height:192px;padding:14px 20px 12px;border:1px solid #e8ede2;border-radius:8px;background:#fbfcf7}
-.ops-column{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
-.ops-column-value{font-size:13px;font-weight:600;color:#3c5238;font-variant-numeric:tabular-nums}
-.ops-column-track{flex:1;width:100%;max-width:58px;display:flex;align-items:flex-end;background:#f2f5ec;border:1px solid #eef2e8;border-radius:5px;overflow:hidden}
-.ops-column-bar{width:100%;border-radius:4px 4px 0 0;transition:height .3s}
+.ops-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;height:220px;padding:16px 20px 12px;border:1px solid #e8ede2;border-radius:8px;background:#fbfcf7}
+.ops-column{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0}
+.ops-column-bars{flex:1;display:flex;align-items:flex-end;justify-content:center;gap:6px;width:100%;height:150px;border-bottom:1px solid #dde4d5;background:repeating-linear-gradient(to top,#eef2e8 0,#eef2e8 1px,transparent 1px,transparent 25%)}
+.ops-column-bar{width:24px;min-width:24px;border-radius:3px 3px 0 0;transition:height .3s}
+.ops-column-bar.is-current{min-height:0}
+.ops-column-bar.is-previous{background:#b9c4ad;border:1px dashed #97a488}
+.ops-column-values{display:flex;align-items:flex-end;justify-content:center;gap:6px;font-variant-numeric:tabular-nums}
+.ops-column-value{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:24px}
+.ops-column-value strong{font-size:14px;font-weight:600;color:#3c5238;line-height:1.15}
+.ops-column-value.is-previous strong{font-size:13px;font-weight:600;color:#6f7d65}
+.ops-column-value em{font-style:normal;font-size:9px;color:#a3aea0;letter-spacing:.5px;line-height:1.1}
 .ops-column-label{font-size:10px;color:#7c8a76;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 /* 平均处理时长 */
 .ops-duration{border:1px solid #e8ede2;border-radius:8px;background:#fbfcf7;padding:14px 18px 12px;margin-bottom:4px}
@@ -351,3 +357,47 @@ main{padding:34px 39px 23px;flex:1;max-width:1580px;margin:0 auto;width:100%;min
 .action-row-title{font-size:12px;font-weight:600;color:#354c39;flex:0 0 auto}
 .link-button{border:0;background:none;padding:0 2px;font:inherit;font-size:10px;color:#2e6c51;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .link-button:hover{color:#1f5240}
+
+/* 异常事件视图切换：当前待处理 / 历史异常事件 */
+.alert-scope-tabs{display:inline-flex;gap:4px;margin:0 0 12px;padding:3px;border:1px solid #dfe7dc;border-radius:7px;background:#f6f9f3}
+.alert-scope-tabs button{border:0;background:transparent;padding:7px 16px;border-radius:5px;font:inherit;font-size:12px;color:#5c6b57;cursor:pointer}
+.alert-scope-tabs button.is-active{background:#fff;color:#2e6c51;font-weight:600;box-shadow:0 1px 3px rgba(46,108,81,.12)}
+
+/* 维修工单：来源选「异常事件」时的单选弹窗 */
+.ops-alert-picker{width:min(720px,calc(100vw - 32px))}
+.ops-alert-picker-search{display:flex;gap:8px;margin-bottom:10px}
+.ops-alert-picker-search input{flex:1;height:32px;border:1px solid #dfe7dc;border-radius:5px;padding:0 10px;font:inherit;font-size:12px}
+.ops-alert-picker-list h3{margin:12px 0 6px;font-size:11px;font-weight:600;color:#5c6b57}
+.ops-alert-picker-list h3:first-child{margin-top:0}
+.ops-alert-pick{display:grid;grid-template-columns:auto 1fr auto;grid-template-areas:"radio main tags" "radio main time";gap:2px 10px;align-items:center;padding:8px 10px;border:1px solid #e4ebe1;border-radius:6px;margin-bottom:6px;cursor:pointer;background:#fbfdf9}
+.ops-alert-pick.is-picked{border-color:#3f8a56;background:#f2f9f3}
+.ops-alert-pick input[type="radio"]{grid-area:radio;margin:0}
+.ops-alert-pick-main{grid-area:main;display:flex;flex-direction:column;gap:1px;min-width:0}
+.ops-alert-pick-main strong{font-size:12px;color:#2e4a37;font-weight:600}
+.ops-alert-pick-main em{font-style:normal;font-size:10px;color:#84917c}
+.ops-alert-pick-tags{grid-area:tags;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.ops-alert-pick time{grid-area:time;font-size:10px;color:#9aa294;text-align:right;font-variant-numeric:tabular-nums}
+.ops-alert-picker-current{font-size:12px;color:#5c6b57}
+.ops-pick-btn{min-width:210px;text-align:left;height:36px}
+
+/* 运维概览：环比与各处理环节耗时 */
+.ops-compare-scope{margin:0 0 10px;font-size:10px;color:#7c8a76}
+.ops-compare-scope b{font-weight:600;color:#3c5238}
+.ops-compare-legend{margin:6px 0 0;font-size:10px;color:#9aa294;display:flex;align-items:center;gap:14px}
+.ops-compare-legend span{display:inline-flex;align-items:center;gap:5px}
+.ops-compare-legend i{display:inline-block;width:12px;height:12px;border-radius:2px}
+.ops-compare-legend i.is-current{background:#2868a4}
+.ops-compare-legend i.is-previous{background:#b9c4ad;border:1px dashed #97a488}
+.ops-column-change{font-size:10px;color:#7c8a76}
+.ops-column-change.is-up{color:#b5694a}
+.ops-column-change.is-down{color:#3f8a56}
+.ops-stages{margin-top:14px}
+.ops-stage-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ops-stage-card{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid #e4ebe1;border-radius:7px;background:#fbfdf9}
+.ops-stage-label{font-size:10px;color:#7c8a76}
+.ops-stage-value{font-size:17px;font-weight:600;color:#3c5238;font-variant-numeric:tabular-nums}
+.ops-stage-value.is-good{color:#3f8a56}
+.ops-stage-value.is-warn{color:#c2a04a}
+.ops-stage-value.is-bad{color:#b5694a}
+.ops-stage-card em{font-style:normal;font-size:10px;color:#9aa294}
+@media(max-width:900px){.ops-stage-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

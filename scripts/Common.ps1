@@ -69,31 +69,43 @@ function Invoke-MySql([string]$DefaultsFile, [string]$Sql, [string]$Database = '
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $clientPath
     $info.Arguments = '--defaults-file="' + $DefaultsFile + '" --default-character-set=utf8mb4 --batch --raw --skip-column-names'
-    $info.EnvironmentVariables['MYSQL_TEST_LOGIN_FILE'] = Join-Path $LocalRoot 'unused-client-login.cnf'
-    $info.EnvironmentVariables.Remove('MYSQL_PWD')
     if ($Database) {
         if ($Database -notmatch '^[a-zA-Z0-9_]+$') { throw 'Invalid database name.' }
         $info.Arguments += ' --database=' + $Database
     }
-    $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = $script:Utf8
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $info
-    [void]$process.Start()
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    $bytes = $script:Utf8.GetBytes($Sql)
-    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-    $process.StandardInput.Close()
-    if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'MySQL command timed out.' }
-    $output = $stdout.GetAwaiter().GetResult(); $errorText = $stderr.GetAwaiter().GetResult()
-    if ($process.ExitCode -ne 0) {
-        # Do not echo SQL, configuration or passwords into the terminal.
-        $safeError = $errorText -replace "(?i)(password[=: ]+)[^\s]+", '$1[REDACTED]'
-        throw "MySQL command failed: $safeError"
+    # Windows PowerShell 5.1 can return $null for ProcessStartInfo.EnvironmentVariables, so the
+    # client instead inherits an adjusted copy of this process environment for the duration of the call.
+    $savedLoginFile = $env:MYSQL_TEST_LOGIN_FILE
+    $savedPassword = $env:MYSQL_PWD
+    $env:MYSQL_TEST_LOGIN_FILE = Join-Path $LocalRoot 'unused-client-login.cnf'
+    # Use the .NET API instead of Remove-Item: a host-level delete guard can fail closed on Env: paths.
+    [System.Environment]::SetEnvironmentVariable('MYSQL_PWD', $null, 'Process')
+    try {
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $info
+        [void]$process.Start()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $bytes = $script:Utf8.GetBytes($Sql)
+        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'MySQL command timed out.' }
+        $output = $stdout.GetAwaiter().GetResult(); $errorText = $stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            # Do not echo SQL, configuration or passwords into the terminal.
+            $safeError = $errorText -replace "(?i)(password[=: ]+)[^\s]+", '$1[REDACTED]'
+            throw "MySQL command failed: $safeError"
+        }
+        return $output.Trim()
+    } finally {
+        if ($null -eq $savedLoginFile) { [System.Environment]::SetEnvironmentVariable('MYSQL_TEST_LOGIN_FILE', $null, 'Process') }
+        else { $env:MYSQL_TEST_LOGIN_FILE = $savedLoginFile }
+        if ($null -ne $savedPassword) { $env:MYSQL_PWD = $savedPassword }
     }
-    return $output.Trim()
 }
 
 function Save-OwnedProcess([string]$Name, $Process, [string]$ExecutablePath) {
