@@ -31,7 +31,7 @@ class EquipmentServiceTest {
     }
 
     private static EquipmentService service(EquipmentRepository repository) {
-        return service(repository, settingWith(30));
+        return service(repository, mock(ReminderSettingService.class));
     }
 
     private static EquipmentService service(EquipmentRepository repository,
@@ -64,10 +64,6 @@ class EquipmentServiceTest {
         assertEquals("SMELT-FUR-01", detail.code());
         assertNull(detail.responsiblePerson());
         assertEquals(0L, detail.version());
-        assertNull(detail.maintenanceDueDate(), "没有合同时不该拿质保日期顶替");
-        assertEquals("MISSING_DATA", detail.maintenanceExpiryState());
-        assertNull(detail.warrantyRemainingDays());
-        assertEquals("MISSING_DATA", detail.warrantyExpiryState(), "档案无质保日期时与期限看板同为待补资料");
         assertEquals(List.of("profile.typeCode", "profile.managementStatus"), detail.missingFields());
         assertFalse(detail.deletion().allowed(), "存在关联时不允许返回可删除");
         assertEquals(1, detail.deletion().blockers().size());
@@ -92,52 +88,6 @@ class EquipmentServiceTest {
         assertEquals(List.of(), detail.profile().technicalParameters());
         assertTrue(detail.deletion().allowed(), "十类关联全部为 0 时应允许删除");
         assertTrue(detail.deletion().blockers().isEmpty());
-    }
-
-    @Test
-    void detailCarriesMaintenanceExpiryFromNearestContract() {
-        EquipmentRepository repository = mock(EquipmentRepository.class);
-        when(repository.findDetail(1L)).thenReturn(Optional.of(smeltingFurnace(emptyProfile(), 3L)));
-        LocalDate dueDate = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).plusDays(10);
-        when(repository.maintenanceDueDate(1L)).thenReturn(Optional.of(dueDate));
-
-        EquipmentDetail detail = service(repository, settingWith(15)).equipmentDetail("1");
-
-        assertEquals(dueDate, detail.maintenanceDueDate());
-        assertEquals(10, detail.maintenanceRemainingDays());
-        assertEquals("DUE_SOON", detail.maintenanceExpiryState(),
-                "提前量 15 天时剩 10 天应判为即将到期，与列表列同口径");
-    }
-
-    @Test
-    void detailCarriesWarrantyRemainingDaysWithWarrantyLeadDays() {
-        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
-        EquipmentRepository repository = mock(EquipmentRepository.class);
-        EquipmentProfile expiring = new EquipmentProfile("MELTING_FURNACE", null, null,
-                null, null, null, null, null, 15,
-                today.plusDays(10), "IN_USE", List.of());
-        when(repository.findDetail(1L)).thenReturn(Optional.of(smeltingFurnace(expiring, 3L)));
-
-        EquipmentDetail detail = service(repository, settingWith(15)).equipmentDetail("1");
-
-        assertEquals(10, detail.warrantyRemainingDays());
-        assertEquals("DUE_SOON", detail.warrantyExpiryState(),
-                "质保提前量 15 天时剩 10 天应判为即将到期，与期限看板的 WARRANTY 行同口径");
-    }
-
-    @Test
-    void detailMarksExpiredWarrantyAsExpired() {
-        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
-        EquipmentRepository repository = mock(EquipmentRepository.class);
-        EquipmentProfile expired = new EquipmentProfile("MELTING_FURNACE", null, null,
-                null, null, null, null, null, 15,
-                today.minusDays(5), "IN_USE", List.of());
-        when(repository.findDetail(1L)).thenReturn(Optional.of(smeltingFurnace(expired, 3L)));
-
-        EquipmentDetail detail = service(repository, settingWith(15)).equipmentDetail("1");
-
-        assertEquals(-5, detail.warrantyRemainingDays());
-        assertEquals("EXPIRED", detail.warrantyExpiryState(), "已过质保日期一律标为已到期");
     }
 
     @Test

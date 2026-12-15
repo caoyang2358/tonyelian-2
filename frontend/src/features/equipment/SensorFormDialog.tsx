@@ -102,7 +102,7 @@ export function SensorFormDialog({sensor, equipmentId, onClose, onSaved}: {
         <h2>{editing ? '修改测点' : '新增测点'}</h2>
         <p>{editing
           ? `测点 ID ${sensor.sensorId} · 版本 ${sensor.version}`
-          : '保存后状态为「待配置」，补充参数与数据源后即可启用。'}</p>
+          : '保存后测点为「待配置」：还需补参数与采集映射才算接通'}</p>
       </div>
 
       <div className="eq-dialog-body">
@@ -144,14 +144,14 @@ export function SensorFormDialog({sensor, equipmentId, onClose, onSaved}: {
             <span>用途</span>
             <input value={draft.purpose} maxLength={255}
                    onChange={event => setDraft({...draft, purpose: event.target.value})}
-                   placeholder="如：监测炉壳温度，用于异常提醒。不确定可留空。" />
+                   placeholder="没确认就留空，不用参数名反推" />
           </label>
         </div>
 
         <label className="eq-sensor-switch">
           <input type="checkbox" checked={draft.enabled}
                  onChange={event => setDraft({...draft, enabled: event.target.checked})} />
-          <span>启用（取消勾选即停用，历史数据会保留）</span>
+          <span>启用（取消勾选即停用；停用保留全部历史数据与事件）</span>
         </label>
 
         {editing && <div className="eq-form-row is-full">

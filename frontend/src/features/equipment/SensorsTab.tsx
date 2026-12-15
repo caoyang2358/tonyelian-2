@@ -66,7 +66,7 @@ function readingText(reading: SensorLatestReading | undefined, decimalPlaces: nu
   return formatReadingValue(reading.value, decimalPlaces) ?? reading.value;
 }
 
-export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId: string; refreshToken: number; onChanged?: () => void}) {
+export function SensorsTab({equipmentId, refreshToken}: {equipmentId: string; refreshToken: number}) {
   const [rows, setRows] = useState<SensorSummary[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -175,7 +175,6 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
         setExpanded(null);
         setDetail(null);
         setReloadKey(key => key + 1);
-        onChanged?.();
       })
       .catch((cause: unknown) => {
         setDeleteBusy(false);
@@ -205,7 +204,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
     {busy && <div className="eq-loading">正在读取测点…</div>}
 
     {!busy && rows !== null && (rows.length === 0
-      ? <p className="eq-param-empty">该设备暂未配置测点。请点击右上角「新增测点」进行添加。</p>
+      ? <p className="eq-param-empty">这台设备还没有配置测点。可以用右上角「新增测点」登记身份，参数与采集映射随后再补。</p>
       : <ul className="eq-supplier-list">
         {rows.map(sensor => <li key={sensor.sensorId} className="eq-sensor-item">
           <button type="button" className="eq-sensor-head" aria-expanded={expanded === sensor.sensorId}
@@ -250,7 +249,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
                 </button>
               </div>
               {detail.parameters.length === 0
-                ? <p className="eq-param-empty">该测点尚未配置参数。</p>
+                ? <p className="eq-param-empty">这个测点还没有参数定义。</p>
                 : <ul className="eq-sensor-params">
                   {detail.parameters.map(parameter => {
                     const latest = readings[parameter.parameterId];
@@ -289,6 +288,13 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
 
     {parameterNotice && <p className="eq-form-hint">上次保存：{parameterNotice}</p>}
 
+    <p className="eq-form-hint">
+      测点身份沿用一期主数据，读数取最新值快照。展开测点可新增参数并写入首版规则；
+      参数行上的「修改」用于调整名称、单位、精度、采样周期与规则——判断依据变了会追加一版新规则，
+      只改展示字段则只推进配置版本。删除只用于纠正误建，有采集记录或统计数据的测点会被拒绝，
+      那时请改为停用。
+    </p>
+
     {reading && <SensorReadingsDialog
       parameterId={reading.parameterId}
       title={`测点编号 ${reading.sensor.sensorCode} · 参数 ${reading.parameterName}`}
@@ -300,7 +306,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
       sensor={form.sensor}
       equipmentId={equipmentId}
       onClose={() => setForm(null)}
-      onSaved={() => { setForm(null); setExpanded(null); setDetail(null); setReloadKey(key => key + 1); onChanged?.(); }} />}
+      onSaved={() => { setForm(null); setExpanded(null); setDetail(null); setReloadKey(key => key + 1); }} />}
 
     {parameterForm && <ParameterFormDialog
       sensorId={parameterForm.sensor.sensorId}

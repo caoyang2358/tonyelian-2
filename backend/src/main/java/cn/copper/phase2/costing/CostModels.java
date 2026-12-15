@@ -127,14 +127,6 @@ public final class CostModels {
         return item;
     }
 
-    /** 同一类缺项在不同订单上原因不同时（如未排产 vs 未归属），用这一条带具体说明。 */
-    public static java.util.Map<String, Object> missing(String code, String specificMessage) {
-        java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
-        item.put("code", code);
-        item.put("message", specificMessage == null || specificMessage.isBlank() ? message(code) : specificMessage);
-        return item;
-    }
-
     public static String message(String code) {
         return switch (code) {
             case CODE_INTERNAL_ERROR -> "本次核算中途出错，已撤销本次写入，未产生新的成本结果。请重试；"

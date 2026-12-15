@@ -153,11 +153,9 @@ public class MeterReadingRepository {
      */
     public List<MeterTarget> meterTargets() {
         return jdbc.query("""
-                SELECT s.sensor_id, s.sensor_code, s.sensor_name, s.energy_multiplier, t.energy_code,
-                       w.workshop_id, w.workshop_code, w.workshop_type
+                SELECT s.sensor_id, s.sensor_code, s.sensor_name, s.energy_multiplier, t.energy_code
                   FROM dim_sensor s
                   JOIN dim_energy_type t ON t.energy_type_id = s.energy_type_id AND t.enabled = 1
-                  JOIN dim_workshop w ON w.workshop_id = s.energy_workshop_id
                  WHERE s.enabled = 1
                    AND s.energy_scope_type = 'WORKSHOP'
                    AND s.parent_energy_sensor_id IS NULL
@@ -165,32 +163,14 @@ public class MeterReadingRepository {
                  ORDER BY s.sensor_id
                 """, (rs, row) -> new MeterTarget(
                 rs.getLong("sensor_id"), rs.getString("sensor_code"), rs.getString("sensor_name"),
-                rs.getBigDecimal("energy_multiplier"), rs.getString("energy_code"),
-                rs.getLong("workshop_id"), rs.getString("workshop_code"), rs.getString("workshop_type")));
-    }
-
-    /**
-     * 这些表计中已存在非模拟读数（真实采集或手工抄表）的表计 ID。
-     *
-     * <p>模拟同步只重写自己产生的读数；一旦某块表已有真实来源，就整块跳过，
-     * 避免模拟值把真实表码覆盖掉。</p>
-     */
-    public List<Long> nonSimulatedSensors(List<Long> sensorIds) {
-        if (sensorIds.isEmpty()) return List.of();
-        List<Object> args = new ArrayList<>(sensorIds);
-        return jdbc.queryForList(
-                "SELECT DISTINCT sensor_id FROM p2_meter_reading"
-                        + " WHERE reading_source <> 'SIMULATED' AND sensor_id IN ("
-                        + placeholders(sensorIds.size()) + ") ORDER BY sensor_id",
-                Long.class, args.toArray());
+                rs.getBigDecimal("energy_multiplier"), rs.getString("energy_code")));
     }
 
     /**
      * @param multiplier 表计倍率，抄表时带进每一笔读数
      */
     public record MeterTarget(long sensorId, String sensorCode, String sensorName,
-                              BigDecimal multiplier, String energyCode,
-                              long workshopId, String workshopCode, String workshopType) {}
+                              BigDecimal multiplier, String energyCode) {}
 
     private static String placeholders(int size) {
         return String.join(",", java.util.Collections.nCopies(size, "?"));

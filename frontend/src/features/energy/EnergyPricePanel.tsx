@@ -8,7 +8,6 @@ import { formatPrice, historicalPriceImpact, priceError } from './energyPriceFor
 import { money } from './costingFormat';
 import { CostingRunsPanel } from './CostingRunsPanel';
 import { today } from '../../lib/dataClock';
-import type { EnergyPriceTarget } from './EnergyStatisticsPage';
 import './energy.css';
 
 /**
@@ -63,11 +62,7 @@ const EMPTY_FILTERS: Filters = {
   energyType: '', scope: '', effectiveFrom: '', effectiveTo: '', includeHistory: false,
 };
 
-export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
-  /** 从总量统计的缺单价卡片跳过来时，带着能源、车间与缺价日期直接打开登记弹窗。 */
-  initialTarget?: EnergyPriceTarget | null;
-  onConsumeInitialTarget?: () => void;
-} = {}) {
+export function EnergyPricePanel() {
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [page, setPage] = useState(1);
   const [matchWorkshop, setMatchWorkshop] = useState('');
@@ -80,13 +75,6 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
   } | null>(null);
   const [workshops, setWorkshops] = useState<WorkshopOption[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
-  /** 从总量统计跳来时带进来的预填目标，只在首次挂载时消费一次；关闭弹窗后置空。 */
-  const [priceTarget, setPriceTarget] = useState<EnergyPriceTarget | null>(initialTarget ?? null);
-
-  // 目标只消费一次：关闭弹窗后父层已清空，重算导致重挂载时不会再自己弹出来。
-  useEffect(() => {
-    if (initialTarget) onConsumeInitialTarget?.();
-  }, []);
 
   const controller = useRef<AbortController | null>(null);
 
@@ -259,7 +247,7 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
       </div>
 
       <p className="en-hint en-scope-note">
-        通用价对所有车间生效；车间专用价仅对该车间生效，优先于通用价。
+        「通用」对所有车间生效，车间未单独定价时适用；「车间专用」仅对所选车间生效，优先级高于通用价。
       </p>
       {/* 原先这里还有一段 60 字的「到户综合单价」口径说明。撤掉的理由：同一句话
           在登记弹窗里已经写过一遍（见 PriceDialog 底部提示），页面上再摆一遍，
@@ -303,7 +291,7 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
                         {ENERGY_SCOPE_LABELS[matched.scope]} · 自 {matched.effectiveDate} 起生效 · 价格编号 {matched.priceId}
                       </span>
                     </span>
-                  : <span className="en-missing">当日无生效单价：用量照常记录，费用暂不计算，请先录入价格。</span>}
+                  : <span className="en-missing">当日无可用价格：用量照常记录，单价与费用暂为空，请先录入价格。</span>}
         </div>
         {matchWorkshop && matchDate && filters.energyType && (
           <p className="en-match-hint">
@@ -387,11 +375,11 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
               <tr><td colSpan={5} className="en-empty">
                 {hasFilter
                   ? <>
-                      当前筛选下没有价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
+                      当前筛选条件下无价格记录。上方适用价按用能日期单独查询，不受此处筛选影响；
                       可放宽能源类型、适用范围或生效日期
                       {filtersByWorkshop ? '，或点击「清除」恢复全部车间' : ''}后重试。
                     </>
-                  : '尚无价格记录。建议先录入一条通用价，再按车间细化；未维护单价时，用能记录停留在待核算状态。'}
+                  : '尚未录入价格。建议先录入一条通用价，再按车间细化；无价格时，用能记录将停留在待核算状态。'}
               </td></tr>
             )}
             {data?.items.map(row => (
@@ -449,15 +437,14 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
       <details className="en-sheet-details en-runs-fold">
         <summary>
           <span className="en-sheet-summary-title">核算记录</span>
-          <span className="en-sheet-summary-aside">调价后重算的历次结果，含失败记录</span>
+          <span className="en-sheet-summary-aside">调价后重算的历次结果，含失败的那次</span>
         </summary>
         <CostingRunsPanel showCurrent={false} />
       </details>
 
-      {(dialogOpen || priceTarget) && (
-        <PriceDialog workshops={workshops} initialTarget={priceTarget}
-          onClose={() => { setDialogOpen(false); setPriceTarget(null); }}
-          onSaved={handleSaved} />
+      {dialogOpen && (
+        <PriceDialog workshops={workshops}
+          onClose={() => setDialogOpen(false)} onSaved={handleSaved} />
       )}
     </div>
   );
@@ -465,8 +452,6 @@ export function EnergyPricePanel({initialTarget, onConsumeInitialTarget}: {
 
 interface PriceDialogProps {
   workshops: WorkshopOption[];
-  /** 从总量统计的缺单价卡片跳来时带的能源、车间与缺价日期，用来预填表单。 */
-  initialTarget?: EnergyPriceTarget | null;
   onClose: () => void;
   onSaved: (message: string, scope: AffectedScope, status: CostingStatus) => void;
 }
@@ -481,13 +466,10 @@ interface PriceDialogProps {
  * <p>录错价的出路是「重录一遍」：同一天同范围允许再录，后录入的生效，旧行自动留档。
  * 这比先找原价再改少一步，也不会漏改。</p>
  */
-function PriceDialog({workshops, initialTarget, onClose, onSaved}: PriceDialogProps) {
-  const initialEnergy = ENERGY_TYPES.some(item => item.code === initialTarget?.energyType)
-    ? initialTarget!.energyType as EnergyType
-    : 'ELECTRICITY';
-  const [energyType, setEnergyType] = useState<EnergyType>(initialEnergy);
-  const [workshopId, setWorkshopId] = useState<string>(initialTarget?.workshopId ?? '');
-  const [effectiveDate, setEffectiveDate] = useState(initialTarget?.actualDate || today());
+function PriceDialog({workshops, onClose, onSaved}: PriceDialogProps) {
+  const [energyType, setEnergyType] = useState<EnergyType>('ELECTRICITY');
+  const [workshopId, setWorkshopId] = useState<string>('');
+  const [effectiveDate, setEffectiveDate] = useState(today());
   const [unitPrice, setUnitPrice] = useState('');
   const [operatorName, setOperatorName] = useState(rememberedOperator());
   const [saving, setSaving] = useState(false);

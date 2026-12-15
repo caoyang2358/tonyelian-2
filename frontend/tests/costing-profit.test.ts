@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { profitText, profitTone, sourceKeyText } from '../src/features/energy/costingFormat.ts';
+import { profitText, profitTone } from '../src/features/energy/costingFormat.ts';
 
 // 颜色只在 profitTone 给出的方向上生效，这里的断言就是配色的口径来源：
 // profit -> 红（结余），loss -> 绿（缺口），flat -> 中性。中国口径，与股市涨跌一致。
@@ -39,9 +39,4 @@ test('三个方向都不出现「利润」「盈利」「亏损」：本页成�
     const text = profitText(value);
     assert.doesNotMatch(text, /利润|盈利|亏损|毛利/, `${value} -> ${text}`);
   }
-});
-
-test('能源来源只写车间与能源，不再重复左侧日期列', () => {
-  assert.equal(sourceKeyText('ENERGY:2:2026-11-19:ELECTRICITY'), '车间二 · 电');
-  assert.equal(sourceKeyText('ENERGY:1:2026-11-19:GAS'), '车间一 · 煤气');
 });

@@ -81,7 +81,7 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
     <div className="eq-dialog-wrap" role="dialog" aria-modal="true" aria-label="参数读数与规则">
       <div className="eq-dialog-head">
         <h2>{title}</h2>
-        <p>只读视图：读数来自原始采集记录，按参数精度显示；规则按版本留痕，不可修改</p>
+        <p>只读视图：历史来自原始采集记录，按参数精度显示；规则来自不可覆盖的版本快照</p>
       </div>
 
       <div className="eq-dialog-body">
@@ -110,7 +110,7 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
         {loading && <p className="eq-form-hint">正在读取…</p>}
 
         {!loading && !error && mode === 'history' && history && (history.items.length === 0
-          ? <p className="eq-param-empty">该区间暂无采集记录。参数存在但尚无读数时按「待数据」显示，不代表测点故障。</p>
+          ? <p className="eq-param-empty">这个区间没有采集记录。参数存在但没有原始数据时，页面按"待数据"处理，不代表测点故障。</p>
           : <ul className="eq-sensor-records">
             {history.items.map(record => <li key={record.recordId} className="eq-sensor-record">
               <span className="eq-sensor-record-time">{formatTime(record.collectTime)}</span>
@@ -127,7 +127,7 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
           </ul>)}
 
         {!loading && !error && mode === 'rules' && rules && (rules.items.length === 0
-          ? <p className="eq-param-empty">该参数暂无规则版本。阈值未配置时按「待配置」显示，不填默认值。</p>
+          ? <p className="eq-param-empty">这个参数还没有规则版本。阈值未配置时按"待配置"处理，不填工业默认值。</p>
           : <ul className="eq-sensor-records">
             {rules.items.map(version => <li key={version.ruleVersionId} className="eq-sensor-rule">
               <div className="eq-sensor-rule-head">

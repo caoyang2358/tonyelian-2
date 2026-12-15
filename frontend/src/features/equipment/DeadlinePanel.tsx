@@ -238,8 +238,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
               <option value="EXPIRED">已超期</option>
               <option value="DUE_SOON">即将到期</option>
               <option value="NORMAL">正常</option>
-              {/* 不提供「待补资料」筛选：它不是一种到期状态，而是"算不出来"；
-                  资料不全的行照样出现在「全部状态」里，并逐行写明缺哪个字段。 */}
+              <option value="MISSING_DATA">待补资料</option>
             </select>
           </label>
           <span className="eq-dl-total">{total === null ? '正在统计…' : `共 ${total} 条`}</span>
@@ -251,7 +250,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
 
         {settingOpen && <div className="eq-dl-setting">
           <div className="eq-dl-setting-head">
-            <strong>质保与维保提前天数</strong>
+            <strong>提前提醒天数</strong>
             <span>全系统生效 · 版本 v{setting?.version ?? '—'}</span>
           </div>
           <div className="eq-dl-setting-row">
@@ -271,7 +270,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
               onClick={() => { setSettingOpen(false); setSettingError(null); }}>取消</button>
           </div>
           <p className="eq-dl-setting-hint">
-            只影响质保、维保「即将到期」的判定：保存后本列表与合同页签按新天数重新计算，不改变设备管理状态，也不发送通知。预计寿命固定按不足一年（365 天）提示评估，不在此处调整。
+            只影响「即将到期」的判定：保存后本列表与合同页签按新天数重新计算，不改变设备管理状态，也不发送通知。
           </p>
           {settingError && <div className="eq-alert is-error">{settingError}</div>}
         </div>}

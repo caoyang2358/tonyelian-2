@@ -124,8 +124,8 @@ export function CostingStocksPanel() {
           抽屉入口现在是工具栏右端的「维护单价」主按钮，与「能源价格」页同一位置。 */}
       {noRun && (
         <p className="en-notice">
-          尚无核算记录：库存数量照常显示；实际成本待核算后生成，
-          按物料价估值的两列不受影响。
+          尚无核算记录：库存数量照常显示；实际成本须经核算方可确定，
+          按维护单价估的两列不受影响。
         </p>
       )}
 
@@ -160,7 +160,7 @@ export function CostingStocksPanel() {
           <tbody>
             {loading && !data && <tr><td className="en-empty" colSpan={7}>读取中…</td></tr>}
             {data && items.length === 0 && (
-              <tr><td className="en-empty" colSpan={7}>当前筛选下没有物料。</td></tr>
+              <tr><td className="en-empty" colSpan={7}>无匹配物料。</td></tr>
             )}
             {items.map(item => (
               <StockRow key={item.materialId} item={item}
@@ -250,7 +250,7 @@ function StockEstimate() {
     <p className="en-hint">按各规格的实物库存重量乘以手输参考价试算。实际成本与订单盈亏不因试算改变。</p>
     {referencePrice && !validPrice && <p role="alert">请输入大于零的参考价，最多保留两位小数。</p>}
     {stocks.loading ? <p role="status">正在读取库存…</p> : stocks.error ? <p role="alert">{stocks.error}</p> :
-      !rows.length ? <p>尚无铜材库存记录。</p> : <div className="en-table-wrap"><table className="en-table">
+      !rows.length ? <p>暂无铜材库存记录。</p> : <div className="en-table-wrap"><table className="en-table">
         <thead><tr><th>物料 / 规格</th><th>实物库存（吨）</th><th>参考估值（元）</th></tr></thead>
         <tbody>{rows.map(item => <tr key={item.materialId}><td>{item.materialName}</td>
           <td>{ton(item.physicalQuantityTon)}</td><td>{estimate(Number(item.physicalQuantityTon))}</td></tr>)}</tbody>
@@ -292,7 +292,7 @@ function StockRow({item, onLedger}: {item: CostStockItem; onLedger: () => void})
             <span className="en-muted"
                   title={item.costRunId == null
                     ? '尚无核算记录，实际成本待核算'
-                    : `存在缺失项；已计入 ${money(item.knownValueYuan)}，不等于完整成本`}>
+                    : `本次核算仍有缺项；已计入 ${money(item.knownValueYuan)}，不等于完整成本`}>
               未完成核算
             </span>
           )}
@@ -435,7 +435,7 @@ function StockValueDrawer({item, onClose}: {item: CostStockItem; onClose: () => 
                         {ton(physical)} 吨 × {unitCost(item.valuationPriceYuanPerTon)} 元/吨（该物料维护价
                         {item.valuationEffectiveDate ? `，${item.valuationEffectiveDate} 起` : ''}）
                       </>
-                    : '该物料尚未维护单价；在「维护单价」中登记即可'}
+                    : '该物料还没有自己的单价；在「维护单价」里登记一条即可'}
                 </p>
               </div>
 
@@ -451,8 +451,8 @@ function StockValueDrawer({item, onClose}: {item: CostStockItem; onClose: () => 
                     ? <>成本流水累计的实际投入（材料 + 车间能源）
                         {costPerTon != null && `，合 ${unitCost(costPerTon)} 元/吨`}</>
                     : knownYuan != null
-                      ? <>存在缺失项；已计入 {money(knownYuan)}，不等于完整成本</>
-                      : '尚无核算记录，实际成本待核算后生成'}
+                      ? <>本次核算仍有缺项；已计入 {money(knownYuan)}，不等于完整成本</>
+                      : '尚无核算记录，实际成本须经核算方可确定'}
                 </p>
               </div>
             </div>
@@ -558,7 +558,7 @@ function LedgerRow({row}: {row: CostLedgerItem}) {
       <td className="en-mono en-col-money">{unitCost(row.unitCostYuanPerTon)}</td>
       <td className="en-mono en-col-money">
         {money(row.costDeltaYuan)}
-        {row.missingItems.length > 0 && <span className="en-scope-detail en-missing">仅含可追溯部分</span>}
+        {row.missingItems.length > 0 && <span className="en-scope-detail en-missing">只是已算到的部分</span>}
       </td>
       {/* 「算给谁」一列已撤（2026-12-03）：这一页的流水是「货进库、货出库」，
           订单归属发生在库存之外——库里 52 条成本流水的 order_id 全是 NULL，

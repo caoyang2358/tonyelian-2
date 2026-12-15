@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dateRangeText, groupMissingItems, pendingRecordDate, recordsTargetOf } from '../src/features/energy/missingGroups.ts';
+import { dateRangeText, groupMissingItems } from '../src/features/energy/missingGroups.ts';
 
 const item = (actualDate: string | null, message = '该日未登记产量', code = 'DAY_RECORDS_UNCONFIRMED') =>
   ({code, message, actualDate});
@@ -55,21 +55,4 @@ test('空列表与非法日期不抛异常', () => {
   assert.deepEqual(groupMissingItems([]), []);
   const groups = groupMissingItems([item('2026/11/12'), item('2026/11/13')]);
   assert.equal(groups.length, 2);
-});
-
-test('只有产量类缺项去生产记录补，能源读数缺项不跳', () => {
-  assert.equal(recordsTargetOf({code: 'DAY_RECORDS_UNCONFIRMED'}), true);
-  assert.equal(recordsTargetOf({code: 'READING_MISSING'}), false);
-  assert.equal(recordsTargetOf({code: 'PRICE_MISSING'}), false);
-});
-
-test('跳转日期取组里第一个还没过去的待补日', () => {
-  // 12-15 是数据的今天，还没过完，不该让人去生产记录确认它
-  assert.equal(pendingRecordDate(['2026-12-04', '2026-12-05', '2026-12-15'], '2026-12-15'), '2026-12-04');
-});
-
-test('整组都是今天就给今天，没有日期不给', () => {
-  assert.equal(pendingRecordDate(['2026-12-15'], '2026-12-15'), '2026-12-15');
-  assert.equal(pendingRecordDate([], '2026-12-15'), null);
-  assert.equal(pendingRecordDate(['2026-12-16'], '2026-12-15'), null);
 });
