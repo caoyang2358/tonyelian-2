@@ -39,9 +39,9 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
 export const COST_ITEM_LABELS: Record<string, string> = {
   ROD_ISSUE: '领用铜杆成本',
   WORKSHOP_ENERGY: '车间能源',
-  // 与上一行同一句法（动作 + 成本）。不用「现货库存成本」：这批铜丝是成品库存，
-  // 不是现货交易，且「现货」会让人以为可以按市价重估，实际是账面成本带入。
-  PUBLIC_FINISHED: '带入成品成本',
+  // 2026-12-15 改叫「成品成本（含材料与加工）」：原先的「带入成品成本」是内部动作口吻，
+  // 业务要看的是这笔钱是什么——成品账面成本，已含材料与加工，不是一笔额外的费。
+  PUBLIC_FINISHED: '成品成本（含材料与加工）',
 };
 
 export const PRODUCTION_RESULT_LABELS: Record<string, string> = {
