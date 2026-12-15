@@ -8,6 +8,7 @@ import {
   PRODUCTION_RESULT_LABELS, PROFIT_BLOCKED_LABELS,
   labelOf, money, profitText, profitTone, sourceKeyText, ton,
 } from './costingFormat';
+import { today } from '../../lib/dataClock';
 import './costing.css';
 import './energy.css';
 
@@ -388,13 +389,17 @@ function OrderCostDrawer({orderId, onClose, onOpenDay, onOpenRecords}: {
       ? (data?.profitBlockedReason === 'AMOUNT_UNCONFIRMED' ? '约定金额未确认' : '成本项待补齐')
       : (COST_MISSING_LABELS[item.code] ?? (item.message?.split('。')[0] ?? item.message ?? ''));
 
-  // 「去生产记录补登」的落点：最早一条未完成计划任务的日期与车间（接口下发）；
-  // 没有计划任务时退到交期当天、车间一，仍能带人进生产记录页。
-  const recordsTarget: {workshopId: string; actualDate: string} | null = data
-    ? (data.firstPendingProductionDate
-      ? {workshopId: data.firstPendingWorkshopId ?? '1', actualDate: data.firstPendingProductionDate}
-      : {workshopId: '1', actualDate: data.dueDate})
+  // 「去生产记录补登」的落点：最早一条未完成计划任务的日期与车间（接口下发）。
+  // 生产记录只能补「已经发生」的日期——计划日期还没到（晚于数据当日）就不给跳转，
+  // 把入口留到那天再出现；否则会把人带到未来那一天的补登表单，什么都补不了。
+  // 没有计划任务时退到交期当天、车间一，仍受同一个「不晚于今天」的限制。
+  const pendingDate = data
+    ? (data.firstPendingProductionDate ?? data.dueDate)
     : null;
+  const recordsTarget: {workshopId: string; actualDate: string} | null =
+    data && pendingDate && pendingDate <= today()
+      ? {workshopId: data.firstPendingProductionDate ? (data.firstPendingWorkshopId ?? '1') : '1', actualDate: pendingDate}
+      : null;
 
 
   return (
@@ -591,6 +596,11 @@ function OrderCostDrawer({orderId, onClose, onOpenDay, onOpenRecords}: {
                               onClick={() => onOpenRecords(recordsTarget)}>
                         {`去生产记录补登（${recordsTarget.actualDate}）`}
                       </button>
+                    )}
+                    {!recordsTarget && pendingDate && (
+                      <span className="en-sheet-row-note">
+                        {`计划生产日期 ${pendingDate} 尚未到，到期后再补登。`}
+                      </span>
                     )}
                   </p>
                 ) : shownCostItems.length === 0 ? (
