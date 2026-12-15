@@ -152,6 +152,47 @@ public class OverviewRepository {
     }
 
     /**
+     * 维修各处理环节平均耗时（秒）：只统计统计范围内验收通过的工单。
+     *
+     * <p>时间戳取自 {@code p2_repair_action} 中每张工单的第一条对应动作，与工单详情的流转记录一致；
+     * 被退回补充后再次提交不改变首次提交/首次审核时间。</p>
+     */
+    public StageStats stageStats(LocalDateTime from, LocalDateTime to, Long workshopId, Long equipmentId) {
+        List<Object> args = new ArrayList<>();
+        String scope = scope("t.completed_at", from, to, workshopId, equipmentId, args);
+        String sql = """
+                SELECT AVG(CASE WHEN a.review_at IS NOT NULL THEN TIMESTAMPDIFF(SECOND, t.first_submitted_at, a.review_at) END) AS submit_to_review,
+                       AVG(CASE WHEN a.review_at IS NOT NULL AND a.repair_at IS NOT NULL
+                                THEN TIMESTAMPDIFF(SECOND, a.review_at, a.repair_at) END) AS review_to_repair,
+                       AVG(CASE WHEN a.repair_at IS NOT NULL AND a.accept_at IS NOT NULL
+                                THEN TIMESTAMPDIFF(SECOND, a.repair_at, a.accept_at) END) AS repair_to_accept,
+                       AVG(CASE WHEN a.review_at IS NOT NULL
+                                THEN TIMESTAMPDIFF(SECOND, a.review_at, t.completed_at) END) AS in_repair,
+                       COUNT(*) AS sample_count
+                FROM p2_repair_order t
+                JOIN dim_equipment e ON e.equipment_id = t.equipment_id
+                LEFT JOIN (
+                    SELECT x.repair_order_id,
+                           MIN(CASE WHEN x.action_type = 'REVIEW' AND x.next_status = 'IN_REPAIR' THEN x.occurred_at END) AS review_at,
+                           MIN(CASE WHEN x.action_type = 'REPAIR_RESULT' THEN x.occurred_at END) AS repair_at,
+                           MIN(CASE WHEN x.action_type = 'ACCEPTANCE' AND x.next_status = 'COMPLETED' THEN x.occurred_at END) AS accept_at
+                      FROM p2_repair_action x
+                     GROUP BY x.repair_order_id
+                ) a ON a.repair_order_id = t.repair_order_id
+                """ + scope + " AND t.completed_at IS NOT NULL AND t.first_submitted_at IS NOT NULL AND t.status = 'COMPLETED'";
+        return jdbc.queryForObject(sql, (rs, row) -> new StageStats(
+                rs.getBigDecimal("submit_to_review"),
+                rs.getBigDecimal("review_to_repair"),
+                rs.getBigDecimal("repair_to_accept"),
+                rs.getBigDecimal("in_repair"),
+                rs.getLong("sample_count")), args.toArray());
+    }
+
+    /** 各环节平均耗时（秒），无样本时为 null。 */
+    public record StageStats(BigDecimal submitToReviewSeconds, BigDecimal reviewToRepairSeconds,
+                             BigDecimal repairToAcceptSeconds, BigDecimal inRepairSeconds, long sampleCount) {}
+
+    /**
      * 在办工单超时数：仍处于中间状态、且从首次提交到现在已超过 2 小时。
      *
      * <p>这是"工单时效"，与期限提醒（设备档案到期）是两回事，因此单独一条 SQL、

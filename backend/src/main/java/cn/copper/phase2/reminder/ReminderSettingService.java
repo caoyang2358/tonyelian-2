@@ -66,7 +66,10 @@ public class ReminderSettingService {
         if (before.version() != request.expectedVersion()) {
             throw BusinessException.versionConflict(request.expectedVersion(), before.version());
         }
-        if (repository.update(request.warrantyLeadDays(), request.maintenanceLeadDays(),
+        // 设备寿命提前量可省略：省略时保持原值，不写默认值覆盖用户原有设置。
+        int equipmentLife = request.equipmentLifeLeadDays() == null
+                ? before.equipmentLifeLeadDays() : request.equipmentLifeLeadDays();
+        if (repository.update(request.warrantyLeadDays(), request.maintenanceLeadDays(), equipmentLife,
                 request.expectedVersion()) == 0) {
             throw BusinessException.versionConflict(request.expectedVersion(), before.version());
         }
@@ -101,6 +104,15 @@ public class ReminderSettingService {
         Long expectedVersion = number(body.get("expectedVersion"));
         Integer warrantyLeadDays = nonNegativeInt(body.get("warrantyLeadDays"), "warrantyLeadDays", errors);
         Integer maintenanceLeadDays = nonNegativeInt(body.get("maintenanceLeadDays"), "maintenanceLeadDays", errors);
+        // 设备预计寿命临期提前天数：可选字段；给出时必须是非负整数，最大 3650 天（10 年）。
+        Integer equipmentLifeLeadDays = null;
+        if (body.has("equipmentLifeLeadDays") && !body.get("equipmentLifeLeadDays").isNull()) {
+            equipmentLifeLeadDays = nonNegativeInt(body.get("equipmentLifeLeadDays"),
+                    "equipmentLifeLeadDays", errors);
+            if (equipmentLifeLeadDays != null && equipmentLifeLeadDays > 3650) {
+                errors.put("equipmentLifeLeadDays", "设备寿命提前天数不能超过 3650 天。");
+            }
+        }
 
         if (requestId == null) {
             errors.put("requestId", "请求编号为必填项。");
@@ -118,7 +130,7 @@ public class ReminderSettingService {
             throw BusinessException.invalid(errors);
         }
         return new ReminderSettingUpdate(requestId, operatorName, expectedVersion, reason,
-                warrantyLeadDays, maintenanceLeadDays);
+                warrantyLeadDays, maintenanceLeadDays, equipmentLifeLeadDays);
     }
 
     private static Integer nonNegativeInt(JsonNode node, String field, Map<String, Object> errors) {
@@ -134,6 +146,7 @@ public class ReminderSettingService {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("warrantyLeadDays", setting.warrantyLeadDays());
         snapshot.put("maintenanceLeadDays", setting.maintenanceLeadDays());
+        snapshot.put("equipmentLifeLeadDays", setting.equipmentLifeLeadDays());
         return snapshot;
     }
 

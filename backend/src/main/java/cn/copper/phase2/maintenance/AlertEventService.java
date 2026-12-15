@@ -126,12 +126,42 @@ public class AlertEventService {
                     : "该事件已结束，处理流程已关闭，无需再登记人工处理；处理过程可在「处理历史」里查看。";
             throw new MaintenanceConflictException("EVENT_ENDED", message, Map.of());
         }
+        // 已知悉 = 无需维修、无需进一步处理，会把事件直接结束。
+        // 若这时事件还挂着未结工单（待审核/在修/待验收），事件已结束而工单仍在流程里，
+        // 会出现「已知悉 = 无需维修」与「工单等着修」的矛盾；而且审核若再判「无需维修」，
+        // 会去关闭一个已结束的事件。因此有未结工单时不允许「已知悉」，请走工单流程或改用「暂不报修」。
+        if (AlertEventStates.ACKNOWLEDGED.equals(request.action())) {
+            List<AlertEventModels.RepairOrderRef> openOrders = repository.findRepairOrders(id).stream()
+                    .filter(order -> !RepairOrderWorkflow.COMPLETED.equals(order.status())
+                            && !RepairOrderWorkflow.CLOSED.equals(order.status()))
+                    .toList();
+            if (!openOrders.isEmpty()) {
+                String orderNos = openOrders.stream().map(AlertEventModels.RepairOrderRef::orderNo)
+                        .reduce((a, b) -> a + "、" + b).orElse("");
+                throw new MaintenanceConflictException("EVENT_HAS_OPEN_ORDER",
+                        "该事件已有未结维修工单（" + orderNos + "），不能直接「已知悉」结束；"
+                                + "请先完成或关闭工单，或改用「暂不报修」保留事件。",
+                        Map.of("openOrderNos", orderNos));
+            }
+        }
 
         long recordId = repository.insertHandlingRecord(
                 id, request.action(), request.reason(), request.operatorName());
-        AlertEventRepository.EventTouch touch = repository.touchEvent(id);
+        AlertEventRepository.EventTouch touch;
+        String eventState = AlertEventStates.ONGOING;
+        String endReason = null;
+        if (AlertEventStates.ACKNOWLEDGED.equals(request.action())) {
+            // 会议口径：已知悉视为无需进一步处理——事件就此结束（不是设备恢复，recovered_at 保持为空），
+            // 移出当前待处理列表并转入历史记录；优先级随之落为「低」，不再显示紧急/高。
+            touch = repository.closeEvent(id, AlertEventStates.END_REASON_ACKNOWLEDGED);
+            eventState = AlertEventStates.ACKNOWLEDGED;
+            endReason = AlertEventStates.END_REASON_ACKNOWLEDGED;
+        } else {
+            touch = repository.touchEvent(id);
+        }
         HandlingResult result = new HandlingResult(
-                String.valueOf(recordId), request.action(), touch.version(), touch.updatedAt());
+                String.valueOf(recordId), request.action(), touch.version(), touch.updatedAt(),
+                eventState, endReason);
         idempotency.complete(request.requestId(), result);
         return result;
     }
@@ -310,6 +340,8 @@ public class AlertEventService {
         if (sort == null) {
             sort = AlertEventStates.SORT_TIME;
         }
+        String scope = stateValue("scope", query.scope(), AlertEventStates.SCOPE_TABS,
+                "视图取值无效，应为 current（当前待处理）或 history（历史记录）。");
 
         String from = MaintenanceIds.blankToNull(query.from());
         String to = MaintenanceIds.blankToNull(query.to());
@@ -336,7 +368,8 @@ public class AlertEventService {
                 handlingState,
                 from,
                 to,
-                sort);
+                sort,
+                scope);
     }
 
     /** 枚举值统一按大写比较，避免前端传小写被误判为无效。 */

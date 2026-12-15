@@ -99,7 +99,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
 
   const [setting, setSetting] = useState<ReminderSetting | null>(null);
   const [settingOpen, setSettingOpen] = useState(false);
-  const [draft, setDraft] = useState({warranty: '', maintenance: ''});
+  const [draft, setDraft] = useState({warranty: '', maintenance: '', life: ''});
   const [saving, setSaving] = useState(false);
   const [settingError, setSettingError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -150,6 +150,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
     setDraft({
       warranty: String(value.warrantyLeadDays),
       maintenance: String(value.maintenanceLeadDays),
+      life: String(value.equipmentLifeLeadDays ?? 90),
     });
   }
 
@@ -182,10 +183,12 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
     if (!setting) return;
     const warranty = Number(draft.warranty);
     const maintenance = Number(draft.maintenance);
-    if (draft.warranty.trim() === '' || draft.maintenance.trim() === ''
+    const life = Number(draft.life);
+    if (draft.warranty.trim() === '' || draft.maintenance.trim() === '' || draft.life.trim() === ''
       || !Number.isInteger(warranty) || warranty < 0
-      || !Number.isInteger(maintenance) || maintenance < 0) {
-      setSettingError('两个提前天数都必须填非负整数，0 表示到期当天才提醒。');
+      || !Number.isInteger(maintenance) || maintenance < 0
+      || !Number.isInteger(life) || life < 0 || life > 3650) {
+      setSettingError('三个提前天数都必须填非负整数（设备预计寿命不超过 3650 天），0 表示到期当天才提醒。');
       return;
     }
     setSaving(true);
@@ -193,7 +196,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
     try {
       const before = await countDueSoon();
       const result = await api.updateReminderSetting(
-        {warrantyLeadDays: warranty, maintenanceLeadDays: maintenance},
+        {warrantyLeadDays: warranty, maintenanceLeadDays: maintenance, equipmentLifeLeadDays: life},
         {requestId: newRequestId(), operatorName: rememberedOperator(), expectedVersion: setting.version});
       const after = await countDueSoon();
       applySetting(result.data);
@@ -253,6 +256,13 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
             <strong>提前提醒天数</strong>
             <span>全系统生效 · 版本 v{setting?.version ?? '—'}</span>
           </div>
+          <p className="eq-dl-setting-hint" style={{margin: '0 0 8px'}}>
+            三类期限各自判定：<br/>
+            · 质保：到期日取设备档案的「质保到期日」，剩余 ≤ 质保提前天数 → 即将到期；<br/>
+            · 维保：到期日取该设备维保合同的「结束日期」，剩余 ≤ 维保提前天数 → 即将到期；<br/>
+            · 预计寿命：到期日 = 投用日 + 预计使用年限，剩余 ≤ 设备预计寿命提前天数 → 即将到期。<br/>
+            通用：剩余天数 &lt; 0 → 已超期；无到期日（档案缺日期/无合同）→ 待补资料。
+          </p>
           <div className="eq-dl-setting-row">
             <label className="eq-dl-setting-field">
               <span>质保提前（天）</span>
@@ -263,6 +273,11 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
               <span>维保提前（天）</span>
               <input type="number" min={0} step={1} inputMode="numeric" value={draft.maintenance}
                 onChange={event => setDraft(current => ({...current, maintenance: event.target.value}))} />
+            </label>
+            <label className="eq-dl-setting-field">
+              <span>设备预计寿命提前（天）</span>
+              <input type="number" min={0} max={3650} step={1} inputMode="numeric" value={draft.life}
+                onChange={event => setDraft(current => ({...current, life: event.target.value}))} />
             </label>
             <button type="button" className="button button-small" onClick={() => void saveSetting()}
               disabled={saving || !setting}>{saving ? '保存中…' : '保存'}</button>

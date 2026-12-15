@@ -58,6 +58,25 @@ final class AlertEventStates {
     static final String END_REASON_REPAIR_COMPLETED = "REPAIR_COMPLETED";
 
     /**
+     * 人工选择「已知悉」时写进 {@code end_reason} 的结束原因。
+     *
+     * <p>会议口径：已知悉视为无需进一步处理——事件就此结束、不再出现在当前待处理报警列表、
+     * 转入历史异常事件记录，优先级也不再是紧急/高。{@code recovered_at} 保持为空
+     * （不是设备自动恢复），结束时间取登记知悉的时刻，可顺着处理历史追溯。</p>
+     */
+    static final String END_REASON_ACKNOWLEDGED = "ACKNOWLEDGED";
+
+    /** 视为「无需进一步处理」而结束的原因：已知悉，或审核判定无需维修。 */
+    static final Set<String> NO_FURTHER_ACTION_REASONS =
+            Set.of("ACKNOWLEDGED", "NO_REPAIR_DECIDED");
+
+    /** 仍然「当前、待处理」的事件：未结束，且未因已知悉而结束。 */
+    static final String CURRENT_TAB = "CURRENT";
+    /** 历史事件：已结束（恢复/规则变更/维修闭环/已知悉）。 */
+    static final String HISTORY_TAB = "HISTORY";
+    static final Set<String> SCOPE_TABS = Set.of(CURRENT_TAB, HISTORY_TAB);
+
+    /**
      * 审核判定「无需维修」时写进 {@code end_reason} 的结束原因。
      *
      * <p>工单已经以「无需维修」关闭，事件再挂着进行中就没有意义；

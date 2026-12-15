@@ -41,6 +41,7 @@ class AlertEventApiTest {
 
     @Autowired private MockMvc mvc;
     @MockitoBean private AlertEventRepository repository;
+    @MockitoBean private AlertEventAutoTriggerService autoTrigger;
     /** 本类只覆盖读接口，写路径的幂等组件按空实现注入即可。 */
     @MockitoBean private IdempotencyService idempotencyService;
 
@@ -111,6 +112,27 @@ class AlertEventApiTest {
         assertThat(query.handlingState()).isEqualTo("PENDING");
         assertThat(query.from()).isEqualTo("2026-11-01T00:00:00+08:00");
         assertThat(query.to()).isEqualTo("2026-11-04T00:00:00+08:00");
+    }
+
+    @Test
+    void scopeFilterSeparatesCurrentFromHistory() throws Exception {
+        when(repository.countEvents(any())).thenReturn(0L);
+
+        mvc.perform(get("/api/v1/alert-events").param("scope", "history")).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/alert-events").param("scope", "current")).andExpect(status().isOk());
+
+        ArgumentCaptor<AlertEventQuery> captor = ArgumentCaptor.forClass(AlertEventQuery.class);
+        verify(repository, org.mockito.Mockito.times(2)).countEvents(captor.capture());
+        assertThat(captor.getAllValues().get(0).scope()).isEqualTo(AlertEventStates.HISTORY_TAB);
+        assertThat(captor.getAllValues().get(1).scope()).isEqualTo(AlertEventStates.CURRENT_TAB);
+    }
+
+    @Test
+    void invalidScopeIsRejectedBeforeQuerying() throws Exception {
+        mvc.perform(get("/api/v1/alert-events").param("scope", "all"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.fieldErrors[0].field").value("scope"));
+        verifyNoInteractions(repository);
     }
 
     @Test

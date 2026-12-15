@@ -54,9 +54,9 @@ public class DeadlineService {
         ReminderSetting setting = reminderSetting.current();
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
         List<DeadlineItem> items = repository.search(query, setting.warrantyLeadDays(),
-                setting.maintenanceLeadDays(), today);
+                setting.maintenanceLeadDays(), setting.equipmentLifeLeadDays(), today);
         long total = repository.count(query, setting.warrantyLeadDays(),
-                setting.maintenanceLeadDays(), today);
+                setting.maintenanceLeadDays(), setting.equipmentLifeLeadDays(), today);
         return PageResult.of(items, resolvedPage, resolvedSize, total);
     }
 
@@ -83,7 +83,8 @@ public class DeadlineService {
                               ReminderSetting setting, LocalDate today) {
         return repository.count(
                 new DeadlineQuery(equipmentId, workshopId, null, state, 1, 1),
-                setting.warrantyLeadDays(), setting.maintenanceLeadDays(), today);
+                setting.warrantyLeadDays(), setting.maintenanceLeadDays(),
+                setting.equipmentLifeLeadDays(), today);
     }
 
     /** 空串按"不筛选"处理；大小写不敏感，但必须落在契约枚举内，拼错时直接 400 而不是静默返回空页。 */

@@ -1,7 +1,7 @@
 /* 运维管理页面的中文文案映射：后端返回稳定英文枚举码，前端负责翻译显示。 */
 
 export const eventStateLabels: Record<string, string> = {
-  ONGOING: '进行中', RECOVERED: '已恢复结束', ENDED: '已结束',
+  ONGOING: '进行中', RECOVERED: '已恢复结束', ENDED: '已结束', ACKNOWLEDGED: '已知悉结束',
 };
 export const handlingStateLabels: Record<string, string> = {
   PENDING: '待处理', ACKNOWLEDGED: '已知悉', DEFER_REPAIR: '暂不报修',

@@ -34,10 +34,15 @@ import java.util.List;
  */
 @Repository
 public class AlertEventRepository {
-    /** 事件状态推导：未结束 → 进行中；有恢复时间 → 自然恢复；否则被规则变更终止。 */
+    /**
+     * 事件状态推导：未结束 → 进行中；有恢复时间 → 自然恢复；因人工已知悉结束 → 已知悉结束；
+     * 否则为规则变更/维修闭环/审核无需维修等原因结束。
+     */
     static final String EVENT_STATE_COLUMN = "CASE WHEN e.ended_at IS NULL THEN '"
             + AlertEventStates.ONGOING + "' WHEN e.recovered_at IS NOT NULL THEN '"
-            + AlertEventStates.RECOVERED + "' ELSE '" + AlertEventStates.ENDED + "' END";
+            + AlertEventStates.RECOVERED + "' WHEN e.end_reason = '"
+            + AlertEventStates.END_REASON_ACKNOWLEDGED + "' THEN '" + AlertEventStates.ACKNOWLEDGED
+            + "' ELSE '" + AlertEventStates.ENDED + "' END";
 
     /** 人工状态推导：取最近一条处理记录的动作，没有记录即待处理。 */
     static final String HANDLING_STATE_COLUMN = "COALESCE((SELECT h.action FROM p2_alert_handling_record h"
@@ -71,22 +76,22 @@ public class AlertEventRepository {
             + " ELSE '" + AlertEventStates.REPAIR_NONE + "' END";
 
     /**
-     * 处理优先级推导：还坏着没人管最急，还坏着已受理次之，自己好了没人确认再次，其余最低。
-     * 与两个状态列同源，排序和展示不会互相打架。
-     *
-     * <p>"有人管"包含两种情形：登记过处理记录，或已经报修出未结工单。</p>
+     * 处理优先级推导（四级，命中规则体现判断依据）：
+     * <ul>
+     *   <li>紧急：事件仍在进行、无人处理（无人工记录且无未结工单）——现场还在异常且没人管；</li>
+     *   <li>高：事件仍在进行，但已有未结工单（已报修有人接手）——还坏着但已受理；</li>
+     *   <li>一般：事件已自动恢复结束，但还没人确认——自己好了没人确认；</li>
+     *   <li>低：事件已结束（维修闭环、审核无需维修、规则变更、已知悉）——已明确无需进一步处理。</li>
+     * </ul>
+     * 与两个状态列同源，排序和展示不会互相打架。已知悉会结束事件，因此不会停留在紧急/高。
      */
-    static final String PRIORITY_COLUMN = "CASE WHEN " + REPAIR_STATE_COLUMN + " = '"
-            + AlertEventStates.REPAIR_HANDLED + "' THEN '"
-            + AlertEventStates.PRIORITY_LOW + "'"
-            + " WHEN e.ended_at IS NULL AND "
-            + HANDLING_STATE_COLUMN + " = '" + AlertEventStates.PENDING + "' AND NOT ("
+    static final String PRIORITY_COLUMN = "CASE WHEN e.ended_at IS NOT NULL THEN CASE WHEN e.recovered_at IS NOT NULL"
+            + " AND " + HANDLING_STATE_COLUMN + " = '" + AlertEventStates.PENDING + "' THEN '"
+            + AlertEventStates.PRIORITY_NORMAL + "' ELSE '" + AlertEventStates.PRIORITY_LOW + "' END"
+            + " WHEN " + HANDLING_STATE_COLUMN + " = '" + AlertEventStates.PENDING + "' AND NOT ("
             + OPEN_ORDER_EXISTS + ") THEN '"
             + AlertEventStates.PRIORITY_URGENT + "'"
-            + " WHEN e.ended_at IS NULL THEN '" + AlertEventStates.PRIORITY_HIGH + "'"
-            + " WHEN e.recovered_at IS NOT NULL AND " + HANDLING_STATE_COLUMN + " = '"
-            + AlertEventStates.PENDING + "' THEN '" + AlertEventStates.PRIORITY_NORMAL + "'"
-            + " ELSE '" + AlertEventStates.PRIORITY_LOW + "' END";
+            + " ELSE '" + AlertEventStates.PRIORITY_HIGH + "' END";
 
     /** 优先级从急到缓的固定次序，供 ORDER BY 使用。 */
     static final String PRIORITY_ORDER = "FIELD(" + PRIORITY_COLUMN + ", '"
@@ -391,6 +396,27 @@ public class AlertEventRepository {
     /** 版本推进后的结果，供 S1-A03 响应回显。 */
     public record EventTouch(int version, OffsetDateTime updatedAt) {}
 
+    /**
+     * 以「已知悉」结束事件：写 ended_at 与 end_reason，recovered_at 保持为空（不是自动恢复）。
+     *
+     * <p>ends_at 用 {@code GREATEST(NOW(3), triggered_at)} 兜住 chk_2（结束时间不得早于触发时间）与
+     * chk_3/chk_4（已知悉不是恢复，recovered_at 必须为空）。只动仍未结束的事件，幂等重放不会重复结束。</p>
+     */
+    public EventTouch closeEvent(long eventId, String endReason) {
+        jdbc.update("""
+                UPDATE p2_alert_event
+                   SET ended_at = GREATEST(CURRENT_TIMESTAMP(3), triggered_at),
+                       end_reason = ?,
+                       version = version + 1,
+                       updated_at = CURRENT_TIMESTAMP(3)
+                 WHERE event_id = ? AND ended_at IS NULL
+                """, endReason, eventId);
+        return jdbc.queryForObject(
+                "SELECT version, updated_at FROM p2_alert_event WHERE event_id = ?",
+                (rs, row) -> new EventTouch(rs.getInt("version"),
+                        MaintenanceTimes.toOffset(rs, "updated_at")), eventId);
+    }
+
     /* ---------------- S1-A05 人工补录 ---------------- */
 
     /** 测点与参数的从属关系、设备归属与单位：补录只需要选测点+参数，其余由这里补齐。 */
@@ -527,6 +553,11 @@ public class AlertEventRepository {
         if (query.handlingState() != null) {
             conditions.add(HANDLING_STATE_COLUMN + " = ?");
             args.add(query.handlingState());
+        }
+        if (AlertEventStates.CURRENT_TAB.equals(query.scope())) {
+            conditions.add("e.ended_at IS NULL");
+        } else if (AlertEventStates.HISTORY_TAB.equals(query.scope())) {
+            conditions.add("e.ended_at IS NOT NULL");
         }
         if (query.from() != null) {
             conditions.add("e.triggered_at >= ?");

@@ -42,6 +42,32 @@ export function useOperatorName(initial = ''): [string, (value: string) => void]
   return [value, update];
 }
 
+/**
+ * 自动刷新：页面可见时定时拉一次、切回标签页（focus / visibilitychange）立即拉一次。
+ * 用于异常事件、巡检、工单列表等「别人操作或采集触发后，本页数字应跟着变」的场景，
+ * 避免用户必须手动点「刷新」。页面不可见时暂停，不空耗请求。
+ *
+ * @param refresh 刷新函数（由调用方传入，通常是 loadList 的稳定引用）
+ * @param intervalMs 轮询间隔，默认 5 秒
+ */
+export function useAutoRefresh(refresh: () => void | Promise<void>, intervalMs = 5000): void {
+  const ref = useRef(refresh);
+  ref.current = refresh;
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') void ref.current(); };
+    const timer = window.setInterval(tick, intervalMs);
+    const onVisible = () => { if (document.visibilityState === 'visible') void ref.current(); };
+    const onFocus = () => void ref.current();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [intervalMs]);
+}
+
 /* ================= 设备选项 =================
  * 复用既有 /api/v1/equipment（设备管理页同一数据源），模块级缓存避免每个下拉重复请求。 */
 let equipmentCache: Promise<Equipment[]> | null = null;
@@ -76,7 +102,10 @@ interface EquipmentSelectProps {
   width?: number;
 }
 
-/** 设备下拉：正常时按“设备名称（编码）”选择；读取失败时退化为编号输入框，保证功能不中断。 */
+/**
+ * 设备下拉：按「设备编号（设备名称）」展示，方便区分同类型设备（检修记录要求口径）；
+ * 读取失败时退化为编号输入框，保证功能不中断。
+ */
 export function EquipmentSelect({label, value, onChange, allowEmpty = false, emptyLabel = '全部设备', width}: EquipmentSelectProps) {
   const {equipment, state} = useEquipmentOptions();
   if (state === 'loading') {
@@ -92,7 +121,7 @@ export function EquipmentSelect({label, value, onChange, allowEmpty = false, emp
     <select value={value} onChange={event => onChange(event.target.value)} style={width ? {maxWidth: `${width * 10}px`} : undefined}>
       {allowEmpty && <option value="">{emptyLabel}</option>}
       {!allowEmpty && <option value="" disabled>请选择设备</option>}
-      {equipment.map(item => <option value={item.id} key={item.id}>{item.name}（{item.code}）</option>)}
+      {equipment.map(item => <option value={item.id} key={item.id}>{item.code}（{item.name}）</option>)}
     </select></label>;
 }
 

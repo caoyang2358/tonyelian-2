@@ -41,6 +41,40 @@ public final class OverviewModels {
      */
     public record DeadlineTypeCounts(long warranty, long maintenance, long expectedLife) {}
 
+    /**
+     * 业务量上一周期（环比区间）的同一组计数，用于"与上一周期对比"。
+     *
+     * <p>上一周期 = 与本次区间等长的紧邻前一段：[from - (to - from), from)。例如本次选最近 7 天，
+     * 上一周期就是再往前 7 天。对比的是同一口径的四种业务量。</p>
+     */
+    public record VolumePrevious(
+            String from,
+            String to,
+            long inspectionCount,
+            long alertEventCount,
+            long pendingRepairCount,
+            long completedRepairCount) {}
+
+    /**
+     * 维修处理时效：各处理环节的平均耗时（秒），体现「卡在哪个环节」而不只是整体耗时区间。
+     *
+     * <p>口径（与工单流转动作一一对应，样本为统计范围内验收通过的工单）：
+     * 报修→审核（首次提交到首次审核通过）、审核→维修（审核通过到首次登记维修结果）、
+     * 维修→验收（首次登记维修结果到验收通过）、维修中（审核通过到验收通过）与整体处理。
+     * 同一张工单被退回补充后再次提交时，首次提交时间不重写，因此口径不受重提干扰。</p>
+     */
+    public record HandlingStageDurations(
+            /** 报修→审核：首次提交到首次审核通过。 */
+            String submitToReviewSeconds,
+            /** 审核→维修：首次审核通过到首次登记维修结果。 */
+            String reviewToRepairSeconds,
+            /** 维修→验收：首次登记维修结果到验收通过。 */
+            String repairToAcceptSeconds,
+            /** 维修中：首次审核通过到验收通过。 */
+            String inRepairSeconds,
+            /** 参与各环节计算的完成工单样本数。 */
+            long sampleCount) {}
+
     public record MaintenanceOverview(
             String from,
             String to,
@@ -63,5 +97,9 @@ public final class OverviewModels {
             /** 在办工单中从首次提交到现在超过 2 小时仍未结束的数量，与上面的时间范围无关。 */
             long overdueRepairCount,
             String deadlineReminderNote,
-            Map<String, String> caliber) {}
+            Map<String, String> caliber,
+            /** 上一周期（紧邻的等长区间）业务量，用于环比。 */
+            VolumePrevious previousPeriod,
+            /** 维修各处理环节平均耗时；样本为范围内的验收通过工单，无样本时为 null。 */
+            HandlingStageDurations stageDurations) {}
 }
