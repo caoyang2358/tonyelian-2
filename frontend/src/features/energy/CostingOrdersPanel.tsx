@@ -8,7 +8,6 @@ import {
   PRODUCTION_RESULT_LABELS, PROFIT_BLOCKED_LABELS,
   labelOf, money, profitText, profitTone, sourceKeyText, ton,
 } from './costingFormat';
-import { today } from '../../lib/dataClock';
 import './costing.css';
 import './energy.css';
 
@@ -35,14 +34,12 @@ const ACCOUNTING_OPTIONS = [
   {code: 'INCOMPLETE', label: '存在缺失项'},
 ];
 
-export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpenDay, onOpenRecords}: {
+export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpenDay}: {
   /** 从总量统计的分摊明细点订单号跳过来时要直接打开的订单。 */
   initialOrderId?: string | null;
   onConsumeInitialOrder?: () => void;
   /** 抽屉里点「能源分摊 #N」跳到当日结算单，带上分摊所属车间与业务日期。 */
   onOpenDay?: (workshopId: string, actualDate: string) => void;
-  /** 成本明细为空时去「生产记录」补登；带车间与日期。 */
-  onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void;
 } = {}) {
   const [accountingState, setAccountingState] = useState('');
   const [page, setPage] = useState(1);
@@ -210,7 +207,7 @@ export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpe
 
       {detailOrderId && (
         <OrderCostDrawer orderId={detailOrderId} onClose={() => setDetailOrderId(null)}
-                         onOpenDay={onOpenDay} onOpenRecords={onOpenRecords} />
+                         onOpenDay={onOpenDay} />
       )}
     </div>
   );
@@ -312,12 +309,10 @@ function profitStatusLabel(row: {profitDisplayable: boolean; profitBlockedReason
   }
 }
 
-function OrderCostDrawer({orderId, onClose, onOpenDay, onOpenRecords}: {
+function OrderCostDrawer({orderId, onClose, onOpenDay}: {
   orderId: string;
   onClose: () => void;
   onOpenDay?: (workshopId: string, actualDate: string) => void;
-  /** 成本明细为空（尚无产出、领料、能源归属）时，去「生产记录」补登当天记录。 */
-  onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void;
 }) {
   const [data, setData] = useState<CostOrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -388,18 +383,6 @@ function OrderCostDrawer({orderId, onClose, onOpenDay, onOpenRecords}: {
     item.code === 'ORDER_COST_NOT_COVERED'
       ? (data?.profitBlockedReason === 'AMOUNT_UNCONFIRMED' ? '约定金额未确认' : '成本项待补齐')
       : (COST_MISSING_LABELS[item.code] ?? (item.message?.split('。')[0] ?? item.message ?? ''));
-
-  // 「去生产记录补登」的落点：最早一条未完成计划任务的日期与车间（接口下发）。
-  // 生产记录只能补「已经发生」的日期——计划日期还没到（晚于数据当日）就不给跳转，
-  // 把入口留到那天再出现；否则会把人带到未来那一天的补登表单，什么都补不了。
-  // 没有计划任务时退到交期当天、车间一，仍受同一个「不晚于今天」的限制。
-  const pendingDate = data
-    ? (data.firstPendingProductionDate ?? data.dueDate)
-    : null;
-  const recordsTarget: {workshopId: string; actualDate: string} | null =
-    data && pendingDate && pendingDate <= today()
-      ? {workshopId: data.firstPendingProductionDate ? (data.firstPendingWorkshopId ?? '1') : '1', actualDate: pendingDate}
-      : null;
 
 
   return (
@@ -563,11 +546,6 @@ function OrderCostDrawer({orderId, onClose, onOpenDay, onOpenRecords}: {
                       没有硬摊到上面某一行，所以几行相加小于成本合计。
                     </p>
                   )}
-                  {/* 脚注只留读者要用的计价口径。「每行都是加数」「能源不从材料成本里倒挤」
-                      是这条规则当初出错的补丁说明，业务读者不需要，压成一行。 */}
-                  <p className="en-sheet-foot">
-                    自产按投入材料与能源计价，外购只按采购价、不含生产能耗。
-                  </p>
                 </section>
               )}
 
@@ -591,17 +569,6 @@ function OrderCostDrawer({orderId, onClose, onOpenDay, onOpenRecords}: {
                     <span className="en-sheet-row-text">
                       当前无可核算成本项。已排产，但尚未形成产出、领料或能源归属。
                     </span>
-                    {recordsTarget && onOpenRecords && (
-                      <button type="button" className="en-link en-sheet-row-link"
-                              onClick={() => onOpenRecords(recordsTarget)}>
-                        {`去生产记录补登（${recordsTarget.actualDate}）`}
-                      </button>
-                    )}
-                    {!recordsTarget && pendingDate && (
-                      <span className="en-sheet-row-note">
-                        {`计划生产日期 ${pendingDate} 尚未到，到期后再补登。`}
-                      </span>
-                    )}
                   </p>
                 ) : shownCostItems.length === 0 ? (
                   <p className="en-sheet-row">
