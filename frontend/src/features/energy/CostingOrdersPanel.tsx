@@ -283,7 +283,8 @@ function hasComposition(value: CostComposition): boolean {
     || Number(value.otherYuan ?? 0) > 0;
 }
 
-/** 抬头状态：能不能出估算毛利。tone 沿用结算单那三档，颜色含义保持一致。 */function orderState(row: {cancelled: boolean; profitDisplayable: boolean; profitBlockedReason: string | null} | null)
+/** 抬头状态：能不能出估算毛利。tone 沿用结算单那三档，颜色含义保持一致。 */
+function orderState(row: {cancelled: boolean; profitDisplayable: boolean; profitBlockedReason: string | null} | null)
   : {label: string; tone: 'ok' | 'warn' | 'muted'} {
   if (!row) return {label: '读取中', tone: 'muted'};
   if (row.cancelled) return {label: '已取消', tone: 'muted'};
@@ -292,6 +293,19 @@ function hasComposition(value: CostComposition): boolean {
     label: row.profitBlockedReason === 'COST_INCOMPLETE' ? '成本待补齐' : '暂不出数',
     tone: 'warn',
   };
+}
+
+/** 毛利状态：把「为什么暂时给不出估算毛利」翻成一句状态词，而不是照搬整句原因。 */
+function profitStatusLabel(row: {profitDisplayable: boolean; profitBlockedReason: string | null}): string {
+  if (row.profitDisplayable) return '可出估算毛利';
+  switch (row.profitBlockedReason) {
+    case 'PRODUCTION_NOT_COMPLETED': return '待生产完成';
+    case 'COST_INCOMPLETE': return '成本待补齐';
+    case 'AMOUNT_UNCONFIRMED': return '待确认金额';
+    case 'COST_RUN_MISSING': return '待核算';
+    case 'CANCELLED': return '已取消';
+    default: return '暂不出数';
+  }
 }
 
 function OrderCostDrawer({orderId, onClose, onOpenDay}: {
@@ -357,9 +371,7 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
           <div>
             <h3>{data ? `${data.orderNo} · ${data.customerName}` : `订单 #${orderId}`}</h3>
             <p className="en-sheet-meta">
-              {data && `需求 ${ton(data.requiredQuantityTon)} 吨 · 交期 ${data.dueDate} · `}
-              {data && labelOf(PRODUCTION_RESULT_LABELS, data.productionResult)}
-              {data && ` · ${labelOf(ACCOUNTING_STATE_LABELS, data.accountingState)}`}
+              {data && `需求 ${ton(data.requiredQuantityTon)} 吨 · 交期 ${data.dueDate}`}
             </p>
           </div>
           <div className="en-sheet-head-right">
@@ -374,6 +386,23 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
 
           {data && (
             <>
+              {/* 状态行拆成三段：订单做到哪了 / 成本算没算 / 毛利为什么还不给。
+                  原先挤在抬头一行里用「·」串着，三个性质不同的问题混成一串读不出层次。 */}
+              <dl className="en-order-status">
+                <div>
+                  <dt>订单状态</dt>
+                  <dd>{labelOf(PRODUCTION_RESULT_LABELS, data.productionResult)} / {labelOf(DELIVERY_RESULT_LABELS, data.deliveryResult)}</dd>
+                </div>
+                <div>
+                  <dt>成本状态</dt>
+                  <dd>{labelOf(ACCOUNTING_STATE_LABELS, data.accountingState)}</dd>
+                </div>
+                <div>
+                  <dt>毛利状态</dt>
+                  <dd>{profitStatusLabel(data)}</dd>
+                </div>
+              </dl>
+
               {data.cancelled && (
                 <p className="en-notice">订单已取消：已发生的成本照常保留，但不再计算估算毛利。</p>
               )}
@@ -387,12 +416,16 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                   金额与成本不再各占一节——它们是这句话的两个操作数，拆成两块读者得自己拼。 */}
               <section className="en-summary">
                 <p className="en-summary-label">估算毛利</p>
+                {/* 待生产完成时不给数字也不写「暂不可用」：那三个字像「算不出来」，
+                    而这里其实是按口径「还没到算的时候」。 */}
                 <p className={`en-summary-amount${data.profitDisplayable ? ` en-summary-pnl-${profitTone(data.estimatedProfitYuan)}` : ' en-summary-amount-na'}`}>
                   {data.profitDisplayable
                     ? (data.estimatedProfitYuan != null
                       ? <><span className="en-cur">¥</span>{money(data.estimatedProfitYuan).slice(1)}</>
                       : '暂不可用')
-                    : '暂不可用'}
+                    : (data.profitBlockedReason === 'PRODUCTION_NOT_COMPLETED'
+                      ? '待生产完成后计算'
+                      : '暂不可用')}
                 </p>
 
                 <p className="en-summary-line">
@@ -403,9 +436,9 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                         {' − 材料与能源成本 '}
                         {data.cost.totalCostAmountYuan != null ? money(data.cost.totalCostAmountYuan) : '待补充'}
                         {'。人工、折旧、租金未计入，不是净利润。'}</>
-                    : (blockedReason
-                      ? `暂不出估算毛利：${blockedReason}。`
-                      : '暂不出估算毛利。')}
+                    : (data.profitBlockedReason === 'PRODUCTION_NOT_COMPLETED'
+                      ? '该订单尚未生产结束，暂不计算估算毛利。'
+                      : (blockedReason ? `暂不出估算毛利：${blockedReason}。` : '暂不出估算毛利。'))}
                 </p>
 
                 {showFacts && (
@@ -455,7 +488,11 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                   （2026-12-08 修：此前正是这样，¥126.69 只出现在小字里，两行相加对不上合计。） */}
               {data.costComposition && hasComposition(data.costComposition) && (
                 <section className="en-sheet-section">
-                  <p className="en-sheet-subtitle">成本构成</p>
+                  {/* 成本依据不全时，这笔构成只是「可追溯到的部分」，标题直接写明，
+                      不再只在「自产能源成本」一行后面挂小旗子。 */}
+                  <p className="en-sheet-subtitle">
+                    成本构成{!data.costComposition.complete && '（仅可追溯部分）'}
+                  </p>
                   <div className="en-composition">
                     {Number(data.costComposition.selfMaterialYuan ?? 0) > 0 && (
                       <div className="en-composition-row">
@@ -465,12 +502,7 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                     )}
                     {Number(data.costComposition.selfEnergyYuan ?? 0) > 0 && (
                       <div className="en-composition-row">
-                        <span>
-                          自产能源成本
-                          {!data.costComposition.complete && (
-                            <em className="en-composition-flag">仅可追溯部分</em>
-                          )}
-                        </span>
+                        <span>自产能源成本</span>
                         <strong>{money(data.costComposition.selfEnergyYuan)}</strong>
                       </div>
                     )}
