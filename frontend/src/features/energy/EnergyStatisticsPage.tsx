@@ -62,17 +62,50 @@ const VIEWS: View[] = [
  * 反而侵入。这里用 `key` 强制重挂载：换一个 key，React 就当作新组件，重新走一遍 useEffect。
  * 代价是滚动位置与筛选会丢——重算本来不常发生，可以接受。</p>
  */
+/**
+ * 跨视图跳转的落点：订单成本的「能源分摊 #N」跳当日结算单，结算单的订单号跳订单盈亏。
+ * 两个面板各自在挂载时取数，所以跳转要连同初始打开目标一起随挂载传入，不能靠父层常驻。
+ */
+/** 跳「能源价格」时要预填的目标：能源、车间（空串代表通用）、缺价的用能日期。 */
+export interface EnergyPriceTarget {
+  energyType: string;
+  workshopId: string;
+  actualDate: string;
+}
+
+export interface EnergyViewLink {
+  initialOrderId: string | null;
+  initialDetail: {workshopId: string; actualDate: string} | null;
+  initialPrice: EnergyPriceTarget | null;
+  consumeOrder: () => void;
+  consumeDetail: () => void;
+  consumePrice: () => void;
+  openOrder: (orderId: string) => void;
+  openDay: (workshopId: string, actualDate: string) => void;
+  openPrice: (target: EnergyPriceTarget) => void;
+}
+
 function renderView(
   view: ViewId,
   version: number,
   onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void,
+  link?: EnergyViewLink,
 ) {
   const key = `${view}-${version}`;
   switch (view) {
-    case 'totals': return <EnergyTotalsPanel key={key} onOpenRecords={onOpenRecords} />;
-    case 'costing': return <CostingOrdersPanel key={key} />;
+    case 'totals': return <EnergyTotalsPanel key={key} onOpenRecords={onOpenRecords}
+                                             initialDetail={link?.initialDetail ?? null}
+                                             onConsumeInitialDetail={link?.consumeDetail}
+                                             onOpenOrder={link?.openOrder}
+                                             onOpenPrice={link?.openPrice} />;
+    case 'costing': return <CostingOrdersPanel key={key}
+                                               initialOrderId={link?.initialOrderId ?? null}
+                                               onConsumeInitialOrder={link?.consumeOrder}
+                                               onOpenDay={link?.openDay} />;
     case 'stock': return <CostingStocksPanel key={key} />;
-    case 'price': return <EnergyPricePanel key={key} />;
+    case 'price': return <EnergyPricePanel key={key}
+                                           initialTarget={link?.initialPrice ?? null}
+                                           onConsumeInitialTarget={link?.consumePrice} />;
   }
 }
 
@@ -87,7 +120,38 @@ export function EnergyStatisticsPage({item, onOpenRecords}: EnergyStatisticsPage
   const [view, setView] = useState<ViewId>('totals');
   /** 核算版本：每次重算成功 +1，让下面的面板重新挂载取数。 */
   const [runVersion, setRunVersion] = useState(0);
+  // 从一个视图点「能源分摊 #N」或订单号跳到另一个视图时，落地后要打开的那张单子。
+  const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
+  const [pendingDetail, setPendingDetail] = useState<{workshopId: string; actualDate: string} | null>(null);
+  const [pendingPrice, setPendingPrice] = useState<EnergyPriceTarget | null>(null);
   const active = VIEWS.find(entry => entry.id === view)!;
+
+  const link: EnergyViewLink = {
+    initialOrderId: pendingOrderId,
+    initialDetail: pendingDetail,
+    initialPrice: pendingPrice,
+    consumeOrder: () => setPendingOrderId(null),
+    consumeDetail: () => setPendingDetail(null),
+    consumePrice: () => setPendingPrice(null),
+    openOrder: (orderId: string) => {
+      setPendingDetail(null);
+      setPendingPrice(null);
+      setPendingOrderId(orderId);
+      setView('costing');
+    },
+    openDay: (workshopId: string, actualDate: string) => {
+      setPendingOrderId(null);
+      setPendingPrice(null);
+      setPendingDetail({workshopId, actualDate});
+      setView('totals');
+    },
+    openPrice: (target: EnergyPriceTarget) => {
+      setPendingOrderId(null);
+      setPendingDetail(null);
+      setPendingPrice(target);
+      setView('price');
+    },
+  };
 
   return (
     <section className="en-panel">
@@ -105,7 +169,7 @@ export function EnergyStatisticsPage({item, onOpenRecords}: EnergyStatisticsPage
               role="tab"
               aria-selected={view === entry.id}
               className={`en-view-tab ${view === entry.id ? 'active' : ''}`}
-              onClick={() => setView(entry.id)}
+              onClick={() => { setPendingOrderId(null); setPendingDetail(null); setPendingPrice(null); setView(entry.id); }}
             >
               {entry.label}
               {entry.blocked && <span className="en-view-pending">待接入</span>}
@@ -122,11 +186,12 @@ export function EnergyStatisticsPage({item, onOpenRecords}: EnergyStatisticsPage
         ? <div className="en-blocked">
             <p className="en-blocked-title">{active.label}尚未接入</p>
             <p className="en-blocked-detail">{active.blocked}</p>
-            <button type="button" className="button button-small" onClick={() => setView('totals')}>
+            <button type="button" className="button button-small"
+                    onClick={() => { setPendingOrderId(null); setPendingDetail(null); setPendingPrice(null); setView('totals'); }}>
               回到总量统计
             </button>
           </div>
-        : renderView(view, runVersion, onOpenRecords)}
+        : renderView(view, runVersion, onOpenRecords, link)}
     </section>
   );
 }

@@ -60,6 +60,35 @@ test('详情解析出档案、技术参数、缺失字段与删除阻塞项', ()
   assert.equal(detail.deletion.blockers[0].type, 'SENSOR');
 });
 
+test('详情带回维保到期三项，缺失时按期限未填处理', () => {
+  const dated = mapEquipmentDetail({
+    ...detailBody,
+    maintenanceDueDate: '2027-03-31', maintenanceRemainingDays: 107,
+    maintenanceExpiryState: 'NORMAL',
+  });
+  assert.equal(dated.maintenanceDueDate, '2027-03-31');
+  assert.equal(dated.maintenanceRemainingDays, 107);
+  assert.equal(dated.maintenanceExpiryState, 'NORMAL');
+
+  const absent = mapEquipmentDetail(detailBody);
+  assert.equal(absent.maintenanceDueDate, null);
+  assert.equal(absent.maintenanceRemainingDays, null);
+  assert.equal(absent.maintenanceExpiryState, 'MISSING_DATA');
+});
+
+test('详情带回质保到期剩余天数与状态，缺失时按期限未填处理', () => {
+  const expired = mapEquipmentDetail({
+    ...detailBody,
+    warrantyRemainingDays: -544, warrantyExpiryState: 'EXPIRED',
+  });
+  assert.equal(expired.warrantyRemainingDays, -544);
+  assert.equal(expired.warrantyExpiryState, 'EXPIRED');
+
+  const absent = mapEquipmentDetail(detailBody);
+  assert.equal(absent.warrantyRemainingDays, null);
+  assert.equal(absent.warrantyExpiryState, 'MISSING_DATA');
+});
+
 test('详情缺档案时按空档案处理，版本为0', () => {
   const detail = mapEquipmentDetail({...detailBody, profile: null, version: 0, missingFields: ['profile.typeCode'], deletion: {allowed: false, blockers: []}});
   assert.equal(detail.version, 0);

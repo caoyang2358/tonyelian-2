@@ -10,6 +10,7 @@ import cn.copper.phase2.equipment.EquipmentModels.EquipmentProfile;
 import cn.copper.phase2.equipment.EquipmentModels.EquipmentQuery;
 import cn.copper.phase2.equipment.EquipmentRepository.EquipmentRow;
 import cn.copper.phase2.reference.ReferenceDictionaries;
+import cn.copper.phase2.reminder.ReminderSettingModels.ReminderSetting;
 import cn.copper.phase2.reminder.ReminderSettingService;
 import org.springframework.stereotype.Service;
 
@@ -80,11 +81,19 @@ public class EquipmentService {
             if (dueDate == null) {
                 return withExpiry(item, null, STATE_MISSING_DATA);
             }
-            int remainingDays = (int) ChronoUnit.DAYS.between(today, dueDate);
-            String state = remainingDays < 0 ? STATE_EXPIRED
-                    : remainingDays <= leadDays ? STATE_DUE_SOON : STATE_NORMAL;
-            return withExpiry(item, remainingDays, state);
+            int remainingDays = remainingDays(today, dueDate);
+            return withExpiry(item, remainingDays, expiryState(remainingDays, leadDays));
         }).toList();
+    }
+
+    /** 剩余天数与状态判定的唯一实现：列表与详情都调它，避免同一天两个页面说法不同。 */
+    private static int remainingDays(LocalDate today, LocalDate dueDate) {
+        return (int) ChronoUnit.DAYS.between(today, dueDate);
+    }
+
+    private static String expiryState(int remainingDays, long leadDays) {
+        return remainingDays < 0 ? STATE_EXPIRED
+                : remainingDays <= leadDays ? STATE_DUE_SOON : STATE_NORMAL;
     }
 
     private static EquipmentItem withExpiry(EquipmentItem item, Integer remainingDays, String state) {
@@ -105,15 +114,41 @@ public class EquipmentService {
 
     /**
      * S1-E02 设备详情。纯只读：扩展档案不存在时返回版本 0 与缺项提示，不建立任何扩展行。
+     *
+     * <p>维保到期单独取一次：详情 SQL 也用于 {@code FOR UPDATE} 锁定聚合，
+     * 若把合同子查询塞进去，更正时会连带锁住合同行。没有可用的到期日时
+     * 不读提醒设置，状态固定 MISSING_DATA。质保到期直接取档案里的
+     * {@code warrantyExpiresOn}，与 S1-T01 的 WARRANTY 行同口径（提前量取
+     * 当前质保提醒设置），不是用维保合同的日期兜底。</p>
      */
     public EquipmentDetail equipmentDetail(String equipmentId) {
         long id = parseEquipmentId(equipmentId);
         EquipmentRow row = repository.findDetail(id)
                 .orElseThrow(() -> BusinessException.notFound("设备不存在或不可用。"));
+        LocalDate today = LocalDate.now(BUSINESS_ZONE);
+        LocalDate dueDate = repository.maintenanceDueDate(id).orElse(null);
+        LocalDate warrantyDueDate = row.profile().warrantyExpiresOn();
+        Integer remaining = null;
+        String state = STATE_MISSING_DATA;
+        Integer warrantyRemaining = null;
+        String warrantyState = STATE_MISSING_DATA;
+        if (dueDate != null || warrantyDueDate != null) {
+            ReminderSetting setting = reminderSetting.current();
+            if (dueDate != null) {
+                remaining = remainingDays(today, dueDate);
+                state = expiryState(remaining, setting.maintenanceLeadDays());
+            }
+            if (warrantyDueDate != null) {
+                warrantyRemaining = remainingDays(today, warrantyDueDate);
+                warrantyState = expiryState(warrantyRemaining, setting.warrantyLeadDays());
+            }
+        }
         return new EquipmentDetail(
                 row.id(), row.code(), row.name(), row.workshopId(), row.workshopName(),
                 row.responsiblePerson(), row.enabled(),
                 row.profile(), row.version(),
+                dueDate, remaining, state,
+                warrantyRemaining, warrantyState,
                 missingFields(row.profile()),
                 deletion(id));
     }

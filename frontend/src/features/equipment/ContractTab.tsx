@@ -188,7 +188,7 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
     {busy && <div className="eq-loading">正在读取合同…</div>}
 
     {!busy && rows !== null && (rows.length === 0
-      ? <p className="eq-param-empty">该设备尚未纳入任何维保合同。可在此新建，或在服务单位名下补一份。</p>
+      ? <p className="eq-param-empty">该设备暂未关联维保合同。请点击右上角「新建合同」进行添加。</p>
       : <ul className="eq-supplier-list">
         {rows.map(row => <li key={row.contractId} className="eq-supplier-item eq-contract-card">
           <div className="eq-contract-head">
@@ -218,7 +218,7 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
       <div className="eq-dialog-wrap" role="dialog" aria-modal="true" aria-label={editing ? '编辑合同' : '新建合同'}>
         <div className="eq-dialog-head">
           <h2>{editing ? '编辑合同' : '新建合同'}</h2>
-          <p>{editing ? `合同 ID ${editing.contractId} · 版本 ${editing.version}` : '保存后自动覆盖当前设备'}</p>
+          <p>{editing ? `合同 ID ${editing.contractId} · 版本 ${editing.version}` : '保存后将关联当前设备。'}</p>
         </div>
         <div className="eq-dialog-body">
           <div className="eq-form-row is-full">
@@ -248,7 +248,7 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
                      onChange={event => setDraft({...draft, endDate: event.target.value})} />
             </label>
           </div>
-          <p className="eq-form-hint">起止日期可以先留空，之后再补；填了结束日期才会参与到期提醒。</p>
+          <p className="eq-form-hint">起止日期可暂留空；填写结束日期后，系统会自动纳入到期提醒。</p>
           <div className="eq-form-row is-full">
             <label className="eq-form-field">
               <span>备注</span>

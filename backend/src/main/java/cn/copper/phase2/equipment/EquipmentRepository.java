@@ -159,6 +159,13 @@ public class EquipmentRepository {
             "SELECT COUNT(*) FROM dim_workshop WHERE workshop_id = ? AND enabled = 1";
     static final String PROCESS_WORKSHOP_SQL =
             "SELECT workshop_id FROM dim_process WHERE process_id = ? AND enabled = 1";
+    /** 与列表末列同一条子查询：最近到期的一份合同结束日，无合同或未填结束日时为空。 */
+    static final String MAINTENANCE_DUE_DATE_SQL = """
+            SELECT MIN(c.end_date)
+              FROM p2_contract_equipment ce
+              JOIN p2_maintenance_contract c ON c.contract_id = ce.contract_id
+             WHERE ce.equipment_id = ?
+            """;
     static final String CODE_EXISTS_SQL =
             "SELECT COUNT(*) FROM dim_equipment WHERE equipment_code = ?";
     static final String DETAIL_FOR_UPDATE_SQL = DETAIL_SQL + " FOR UPDATE";
@@ -256,6 +263,17 @@ public class EquipmentRepository {
     public boolean workshopUsable(long workshopId) {
         Long count = jdbc.queryForObject(WORKSHOP_USABLE_SQL, Long.class, workshopId);
         return count != null && count > 0;
+    }
+
+    /**
+     * 详情页的维保到期日：与列表末列同一取数口径，取该设备所挂合同里最近一份的结束日。
+     *
+     * <p>没有合同、或合同的结束日尚未填写时返回空，由服务层标成 MISSING_DATA；
+     * 不用档案里的质保到期日顶替，两者是不同来源的期限。</p>
+     */
+    public Optional<LocalDate> maintenanceDueDate(long equipmentId) {
+        return Optional.ofNullable(jdbc.queryForObject(
+                MAINTENANCE_DUE_DATE_SQL, LocalDate.class, equipmentId));
     }
 
     /** 返回工序所属车间；工序不存在或已停用时为空。 */
@@ -357,9 +375,9 @@ public class EquipmentRepository {
 
     private static String buildWhere(EquipmentQuery query, List<Object> args) {
         StringBuilder where = new StringBuilder(" WHERE e.equipment_usage = 'PRODUCTION'");
-        if (query.keyword() != null && !query.keyword().isBlank()) {
+        for (String token : keywordTokens(query.keyword())) {
             where.append(" AND (e.equipment_code LIKE ? OR e.equipment_name LIKE ?)");
-            String like = "%" + query.keyword().trim() + "%";
+            String like = likePattern(token);
             args.add(like);
             args.add(like);
         }
@@ -380,6 +398,32 @@ public class EquipmentRepository {
             args.add(query.enabled() ? 1 : 0);
         }
         return where.toString();
+    }
+
+    /**
+     * 检索词按空白（含全角空格）分词，逐词要求命中「编码或名称」，词与词之间是"并且"。
+     *
+     * <p>「牵引 机」这类带空格的输入原来会被当成一整段子串，反而搜不到；
+     * 分词后的行为与常见搜索框一致，单个关键字的结果不受影响。</p>
+     */
+    static List<String> keywordTokens(String keyword) {
+        if (keyword == null) return List.of();
+        String normalized = keyword.replace('\u3000', ' ').trim();
+        if (normalized.isEmpty()) return List.of();
+        List<String> tokens = new ArrayList<>();
+        for (String token : normalized.split("\\s+")) {
+            if (!token.isBlank()) tokens.add(token);
+        }
+        return List.copyOf(tokens);
+    }
+
+    /** MySQL 的 LIKE 默认以反斜杠为转义符，这里把用户输入里的通配符转成字面量。 */
+    static String likePattern(String keyword) {
+        String escaped = keyword
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        return "%" + escaped + "%";
     }
 
     /** 扩展档案行的原始读取结果；missingFields 与 deletion 由服务层按业务规则组装。 */

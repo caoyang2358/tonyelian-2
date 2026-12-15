@@ -223,7 +223,8 @@ const WORKSHOP_SHORT: Record<string, string> = {'1': '车间一', '2': '车间�
 export function sourceKeyText(sourceKey: string): string {
   const energy = /^ENERGY:(\d+):(\d{4}-\d{2}-\d{2}):([A-Z_]+)$/.exec(sourceKey);
   if (energy) {
-    return `${WORKSHOP_SHORT[energy[1]] ?? `车间 ${energy[1]}`} · ${energy[2]} · ${ENERGY_SHORT[energy[3]] ?? energy[3]}`;
+    // 日期已在左侧「日期」列写过，来源里不再重复一遍。
+    return `${WORKSHOP_SHORT[energy[1]] ?? `车间 ${energy[1]}`} · ${ENERGY_SHORT[energy[3]] ?? energy[3]}`;
   }
   const rodIssue = /^ROD_ISSUE:(\d+)$/.exec(sourceKey);
   if (rodIssue) return `领杆流水 #${rodIssue[1]}`;
