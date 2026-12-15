@@ -52,7 +52,7 @@ public class DeadlineRepository {
               FROM dim_equipment e
               JOIN dim_workshop w ON w.workshop_id = e.workshop_id
               LEFT JOIN p2_equipment_profile p ON p.equipment_id = e.equipment_id
-             WHERE e.equipment_usage = 'PRODUCTION'
+             WHERE e.equipment_usage = 'PRODUCTION' AND e.enabled = 1
             UNION ALL
             SELECT e.equipment_id, e.equipment_code, e.equipment_name, e.workshop_id,
                    w.workshop_name, e.responsible_person,
@@ -65,7 +65,7 @@ public class DeadlineRepository {
               FROM dim_equipment e
               JOIN dim_workshop w ON w.workshop_id = e.workshop_id
               LEFT JOIN p2_equipment_profile p ON p.equipment_id = e.equipment_id
-             WHERE e.equipment_usage = 'PRODUCTION'
+             WHERE e.equipment_usage = 'PRODUCTION' AND e.enabled = 1
             UNION ALL
             SELECT e.equipment_id, e.equipment_code, e.equipment_name, e.workshop_id,
                    w.workshop_name, e.responsible_person,
@@ -78,7 +78,7 @@ public class DeadlineRepository {
               LEFT JOIN p2_equipment_profile p ON p.equipment_id = e.equipment_id
               JOIN p2_contract_equipment ce ON ce.equipment_id = e.equipment_id
               JOIN p2_maintenance_contract c ON c.contract_id = ce.contract_id
-             WHERE e.equipment_usage = 'PRODUCTION'
+             WHERE e.equipment_usage = 'PRODUCTION' AND e.enabled = 1
             UNION ALL
             SELECT e.equipment_id, e.equipment_code, e.equipment_name, e.workshop_id,
                    w.workshop_name, e.responsible_person,
@@ -90,7 +90,7 @@ public class DeadlineRepository {
               FROM dim_equipment e
               JOIN dim_workshop w ON w.workshop_id = e.workshop_id
               LEFT JOIN p2_equipment_profile p ON p.equipment_id = e.equipment_id
-             WHERE e.equipment_usage = 'PRODUCTION'
+             WHERE e.equipment_usage = 'PRODUCTION' AND e.enabled = 1
                AND NOT EXISTS (SELECT 1 FROM p2_contract_equipment ce
                                 WHERE ce.equipment_id = e.equipment_id)
             """;
@@ -108,15 +108,23 @@ public class DeadlineRepository {
      * 参数出现顺序（今天、质保、维保、筛选、分页），后续维护极易错位。</p>
      */
     static String withCte(long warrantyLeadDays, long maintenanceLeadDays) {
+        return withCte(warrantyLeadDays, maintenanceLeadDays, LIFE_EVALUATION_DAYS);
+    }
+
+    /** 带设备预计寿命提前量的版本：三个期限来源各有自己的提前量，都来自设置表（缺省分别为 30/30/90）。 */
+    static String withCte(long warrantyLeadDays, long maintenanceLeadDays, long equipmentLifeLeadDays) {
         long warranty = Math.max(0, warrantyLeadDays);
         long maintenance = Math.max(0, maintenanceLeadDays);
+        // 寿命提前量同样夹到合法区间：0 表示到期当天才提醒，上限 10 年。
+        long life = Math.max(DeadlineModels.LIFE_LEAD_MIN_DAYS,
+                Math.min(DeadlineModels.LIFE_LEAD_MAX_DAYS, equipmentLifeLeadDays));
         return "WITH deadline_base AS (\n" + UNION_SQL + "\n),\n"
                 + "deadline_calc AS (\n"
                 + "    SELECT b.*,\n"
                 + "           CASE b.reminder_type\n"
                 + "                WHEN '" + TYPE_WARRANTY + "' THEN " + warranty + "\n"
                 + "                WHEN '" + TYPE_MAINTENANCE + "' THEN " + maintenance + "\n"
-                + "                ELSE " + LIFE_EVALUATION_DAYS + " END AS lead_days,\n"
+                + "                ELSE " + life + " END AS lead_days,\n"
                 + "           DATEDIFF(b.due_date, CAST(? AS DATE)) AS remaining_days\n"
                 + "      FROM deadline_base b\n"
                 + "),\n"
@@ -166,9 +174,15 @@ public class DeadlineRepository {
 
     public List<DeadlineItem> search(DeadlineQuery query, long warrantyLeadDays,
                                      long maintenanceLeadDays, LocalDate today) {
+        return search(query, warrantyLeadDays, maintenanceLeadDays, LIFE_EVALUATION_DAYS, today);
+    }
+
+    public List<DeadlineItem> search(DeadlineQuery query, long warrantyLeadDays,
+                                     long maintenanceLeadDays, long equipmentLifeLeadDays,
+                                     LocalDate today) {
         List<Object> args = new ArrayList<>();
         args.add(Date.valueOf(today));   // CTE 里的"今天"，必须排在筛选条件之前
-        String sql = withCte(warrantyLeadDays, maintenanceLeadDays)
+        String sql = withCte(warrantyLeadDays, maintenanceLeadDays, equipmentLifeLeadDays)
                 + "\nSELECT * FROM deadline_state ds" + where(query, args) + ORDER_BY
                 + " LIMIT ? OFFSET ?";
         args.add(query.pageSize());
@@ -178,15 +192,21 @@ public class DeadlineRepository {
 
     public long count(DeadlineQuery query, long warrantyLeadDays,
                       long maintenanceLeadDays, LocalDate today) {
+        return count(query, warrantyLeadDays, maintenanceLeadDays, LIFE_EVALUATION_DAYS, today);
+    }
+
+    public long count(DeadlineQuery query, long warrantyLeadDays,
+                      long maintenanceLeadDays, long equipmentLifeLeadDays, LocalDate today) {
         List<Object> args = new ArrayList<>();
         args.add(Date.valueOf(today));
-        String sql = withCte(warrantyLeadDays, maintenanceLeadDays)
+        String sql = withCte(warrantyLeadDays, maintenanceLeadDays, equipmentLifeLeadDays)
                 + "\nSELECT COUNT(*) FROM deadline_state ds" + where(query, args);
         Long total = jdbc.queryForObject(sql, Long.class, args.toArray());
         return total == null ? 0L : total;
     }
 
     static String where(DeadlineQuery query, List<Object> args) {
+        // 期限提醒只统计当前有效（启用）的设备；停用/历史设备不混入当前临期与超期统计。
         StringBuilder sql = new StringBuilder(" WHERE 1 = 1");
         if (query.equipmentId() != null) {
             sql.append(" AND ds.equipment_id = ?");

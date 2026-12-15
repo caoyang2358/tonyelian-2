@@ -3,7 +3,7 @@ import { Icon } from '../../components/Icon';
 import { MaintenanceApiError, inspectionApi, repairOrderApi } from '../../lib/maintenanceApi';
 import type { InspectionDetail, InspectionItem, InspectionWriteFields } from '../../lib/maintenanceApi';
 import { formatTime, faultCategoryLabels, inspectionResultLabels, label, localInputValue, orderStatusLabels } from './labels';
-import { EquipmentSelect, Pager, PhotoPicker, PhotoSection, Tag, uploadPhotos, useOperatorName } from './shared';
+import { EquipmentSelect, Pager, PhotoPicker, PhotoSection, Tag, uploadPhotos, useAutoRefresh, useOperatorName } from './shared';
 import type { RepairHandoff } from './shared';
 
 type Feedback = {kind: 'ok' | 'error'; text: string} | null;
@@ -61,6 +61,8 @@ export function InspectionsTab({onRepairRequest}: {onRepairRequest?: (handoff: R
   }, [result, page, pageSize]);
 
   useEffect(() => { void loadList(); }, [loadList]);
+  // 别人登记/更正巡检后 15 秒内自动刷新，切回页面时也立即刷新。
+  useAutoRefresh(() => loadList());
 
   const openDetail = useCallback(async (inspectionId: string) => {
     try {

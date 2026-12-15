@@ -1,27 +1,26 @@
--- 单价从「物料类型」细化到「具体物料（含规格）」。
+-- 物料单价从「物料类型」细化到「具体物料（含规格）」。
 --
 -- 原因：铜丝会按规格分成 Φ2.0、Φ2.6 等多件物料，而原表一条 FINISHED_WIRE 价
 -- 会被所有规格共用——新增一个规格会直接拿到另一个规格的价，规格越多错得越明显。
 -- 价格必须挂在 material_id 上，一件物料一条价。
 --
--- 铜市场参考价（纯铜基准）不是物料，material_id 留 NULL 表示「只作估值基准，
--- 不对应任何库存行」。它仍然留在这张表里，因为它是价格的来源，不是库存；
--- 但不能让它冒充一件物料出现在库存清单上。
+-- 版本号说明：本迁移原编号 V33，但本地开发库在 2026-12-14 已先应用了会 skip 空号的 V34，
+-- 而 V33 从未登记，再按 V33 执行会被 Flyway 视为版本乱序而拒绝启动；空号 V33 按约定
+-- 永久保留（不补号、不重用），因此顺延为 V35，语句内容与原 V33 完全一致（已按无
+-- material_id 列的库整理，省去无意义的 COPPER_RAW 分支）。
 --
--- 唯一键改用 scope_key：基准价归 0，物料价归自己的 material_id。这样
--- 「同一天同主体只能有一条当前价」仍然成立，而基准价不会因为 material_id 为 NULL
--- 被 MySQL 当成互不相同的值、允许同一天录多条。
--- 分两句：生成列的表达式只能引用语句执行时已存在的列，
+-- 唯一键改用 scope_key：物料价归自己的 material_id，这样「同一天同物料只能有一条
+-- 当前价」仍然成立。分两句：生成列的表达式只能引用语句执行时已存在的列，
 -- 和新增列写进同一条 ALTER 时 MySQL 会报「未知列」。
 ALTER TABLE p2_material_price
     ADD COLUMN material_id BIGINT NULL
-        COMMENT '实体物料 ID；NULL 表示纯铜基准价，不对应任何库存物料'
+        COMMENT '实体物料 ID'
         AFTER material_type;
 
 ALTER TABLE p2_material_price
     ADD COLUMN scope_key BIGINT
         GENERATED ALWAYS AS (COALESCE(material_id, 0)) STORED
-        COMMENT '唯一键用：基准价归 0，物料价归 material_id';
+        COMMENT '唯一键用：物料价归 material_id';
 
 -- 回填：只在该类型下恰好有一件启用物料时对接。多于一件说明已经分规格，
 -- 光凭类型判断不出这条价属于哪个规格，宁可留 NULL 让人重新维护，也不猜。
@@ -43,10 +42,7 @@ ALTER TABLE p2_material_price
     DROP INDEX ix_p2_material_price_lookup,
     ADD KEY ix_p2_material_price_lookup (scope_key, effective_date);
 
--- 形状约束：基准价与物料价不能互相冒充。
--- 基准价必须没有物料、类型为 COPPER_RAW；物料价必须有物料、类型不是 COPPER_RAW。
--- 少了这条，一条 material_id 为空的铜杆价会被当成基准价参与全库估值。
+-- 形状约束：价格行必须对应一件具体物料（material_id > 0，且不是基准价类型）。
 ALTER TABLE p2_material_price
     ADD CONSTRAINT ck_p2_material_price_shape CHECK (
-        (material_id IS NULL AND material_type = 'COPPER_RAW')
-        OR (material_id IS NOT NULL AND material_id > 0 AND material_type <> 'COPPER_RAW'));
+        material_id IS NOT NULL AND material_id > 0 AND material_type <> 'COPPER_RAW');

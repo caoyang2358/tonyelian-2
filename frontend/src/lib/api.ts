@@ -549,7 +549,10 @@ export function mapDeadlinePage(value: unknown): PageResult<DeadlineItem> {
  * 「即将到期」判定，所以它不是某台设备、某份合同的属性，页面上要写明影响范围。</p>
  */
 export interface ReminderSetting {
-  warrantyLeadDays: number; maintenanceLeadDays: number; version: number; updatedAt: string | null;
+  warrantyLeadDays: number; maintenanceLeadDays: number;
+  /** 设备预计寿命临期提前天数（默认 90）：到期日 − 今天 ≤ 该天数判定为即将到期。 */
+  equipmentLifeLeadDays: number;
+  version: number; updatedAt: string | null;
 }
 
 export function mapReminderSetting(value: unknown): ReminderSetting {
@@ -557,6 +560,7 @@ export function mapReminderSetting(value: unknown): ReminderSetting {
   return {
     warrantyLeadDays: integer(row.warrantyLeadDays, '质保提前天数'),
     maintenanceLeadDays: integer(row.maintenanceLeadDays, '维保提前天数'),
+    equipmentLifeLeadDays: row.equipmentLifeLeadDays == null ? 90 : integer(row.equipmentLifeLeadDays, '设备寿命提前天数'),
     version: integer(row.version, '设置版本'),
     updatedAt: optional(row.updatedAt, '更新时间'),
   };
@@ -2750,7 +2754,7 @@ export const api = {
   reminderSetting: (signal?: AbortSignal) =>
     requestApi('/api/v1/reminder-settings', mapReminderSetting, {signal}),
   /** S1-T03 保存提醒设置；必须带当前版本号，被他人先改过时后端返回 409。 */
-  updateReminderSetting: (values: {warrantyLeadDays: number; maintenanceLeadDays: number},
+  updateReminderSetting: (values: {warrantyLeadDays: number; maintenanceLeadDays: number; equipmentLifeLeadDays?: number},
                           meta: {requestId: string; operatorName: string; expectedVersion: number}) =>
     requestApi('/api/v1/reminder-settings', mapReminderSetting,
       {method: 'PUT', body: {...meta, ...values}}),

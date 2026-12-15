@@ -40,7 +40,8 @@ public class OverviewService {
      * 预计寿命三类期限，因此 8 台设备的档案全部缺失时是 24 条，不是 24 台。页面上
      * 台数另行给出，避免把"条"读成"台"。</p>
      */
-    static final String DEADLINE_NOTE = "按设备档案实时计算：每台设备的质保、维保、预计寿命各算一条；"
+    static final String DEADLINE_NOTE = "按设备档案实时计算：每台设备的质保（档案质保到期日）、维保（合同结束日期）、"
+            + "预计寿命（投用日 + 使用年限）各算一条；剩余天数 ≤ 对应提前天数判临期，<0 判已超期，缺日期判待补资料；"
             + "工单超时另见「工单时效」。";
 
     /** 采集"待补资料"设备台数时的每页条数，取接口允许的上限。 */
@@ -91,6 +92,27 @@ public class OverviewService {
         long overdueRepairCount = repository.countOverdueRepairs(
                 LocalDateTime.now(MaintenanceTimes.ZONE), workshopId, equipmentId);
 
+        // 上一周期（环比）：与本次区间等长的紧邻前一段 [from-(to-from), from)。
+        java.time.Duration span = java.time.Duration.between(start, end);
+        LocalDateTime previousStart = start.minus(span);
+        LocalDateTime previousEnd = start;
+        OverviewModels.VolumePrevious previousPeriod = new OverviewModels.VolumePrevious(
+                previousStart.atZone(MaintenanceTimes.ZONE).toOffsetDateTime().toString(),
+                previousEnd.atZone(MaintenanceTimes.ZONE).toOffsetDateTime().toString(),
+                repository.countInspections(previousStart, previousEnd, workshopId, equipmentId),
+                repository.countAlertEvents(previousStart, previousEnd, workshopId, equipmentId),
+                repository.countPendingRepairs(previousStart, previousEnd, workshopId, equipmentId),
+                repository.countCompletedRepairs(previousStart, previousEnd, workshopId, equipmentId));
+
+        // 维修各处理环节平均耗时：报修→审核、审核→维修、维修→验收、维修中。
+        OverviewRepository.StageStats stageStats = repository.stageStats(start, end, workshopId, equipmentId);
+        OverviewModels.HandlingStageDurations stageDurations = new OverviewModels.HandlingStageDurations(
+                seconds(stageStats.submitToReviewSeconds()),
+                seconds(stageStats.reviewToRepairSeconds()),
+                seconds(stageStats.repairToAcceptSeconds()),
+                seconds(stageStats.inRepairSeconds()),
+                stageStats.sampleCount());
+
         return new MaintenanceOverview(
                 from,
                 to,
@@ -109,7 +131,14 @@ public class OverviewService {
                 missingEquipmentCount,
                 overdueRepairCount,
                 deadlineNote,
-                caliber(deadlineNote));
+                caliber(deadlineNote),
+                previousPeriod,
+                stageDurations);
+    }
+
+    /** 平均秒数保留一位小数字符串；null 原样返回（无样本时宁可缺值也不冒充 0）。 */
+    private static String seconds(java.math.BigDecimal value) {
+        return value == null ? null : value.setScale(1, RoundingMode.HALF_UP).toPlainString();
     }
 
     /**
@@ -206,6 +235,9 @@ public class OverviewService {
         caliber.put("deadlineTypeCounts", "临期与超期按期限来源拆分：质保、维保、预计寿命。");
         caliber.put("deadlineMissingEquipmentCount", "「待补资料」涉及的设备台数（按设备去重）。");
         caliber.put("overdueRepairCount", "从首次提交至今超过 2 小时仍未结束的在办工单数，与期限提醒无关。");
+        caliber.put("previousPeriod", "上一周期为与本期等长的紧邻前一段区间，四项业务量同口径统计，用于环比。");
+        caliber.put("stageDurations", "按工单流转动作计算：报修→审核＝首次提交到首次审核通过；审核→维修＝首次审核通过到首次登记维修结果；"
+                + "维修→验收＝首次登记维修结果到验收通过；维修中合计＝首次审核通过到验收通过。");
         return caliber;
     }
 

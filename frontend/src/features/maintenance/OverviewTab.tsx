@@ -5,7 +5,7 @@ import type { DeadlineItem } from '../../lib/api';
 import { MaintenanceApiError, overviewApi } from '../../lib/maintenanceApi';
 import type { MaintenanceOverview } from '../../lib/maintenanceApi';
 import { localInputValue } from './labels';
-import { EquipmentSelect, Tip, useWorkshopOptions } from './shared';
+import { EquipmentSelect, Tip, useAutoRefresh, useWorkshopOptions } from './shared';
 
 /** 时长条的满量程：超过 2 小时按满格显示，避免个别长单把其余指标压成一条线。 */
 const DURATION_FULL_SCALE = 2 * 60 * 60;
@@ -116,6 +116,8 @@ export function OverviewTab() {
 
   // 进入页签先给一份默认区间的数据：让人先看见图，再决定要不要改筛选。
   useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // 别人建单/验收/巡检后统计自动更新，无需手动点「统计」。
+  useAutoRefresh(() => load());
 
   /** 有待处理期限时拉一份明细：复用设备档案的期限接口，筛掉 NORMAL 只留计入口径内的三种。 */
   useEffect(() => {
@@ -150,6 +152,23 @@ export function OverviewTab() {
   };
   const volumeMax = Math.max(1, ...Object.values(volumeValues));
   const volumeTotal = Object.values(volumeValues).reduce((sum, value) => sum + value, 0);
+  // 环比：上一周期（紧邻的等长区间）与本次同口径的计数。
+  const previous = data?.previousPeriod;
+  const previousValues: Record<(typeof volumeMeta)[number]['key'], number> = {
+    inspection: previous?.inspectionCount ?? 0,
+    alert: previous?.alertEventCount ?? 0,
+    pending: previous?.pendingRepairCount ?? 0,
+    completed: previous?.completedRepairCount ?? 0,
+  };
+  const changeText = (current: number, before: number): {text: string; tone: 'up' | 'down' | 'flat'} => {
+    if (before === 0 && current === 0) return {text: '持平', tone: 'flat'};
+    if (before === 0) return {text: '新增', tone: 'up'};
+    const delta = (current - before) / before * 100;
+    if (Math.abs(delta) < 0.05) return {text: '持平', tone: 'flat'};
+    return {text: `${delta > 0 ? '↑' : '↓'} ${Math.abs(delta).toFixed(1)}%`, tone: delta > 0 ? 'up' : 'down'};
+  };
+  const hasPrevious = previous != null && (previous.inspectionCount + previous.alertEventCount
+    + previous.pendingRepairCount + previous.completedRepairCount) >= 0 && previous.from != null;
   const seconds = data?.averageHandlingSeconds == null ? null : Number(data.averageHandlingSeconds);
   const durationPercent = seconds == null || !Number.isFinite(seconds)
     ? 0
@@ -198,16 +217,18 @@ export function OverviewTab() {
           <span>统计范围：<b>{formatGeneratedAt(data.from)}</b> 至 <b>{formatGeneratedAt(data.to)}</b></span>
         </p>
         <div className="ops-metrics">
-          {volumeMeta.map(meta => <div className="ops-metric" key={meta.key}>
-            <strong>{volumeValues[meta.key]}</strong>
-            <span>{meta.label}<Tip text={caliber[meta.caliberKey]} /></span>
-            <i className="ops-metric-mini">
-              <b style={{
-                width: `${Math.max(volumeValues[meta.key] > 0 ? 4 : 0, volumeValues[meta.key] / volumeMax * 100)}%`,
-                background: meta.color,
-              }} />
-            </i>
-          </div>)}
+          {volumeMeta.map(meta => {
+            return <div className="ops-metric" key={meta.key}>
+              <strong>{volumeValues[meta.key]}</strong>
+              <span>{meta.label}<Tip text={caliber[meta.caliberKey]} /></span>
+              <i className="ops-metric-mini">
+                <b style={{
+                  width: `${Math.max(volumeValues[meta.key] > 0 ? 4 : 0, volumeValues[meta.key] / volumeMax * 100)}%`,
+                  background: meta.color,
+                }} />
+              </i>
+            </div>;
+          })}
           <div className="ops-metric">
             <strong>{formatDuration(data.averageHandlingSeconds) ?? '—'}</strong>
             <span>维修工单平均处理时长（{data.handlingSampleCount} 单）<Tip text={caliber.averageHandlingSeconds} /></span>
@@ -225,22 +246,45 @@ export function OverviewTab() {
               {volumeMeta.map(meta => <span key={meta.key}><i style={{background: meta.color}} />{meta.label}</span>)}
             </div>
           </div>
+          {previous && <p className="ops-compare-scope">
+            环比区间：本期 <b>{formatGeneratedAt(data.from)} ~ {formatGeneratedAt(data.to)}</b>
+            {' '}对比上一周期 <b>{formatGeneratedAt(previous.from)} ~ {formatGeneratedAt(previous.to)}</b>（紧邻的等长区间）
+          </p>}
           {volumeTotal === 0
             && <p className="ops-chart-empty">该时间范围内没有业务数据，可把范围放宽到「最近 30 天」再看。</p>}
-          <div className="ops-columns" role="img" aria-label="巡检、异常事件、维修待办与完成工单的数量对比">
+          <div className="ops-columns" role="img" aria-label="巡检、异常事件、维修待办与完成工单的数量对比（每组左为本期、右为上一周期）">
             {volumeMeta.map(meta => {
               const value = volumeValues[meta.key];
+              const before = previousValues[meta.key];
+              const change = hasPrevious ? changeText(value, before) : null;
               return <div className="ops-column" key={meta.key}>
-                <span className="ops-column-value">{value}</span>
-                <div className="ops-column-track">
-                  <span className="ops-column-bar"
-                        style={{height: `${Math.max(value > 0 ? 4 : 0, value / volumeMax * 100)}%`, background: meta.color}}
-                        title={`${meta.label} ${value} 次`} />
+                <div className="ops-column-bars">
+                  <span className="ops-column-bar is-current"
+                        style={{height: `${value > 0 ? Math.max(4, value / volumeMax * 100) : 0}%`, background: meta.color}}
+                        title={`本期${meta.label} ${value} 次`} />
+                  {hasPrevious && <span className="ops-column-bar is-previous"
+                        style={{height: `${before > 0 ? Math.max(4, before / volumeMax * 100) : 0}%`}}
+                        title={`上一周期${meta.label} ${before} 次`} />}
+                </div>
+                <div className="ops-column-values">
+                  <span className="ops-column-value is-current">
+                    <strong>{value}</strong>
+                    <em>本期</em>
+                  </span>
+                  {hasPrevious && <span className="ops-column-value is-previous">
+                    <strong>{before}</strong>
+                    <em>上期</em>
+                  </span>}
                 </div>
                 <span className="ops-column-label">{meta.label}</span>
+                {change && <span className={`ops-column-change is-${change.tone}`}>{change.text}</span>}
               </div>;
             })}
           </div>
+          {previous && <p className="ops-compare-legend">
+            <span><i className="is-current"/>本期</span>
+            <span><i className="is-previous"/>上一周期</span>
+          </p>}
 
           <div className="ops-chart-head">
             <h3 className="ops-section-title">维修工单平均处理时长<Tip text={caliber.averageHandlingSeconds} /></h3>
@@ -275,6 +319,30 @@ export function OverviewTab() {
                     : <p className="ops-buckets-ok">已完成工单全部在 2 小时内处理完毕</p>}
                 </div>}
               </div>}
+          <div className="ops-stages" role="group" aria-label="维修各环节平均耗时">
+            <div className="ops-chart-head">
+              <h3 className="ops-section-title">维修处理时效 · 各环节耗时</h3>
+              <span className="ops-chart-hint">样本：统计范围内验收通过的 {data.stageDurations?.sampleCount ?? 0} 单<Tip text={caliber.stageDurations} /></span>
+            </div>
+            <div className="ops-stage-grid">
+              {([
+                {label: '报修 → 审核', value: data.stageDurations?.submitToReviewSeconds, note: '首次提交到审核通过'},
+                {label: '审核 → 维修', value: data.stageDurations?.reviewToRepairSeconds, note: '审核通过到登记维修结果'},
+                {label: '维修 → 验收', value: data.stageDurations?.repairToAcceptSeconds, note: '登记维修结果到验收通过'},
+              ] as const).map(stage => {
+                const raw = stage.value == null ? null : Number(stage.value);
+                const valid = raw != null && Number.isFinite(raw);
+                const tone = valid ? durationTone(raw as number) : 'good';
+                return <div className="ops-stage-card" key={stage.label}>
+                  <span className="ops-stage-label">{stage.label}</span>
+                  <strong className={`ops-stage-value is-${tone}`}>{valid ? formatDuration(stage.value ?? null) : '—'}</strong>
+                  <em>{stage.note}</em>
+                </div>;
+              })}
+            </div>
+            {data.stageDurations?.sampleCount === 0 &&
+              <p className="ops-chart-empty">统计范围内没有验收通过的工单，各环节耗时暂无样本。</p>}
+          </div>
           <div className={`ops-overdue${overdueRepairCount > 0 ? ' ops-overdue-active' : ''}`}>
             <span>工单时效：当前在办工单中 <b>{overdueRepairCount}</b> 单已超过 2 小时未结束<Tip text={caliber.overdueRepairCount} /></span>
           </div>

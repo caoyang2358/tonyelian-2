@@ -36,7 +36,7 @@ import static org.mockito.Mockito.when;
 class ContractServiceTest {
     private static ContractService service(ContractRepository repository, int maintenanceLeadDays) {
         ReminderSettingService reminder = mock(ReminderSettingService.class);
-        when(reminder.current()).thenReturn(new ReminderSetting(30, maintenanceLeadDays, 1,
+        when(reminder.current()).thenReturn(new ReminderSetting(30, maintenanceLeadDays, 365, 1,
                 OffsetDateTime.parse("2026-11-01T09:00:00+08:00")));
         return new ContractService(repository, reminder);
     }

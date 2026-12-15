@@ -1,16 +1,138 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from '../../components/Icon';
-import { MaintenanceApiError, repairOrderApi, toOffsetIso } from '../../lib/maintenanceApi';
-import type { RepairActionItem, RepairOrderDetail, RepairOrderItem } from '../../lib/maintenanceApi';
+import { MaintenanceApiError, maintenanceApi, repairOrderApi, toOffsetIso } from '../../lib/maintenanceApi';
+import type { AlertEventItem, RepairActionItem, RepairOrderDetail, RepairOrderItem } from '../../lib/maintenanceApi';
 import {
-  acceptanceResultLabels, actionTypeLabels, endReasonLabels, faultCategoryLabels, formatReading, formatTime,
-  formatUnit, label, localInputValue, orderStatusFilters, orderStatusLabels, parameterText, reviewResultLabels,
-  sourceTypeLabels,
+  acceptanceResultLabels, actionTypeLabels, endReasonLabels, eventStateLabels,
+  faultCategoryLabels, formatReading, formatTime, formatUnit, handlingStateLabels, label, localInputValue,
+  orderStatusFilters, orderStatusLabels, parameterText, priorityLabels, reviewResultLabels, sourceTypeLabels,
 } from './labels';
-import { EquipmentSelect, Pager, PhotoPicker, PhotoSection, uploadPhotos, useOperatorName } from './shared';
+import { EquipmentSelect, Pager, PhotoPicker, PhotoSection, uploadPhotos, useAutoRefresh, useOperatorName } from './shared';
 import type { RepairHandoff } from './shared';
 
 type Feedback = {kind: 'ok' | 'error'; text: string} | null;
+
+function priorityTagClass(priority: string): string {
+  if (priority === 'URGENT') return 'ops-tag-red';
+  if (priority === 'HIGH') return 'ops-tag-amber';
+  if (priority === 'NORMAL') return 'ops-tag-blue';
+  return 'ops-tag-gray';
+}
+
+/**
+ * 异常事件选择弹窗：新建维修工单、来源选「异常事件」时弹出，单选一条事件。
+ *
+ * <p>要求：事件编号由系统提供、不要求用户手输入；优先展示尚未处理的异常事件（还没有未结工单），
+ * 同时保留历史异常事件（已知悉/已结束且没有未结工单），方便补充报修。</p>
+ */
+function AlertEventPickerDialog({selectedId, onPick, onClose}: {
+  selectedId: string;
+  onPick: (event: AlertEventItem) => void;
+  onClose: () => void;
+}) {
+  const [events, setEvents] = useState<AlertEventItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [keyword, setKeyword] = useState('');
+  const [picked, setPicked] = useState<string>(selectedId);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      // 「尚未处理」= 当前待处理里还没有未结工单的事件；已在维修流程中的不重复列出。
+      // 历史异常事件（已结束/已知悉）全部保留，方便补充报修。
+      const [current, history] = await Promise.all([
+        maintenanceApi.alertEvents({scope: 'CURRENT'}, 1, 100),
+        maintenanceApi.alertEvents({scope: 'HISTORY'}, 1, 100),
+      ]);
+      const pending = current.items.filter(item => item.repairState !== 'WAITING_REPAIR'
+        && !item.repairOrderStatuses?.some(status => status !== 'COMPLETED' && status !== 'CLOSED'));
+      setEvents([...pending, ...history.items]);
+    } catch (failure) {
+      setError(failure instanceof MaintenanceApiError ? failure.message : '异常事件读取失败，请重试。');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { panelRef.current?.focus(); }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
+  const keywordText = keyword.trim().toLowerCase();
+  const filtered = (events ?? []).filter(item => {
+    if (!keywordText) return true;
+    return [String(item.eventId), item.equipmentName, item.sensorCode, parameterText(item.parameterCode, item.parameterName)]
+      .some(text => text.toLowerCase().includes(keywordText));
+  });
+  // 「尚未处理（进行中）」= 仍在进行且没有未结工单；「历史」= 已结束/已知悉（含已报修在流程中的，按原工单状态展示）。
+  const pendingList = filtered.filter(item => item.eventState === 'ONGOING');
+  const handledList = filtered.filter(item => item.eventState !== 'ONGOING');
+  const chosen = (events ?? []).find(item => item.eventId === picked) ?? null;
+
+  const row = (item: AlertEventItem) => <label key={item.eventId} className={`ops-alert-pick ${picked === item.eventId ? 'is-picked' : ''}`}>
+    <input type="radio" name="pick-alert-event" checked={picked === item.eventId}
+      onChange={() => setPicked(item.eventId)} />
+    <span className="ops-alert-pick-main">
+      <strong>#{item.eventId} · {item.equipmentName}</strong>
+      <em>{item.sensorCode} · {parameterText(item.parameterCode, item.parameterName)}
+        {item.triggerValue != null ? ` · 触发值 ${formatReading(item.triggerValue)} ${formatUnit(item.unitCode)}` : ''}</em>
+    </span>
+    <span className="ops-alert-pick-tags">
+      <span className={`ops-tag ${priorityTagClass(item.priority)}`}>{label(priorityLabels, item.priority)}</span>
+      <span className={`ops-tag ${item.eventState === 'ONGOING' ? 'ops-tag-blue' : item.eventState === 'ACKNOWLEDGED' ? 'ops-tag-gray' : 'ops-tag-green'}`}>
+        {label(eventStateLabels, item.eventState)}</span>
+      {item.handlingState && item.handlingState !== 'PENDING' &&
+        <span className="ops-tag ops-tag-amber">{label(handlingStateLabels, item.handlingState)}</span>}
+    </span>
+    <time>{formatTime(item.triggeredAt)}</time>
+  </label>;
+
+  return createPortal(<div className="eq-overlay" role="presentation"
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div ref={panelRef} className="eq-dialog-wrap ops-alert-picker" role="dialog" aria-modal="true"
+      aria-labelledby="ops-alert-picker-title" tabIndex={-1}>
+      <div className="eq-dialog-head">
+        <h2 id="ops-alert-picker-title">选择异常事件</h2>
+        <p>单选一条事件作为报修来源，编号由系统提供，无需手动输入。优先列出尚未处理的异常事件，下方为历史异常事件（含已知悉结束），可补充报修。</p>
+      </div>
+      <div className="eq-dialog-body">
+        <div className="ops-alert-picker-search">
+          <input value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="按事件编号 / 设备 / 测点 / 参数筛选"
+            aria-label="筛选异常事件" />
+          <button type="button" className="button" onClick={() => void load()} disabled={loading}>{loading ? '读取中…' : '刷新'}</button>
+        </div>
+        {error ? <div className="eq-alert is-error" role="alert">{error}</div>
+          : loading && events == null ? <p className="missing-value">正在读取异常事件…</p>
+          : filtered.length === 0 ? <p className="missing-value">没有符合条件的异常事件。</p>
+          : <div className="ops-alert-picker-list">
+            <h3>尚未处理（{pendingList.length}）</h3>
+            {pendingList.length === 0 ? <p className="missing-value">当前没有待处理的异常事件。</p>
+              : pendingList.map(row)}
+            <h3>历史异常事件（{handledList.length}）</h3>
+            {handledList.length === 0 ? <p className="missing-value">暂无历史异常事件。</p>
+              : handledList.map(row)}
+          </div>}
+      </div>
+      <div className="eq-dialog-foot">
+        <span className="ops-alert-picker-current">{chosen
+          ? <>已选：<b>#{chosen.eventId}</b> · {chosen.equipmentName}</>
+          : '尚未选择事件'}</span>
+        <span className="eq-spacer" />
+        <button type="button" className="button" onClick={onClose}>取消</button>
+        <button type="button" className="button button-primary" disabled={!chosen}
+          onClick={() => { if (chosen) { onPick(chosen); onClose(); } }}>选用此事件</button>
+      </div>
+    </div>
+  </div>, document.body);
+}
 
 function statusTagClass(status: string): string {
   if (status === 'IN_REPAIR' || status === 'ACCEPTANCE_PENDING') return 'ops-tag-blue';
@@ -102,6 +224,8 @@ export function OrdersTab({handoff, onHandoffApplied}: {handoff?: RepairHandoff 
   const [operator, setOperator] = useOperatorName();
   const [createType, setCreateType] = useState('ALERT_EVENT');
   const [createSourceId, setCreateSourceId] = useState('');
+  const [createSourceLabel, setCreateSourceLabel] = useState('');
+  const [alertPickerOpen, setAlertPickerOpen] = useState(false);
   const [createEquipmentId, setCreateEquipmentId] = useState('');
   const [createFault, setCreateFault] = useState('');
   const [createDescription, setCreateDescription] = useState('');
@@ -133,6 +257,8 @@ export function OrdersTab({handoff, onHandoffApplied}: {handoff?: RepairHandoff 
     if (!handoff) return;
     setCreateType(handoff.sourceType);
     setCreateSourceId(handoff.sourceId);
+    setCreateSourceLabel(handoff.sourceType === 'ALERT_EVENT' && handoff.sourceId
+      ? `事件 #${handoff.sourceId} · ${handoff.summary.split('｜')[1] ?? handoff.summary}` : '');
     setCreateEquipmentId(handoff.equipmentId);
     setCreateFeedback({kind: 'ok', text: `已带入来源：${handoff.summary}。确认故障类别与现象后点「提交报修工单」。`});
     onHandoffApplied?.();
@@ -162,6 +288,8 @@ export function OrdersTab({handoff, onHandoffApplied}: {handoff?: RepairHandoff 
   }, [status, page, pageSize]);
 
   useEffect(() => { void loadList(); }, [loadList]);
+  // 别人建单/验收后 15 秒内自动刷新，切回页面时也立即刷新。
+  useAutoRefresh(() => loadList());
 
   const openDetail = useCallback(async (repairOrderId: string) => {
     setDetailLoading(true);
@@ -286,7 +414,7 @@ export function OrdersTab({handoff, onHandoffApplied}: {handoff?: RepairHandoff 
         kind: createPhotos.length && photoNote.includes('未上传成功') ? 'error' : 'ok',
         text: `报修工单 ${created.orderNo} 已提交，进入「${label(orderStatusLabels, created.status)}」${photoNote}。`,
       });
-      setCreateSourceId(''); setCreateDescription(''); setCreateFault(''); setCreatePhotos([]);
+      setCreateSourceId(''); setCreateSourceLabel(''); setCreateDescription(''); setCreateFault(''); setCreatePhotos([]);
       await loadList();
       await openDetail(created.repairOrderId);
     } catch (error) {
@@ -322,13 +450,22 @@ export function OrdersTab({handoff, onHandoffApplied}: {handoff?: RepairHandoff 
       <div className="ops-form">
         <div className="ops-form-row">
           <label className="select-field"><span>来源</span>
-            <select value={createType} onChange={event => setCreateType(event.target.value)}>
+            <select value={createType} onChange={event => {
+              setCreateType(event.target.value);
+              setCreateSourceId(''); setCreateSourceLabel('');
+            }}>
               {Object.entries(sourceTypeLabels).map(([value, text]) => <option value={value} key={value}>{text}</option>)}
             </select></label>
           {createType === 'MANUAL'
             ? <EquipmentSelect label="设备" value={createEquipmentId} onChange={setCreateEquipmentId} />
-            : <label className="select-field"><span>{sourceTypeLabels[createType]}编号（必填）</span>
-                <input value={createSourceId} onChange={event => setCreateSourceId(event.target.value.replace(/[^0-9]/g, ''))} size={6} placeholder="可在来源页签一键带入" inputMode="numeric" /></label>}
+            : createType === 'ALERT_EVENT'
+              ? <div className="select-field"><span>关联异常事件（系统提供编号）</span>
+                  <button type="button" id="pick-alert-event-btn" className="button ops-pick-btn"
+                    onClick={() => setAlertPickerOpen(true)}>
+                    {createSourceId ? `已选 ${createSourceLabel || `事件 #${createSourceId}`}` : '选择异常事件…'}
+                  </button></div>
+              : <label className="select-field"><span>巡检编号（必填）</span>
+                  <input value={createSourceId} onChange={event => setCreateSourceId(event.target.value.replace(/[^0-9]/g, ''))} size={6} placeholder="可在巡检页签一键带入" inputMode="numeric" /></label>}
           <label className="select-field"><span>故障类别</span>
             <select value={createFault} onChange={event => setCreateFault(event.target.value)}>
               <option value="">请选择</option>
@@ -351,6 +488,17 @@ export function OrdersTab({handoff, onHandoffApplied}: {handoff?: RepairHandoff 
         {createFeedback && <p className={createFeedback.kind === 'ok' ? 'ops-feedback-ok' : 'ops-feedback-error'}>{createFeedback.text}</p>}
       </div>
     </section>
+    {alertPickerOpen && <AlertEventPickerDialog selectedId={createSourceId}
+      onPick={event => {
+        setCreateSourceId(event.eventId);
+        setCreateSourceLabel(`事件 #${event.eventId} · ${event.equipmentName}`);
+        setCreateFeedback({
+          kind: 'ok',
+          text: `已选异常事件 #${event.eventId}（${event.equipmentName}，${parameterText(event.parameterCode, event.parameterName)}）。`
+            + '确认故障类别、现象后点「提交报修工单」。',
+        });
+      }}
+      onClose={() => setAlertPickerOpen(false)} />}
 
     <section className="panel" aria-label="工单列表">
       <div className="panel-heading"><div><h2>维修工单<span className="panel-count">{items ? `${total} 张` : '等待读取'}</span></h2></div></div>

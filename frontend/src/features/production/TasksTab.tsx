@@ -10,7 +10,7 @@ import {FormRow, SaveFeedback, workshopName} from './shared';
 import {Dialog} from './Dialog';
 import {TaskCalendar, workshopColumns} from './TaskCalendar';
 import {
-  CALENDAR_PAGE_DAYS, TASK_STATE_OPTIONS, dayCount, paginateRange, shiftDate,
+  CALENDAR_PAGE_DAYS, TASK_STATE_OPTIONS, clampDateRange, dayCount, paginateRange, shiftDate,
 } from './calendarUtils';
 import {UnplannedPanel} from './UnplannedPanel';
 import {UnplannedTaskPanel, type UnplannedPrefill} from './UnplannedTaskPanel';
@@ -49,7 +49,8 @@ export function TasksTab() {
   // 从欠产任务点「补产」时带过来的预填值；key 用来强制重建表单，避免残留上一条的输入。
   const [prefill, setPrefill] = useState<{data: UnplannedPrefill; key: number} | null>(null);
 
-  /** 区间兜底：起止填反了自动对调，避免查出空日历让人以为没数据。 */
+  // 区间由 clampDateRange 在更改那一刻就钳制好（改起始日晚于截止日时把截止日推到同一天），
+  // 这里再做一次兜底对调，杜绝"起止倒置查出空日历"。
   const rangeFrom = from && to && from > to ? to : from;
   const rangeTo = from && to && from > to ? from : to;
 
@@ -122,11 +123,20 @@ export function TasksTab() {
             onClick={() => {setFrom(item.from(todayDate)); setTo(item.to(todayDate));}}>{item.label}</button>)}
         </div>
         <label className="select-field">起始日
-          <input type="date" value={from} onChange={event => setFrom(event.target.value)}
+          <input type="date" value={from}
+            onChange={event => {
+              // 起始日晚于当前截止日时，截止日自动跟到同一天，保证区间合法。
+              const next = clampDateRange('from', event.target.value, to);
+              setFrom(next.from); setTo(next.to);
+            }}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
         </label>
         <label className="select-field">截止日
-          <input type="date" value={to} onChange={event => setTo(event.target.value)}
+          <input type="date" value={to}
+            onChange={event => {
+              const next = clampDateRange('to', event.target.value, from);
+              setFrom(next.from); setTo(next.to);
+            }}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
         </label>
         <label className="select-field">车间
@@ -358,19 +368,19 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
         </>}
         {feedback && <SaveFeedback feedback={feedback}/>}
         {openForm === 'PLATE_INPUT' && isRodWorkshop && <FormRow fields={[
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
           {name: 'inputQuantityTon', label: '本次铜板投入（吨）', required: true, placeholder: '如 6.300'},
           {name: 'materialAmountYuan', label: '材料金额（元，可留空）', placeholder: '可留空'},
           {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
         ]} busy={busy} onSubmit={values => submit(`/api/v1/production/tasks/${taskId}/plate-inputs`, {...values, expectedVersion: task.version})}/>}
         {openForm === 'ROD_OUTPUT' && isRodWorkshop && <FormRow fields={[
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
           {name: 'qualifiedQuantityTon', label: '本次合格产量（吨）', required: true},
           {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
         ]} hint="按磅单填，可多次累加。登记后为待核对，核对确认才入库；投入与合格量的差额自动回原料库。"
           busy={busy} onSubmit={values => submit(`/api/v1/production/tasks/${taskId}/rod-outputs`, {...values, expectedVersion: task.version})}/>}
         {openForm === 'ROD_HANDOVER' && !isRodWorkshop && <FormRow fields={[
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
           {name: 'sentQuantityTon', label: '车间1交来重量（吨）', required: true},
           {name: 'sentAt', label: '交来时间', type: 'datetime-local', required: true},
           {name: 'orderId', label: '关联订单（可空）'},
@@ -388,7 +398,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
         {openForm === 'WIRE_OUTPUT' && !isRodWorkshop && <FormRow fields={[
           {name: 'materialId', label: '产品', type: 'select', required: true,
             options: [['3', '直径 2.6mm 铜丝']]},
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
           {name: 'qualifiedQuantityTon', label: '本次合格产量（吨）', required: true},
           {name: 'stoppedAt', label: '停机时间', type: 'datetime-local'},
           {name: 'allocationsText', label: '订单归属（订单编号:吨数，逗号分隔，可空）',
@@ -423,7 +433,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
             && <p className="detail-section-hint" style={{marginTop: 6}}>
               今天已有产量，不能再确认零产出。</p>}
           {openForm === 'TASK_COMPLETION' && <FormRow fields={[
-            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
+            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
             {name: 'stoppedAt', label: '实际停止时间', type: 'datetime-local', required: true},
             {name: 'reason', label: '结束原因 / 差额说明', placeholder: '如：实际产出 5.900，损耗偏高 0.100'},
             {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
@@ -432,7 +442,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
                 ...values, expectedVersion: task.version, stoppedAt: toOffset(values.stoppedAt),
               })}/>}
           {openForm === 'NO_OUTPUT_CONFIRMATION' && <FormRow fields={[
-            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
+            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
             {name: 'scope', label: '没产出的范围', type: 'select', required: true,
               options: [['TASK', '只有本任务没产出'], ['WORKSHOP_DAY', '整个车间当天都没产出']]},
             {name: 'reason', label: '原因', required: true, placeholder: '如设备检修未开机'},
@@ -452,7 +462,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
                 setFeedback(null);}}>登记开工/停工时间</button>
           </p>
           {openForm === 'EXECUTION_RECORD' && <FormRow fields={[
-            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today()},
+            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
             {name: 'startedAt', label: '实际开始时间', type: 'datetime-local'},
             {name: 'stoppedAt', label: '实际停止时间', type: 'datetime-local'},
             {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},

@@ -42,6 +42,24 @@ class OverviewApiTest {
     @MockitoBean private OverviewRepository repository;
     @MockitoBean private DeadlineService deadlineService;
 
+    /**
+     * 内置桩：概览新增的环比与环节耗时查询在多数用例里不单独打桩，
+     * 默认返回"空上一周期 + 无样本"，避免 Mockito 对记录返回 null 导致 500。
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void stubDefaultStageStats() {
+        org.mockito.Mockito.lenient().when(repository.stageStats(any(), any(), any(), any()))
+                .thenReturn(new OverviewRepository.StageStats(null, null, null, null, 0L));
+        org.mockito.Mockito.lenient().when(repository.countInspections(any(), any(), any(), any()))
+                .thenReturn(0L);
+        org.mockito.Mockito.lenient().when(repository.countAlertEvents(any(), any(), any(), any()))
+                .thenReturn(0L);
+        org.mockito.Mockito.lenient().when(repository.countPendingRepairs(any(), any(), any(), any()))
+                .thenReturn(0L);
+        org.mockito.Mockito.lenient().when(repository.countCompletedRepairs(any(), any(), any(), any()))
+                .thenReturn(0L);
+    }
+
     private static final String FROM = "2026-11-01T00:00:00+08:00";
     private static final String TO = "2026-11-04T00:00:00+08:00";
 
@@ -210,11 +228,17 @@ class OverviewApiTest {
         mvc.perform(ranged().param("workshopId", "2").param("equipmentId", "3"))
                 .andExpect(status().isOk());
 
+        // 同一方法还会被"上一周期（环比）"以相同范围条件调用一次（时间窗往前平移），
+        // 这里只断言本次区间那一次调用，参数条件与主区间一致。
         ArgumentCaptor<LocalDateTime> start = ArgumentCaptor.forClass(LocalDateTime.class);
         ArgumentCaptor<LocalDateTime> end = ArgumentCaptor.forClass(LocalDateTime.class);
-        verify(repository).countInspections(start.capture(), end.capture(), eq(2L), eq(3L));
-        assertThat(start.getValue()).isEqualTo(LocalDateTime.parse("2026-11-01T00:00:00"));
-        assertThat(end.getValue()).isEqualTo(LocalDateTime.parse("2026-11-04T00:00:00"));
+        verify(repository, org.mockito.Mockito.times(2)).countInspections(start.capture(), end.capture(), eq(2L), eq(3L));
+        assertThat(start.getAllValues()).containsExactly(
+                LocalDateTime.parse("2026-11-01T00:00:00"),
+                LocalDateTime.parse("2026-10-29T00:00:00"));
+        assertThat(end.getAllValues()).containsExactly(
+                LocalDateTime.parse("2026-11-04T00:00:00"),
+                LocalDateTime.parse("2026-11-01T00:00:00"));
     }
 
     @Test

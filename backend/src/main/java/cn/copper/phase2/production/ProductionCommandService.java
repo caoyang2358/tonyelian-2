@@ -1596,6 +1596,15 @@ public class ProductionCommandService {
             requireNotFuture(newDate);
         }
 
+        // 已核对入库（评审第 3 条）：确认后不再允许随意修改——数量改正当且只在待核对阶段；
+        // 已入库的产出若要改，必须走"数据修正流程"（由管理员按更正留痕处理），接口层直接拒绝，
+        // 避免库存与计划完成量被事后随意改写。
+        boolean confirmed = "CONFIRMED".equals(row.reviewState());
+        if (confirmed && changes.containsKey("qualifiedQuantityTon")
+                && newTon.compareTo(row.qualifiedTon()) != 0) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "该产出已核对入库，不再允许直接修改合格产量；如确需修正请走数据修正流程。");
+        }
         // 结束即定稿：任务已结束时不允许再改产出，否则完成率与库存会被事后改写，
         // 结束处「待核对不许结束」的锁等于开了后门。
         if (row.taskId() != null) {
@@ -1610,7 +1619,6 @@ public class ProductionCommandService {
         assertQualifiedWithinInput(row.taskId(), row.groupId(), row.workshopId(), newDate, newTon,
                 outputId, row.qualifiedTon());
 
-        boolean confirmed = "CONFIRMED".equals(row.reviewState());
         if (confirmed && !newDate.equals(row.actualDate())) {
             throw new BusinessException(ErrorCode.STATE_CONFLICT,
                     "已核对产出不能直接改实际日期，请先按数据修正流程处理。");

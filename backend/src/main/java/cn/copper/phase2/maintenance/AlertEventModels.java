@@ -112,7 +112,12 @@ public final class AlertEventModels {
             String from,
             String to,
             /** time（默认，触发时间倒序）或 priority（优先级优先）。 */
-            String sort) {}
+            String sort,
+            /**
+             * 当前 / 历史视图：CURRENT 只看仍有待处理动作的事件（未结束）；HISTORY 只看已结束事件
+             * （自然恢复、规则变更、维修验收闭环、已知悉转入历史）；为 null 时不按此过滤。
+             */
+            String scope) {}
 
     /** 单条人工处理记录；只记人工动作，不改异常事实。 */
     public record HandlingRecordItem(
@@ -156,7 +161,11 @@ public final class AlertEventModels {
             String handlingRecordId,
             String handlingState,
             int version,
-            OffsetDateTime updatedAt) {}
+            OffsetDateTime updatedAt,
+            /** 本次动作后的事件状态：已知悉会把事件结束，事件状态变为 ACKNOWLEDGED（显示「已知悉结束」）。 */
+            String eventState,
+            /** 结束原因：已知悉写 ACKNOWLEDGED，其余动作不结束事件，为 null。 */
+            String endReason) {}
 
     /**
      * 人工补录异常事件（S1-A05）。

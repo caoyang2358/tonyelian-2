@@ -33,7 +33,7 @@ class ReminderSettingServiceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static ReminderSetting setting(int warranty, int maintenance, long version) {
-        return new ReminderSetting(warranty, maintenance, version,
+        return new ReminderSetting(warranty, maintenance, 365, version,
                 OffsetDateTime.parse("2026-11-04T09:00:00+08:00"));
     }
 
@@ -99,7 +99,7 @@ class ReminderSettingServiceTest {
                         passThrough()).update(body("15", "45", 1)));
 
         assertEquals(ErrorCode.VERSION_CONFLICT, error.errorCode());
-        verify(repository, never()).update(anyInt(), anyInt(), anyLong());
+        verify(repository, never()).update(anyInt(), anyInt(), anyInt(), anyLong());
     }
 
     @Test
@@ -109,7 +109,7 @@ class ReminderSettingServiceTest {
         when(repository.find()).thenReturn(Optional.of(setting(30, 30, 1)),
                 Optional.of(setting(15, 45, 2)));
         when(repository.lock()).thenReturn(Optional.of(setting(30, 30, 1)));
-        when(repository.update(15, 45, 1)).thenReturn(1);
+        when(repository.update(15, 45, 365, 1)).thenReturn(1);
 
         ReminderSetting updated = new ReminderSettingService(repository, changeLog, passThrough())
                 .update(body("15", "45", 1));

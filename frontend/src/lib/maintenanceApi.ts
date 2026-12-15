@@ -95,7 +95,11 @@ export interface HandlingRecordPage {
   items: HandlingRecordItem[]; orders: RepairTraceItem[];
   page: number; pageSize: number; total: number;
 }
-export interface HandlingResult { handlingRecordId: string; handlingState: string; version: number; updatedAt: string }
+export interface HandlingResult {
+  handlingRecordId: string; handlingState: string; version: number; updatedAt: string;
+  /** 已知悉会结束事件：eventState=ACKNOWLEDGED、endReason=ACKNOWLEDGED；暂不报修不结束事件。 */
+  eventState?: string; endReason?: string | null;
+}
 
 /** 人工补录请求体：设备与单位由后端按测点/参数补齐，这里只提交人工填写的部分。 */
 export interface ManualEventInput {
@@ -109,6 +113,8 @@ export type AlertEventSort = 'TIME' | 'PRIORITY';
 
 export interface AlertEventFilter {
   eventState?: string; handlingState?: string; equipmentId?: string; from?: string; to?: string; sort?: AlertEventSort;
+  /** CURRENT = 当前待处理列表（进行中的事件）；HISTORY = 历史异常事件记录（已结束，含已知悉结束）。 */
+  scope?: 'CURRENT' | 'HISTORY';
 }
 
 function queryOf(filter: Record<string, string | number | undefined>): string {
@@ -255,6 +261,24 @@ export interface MaintenanceOverview {
   overdueRepairCount?: number;
   deadlineReminderNote: string | null;
   caliber: Record<string, string>;
+  /** 上一周期（紧邻等长区间）业务量，用于环比。 */
+  previousPeriod?: VolumePrevious;
+  /** 维修各处理环节平均耗时（秒，字符串）；无样本时为 null。 */
+  stageDurations?: HandlingStageDurations;
+}
+
+export interface VolumePrevious {
+  from: string; to: string;
+  inspectionCount: number; alertEventCount: number;
+  pendingRepairCount: number; completedRepairCount: number;
+}
+
+export interface HandlingStageDurations {
+  submitToReviewSeconds: string | null;
+  reviewToRepairSeconds: string | null;
+  repairToAcceptSeconds: string | null;
+  inRepairSeconds: string | null;
+  sampleCount: number;
 }
 
 export const overviewApi = {

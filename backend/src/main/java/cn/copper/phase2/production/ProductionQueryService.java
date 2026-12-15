@@ -72,6 +72,13 @@ public class ProductionQueryService {
         LocalDate plannedEnd = ProductionTypes.parseDate("plannedTo", plannedTo, false);
         LocalDate actualStart = ProductionTypes.parseDate("actualFrom", actualFrom, false);
         LocalDate actualEnd = ProductionTypes.parseDate("actualTo", actualTo, false);
+        // 起止填反时不静默查空：对调成合法区间，结果与页面钳制后的区间一致。
+        if (plannedStart != null && plannedEnd != null && plannedStart.isAfter(plannedEnd)) {
+            LocalDate swap = plannedStart; plannedStart = plannedEnd; plannedEnd = swap;
+        }
+        if (actualStart != null && actualEnd != null && actualStart.isAfter(actualEnd)) {
+            LocalDate swap = actualStart; actualStart = actualEnd; actualEnd = swap;
+        }
         PageSpec pageSpec = normalizePage(page, pageSize);
         ProductionRepository.TaskFilter filter = new ProductionRepository.TaskFilter(
                 workshopId, orderId, plannedStart, plannedEnd, actualStart, actualEnd,
@@ -323,10 +330,15 @@ public class ProductionQueryService {
             throw BusinessException.invalid("source", "来源只允许 PLANNED 或 UNPLANNED。");
         }
         PageSpec pageSpec = normalizePage(page, pageSize);
+        LocalDate actualStart = ProductionTypes.parseDate("actualFrom", actualFrom, false);
+        LocalDate actualEnd = ProductionTypes.parseDate("actualTo", actualTo, false);
+        // 起止填反时不静默查空：对调成合法区间。
+        if (actualStart != null && actualEnd != null && actualStart.isAfter(actualEnd)) {
+            LocalDate swap = actualStart; actualStart = actualEnd; actualEnd = swap;
+        }
         ProductionRepository.RecordFilter filter = new ProductionRepository.RecordFilter(
                 recordType, taskId, productionGroupId, workshopId, orderId,
-                ProductionTypes.parseDate("actualFrom", actualFrom, false),
-                ProductionTypes.parseDate("actualTo", actualTo, false),
+                actualStart, actualEnd,
                 source == null || source.isBlank() ? null : source, pageSpec.page(), pageSpec.pageSize());
         List<ProductionRepository.TimelineRow> rows = repo.timeline(filter,
                 pageSpec.pageSize(), (int) ((pageSpec.page() - 1) * pageSpec.pageSize()));

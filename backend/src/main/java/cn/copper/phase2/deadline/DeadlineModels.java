@@ -49,13 +49,16 @@ public final class DeadlineModels {
     }
 
     /**
-     * 寿命到期前不足一年提示评估。
+     * 设备预计寿命临期提醒的默认提前天数（90 天）。
      *
-     * <p>该阈值是固定的，<b>不</b>复用质保或维保的提前量——文档明确要求
-     * "寿命不足一年不被这两个提前量替换"，两者语义不同：提前量是提醒策略，
-     * 一年是寿命评估的口径。</p>
+     * <p>寿命临期判断标准已提升为可配置项 {@code p2_reminder_setting.equipment_life_lead_days}，
+     * 默认 90 天：避免把「剩余近一年」的设备一律判成临期，只有真正临近寿命终点才提醒；
+     * 需要更早预警时可在设置里调大，最大 3650 天。这里的常量只在读取不到设置行时作兜底。</p>
      */
-    public static final int LIFE_EVALUATION_DAYS = 365;
+    public static final int LIFE_EVALUATION_DAYS = 90;
+    /** 允许配置的设备寿命提前天数的下限 / 上限（0 表示到期当天才提醒，上限 10 年）。 */
+    public static final int LIFE_LEAD_MIN_DAYS = 0;
+    public static final int LIFE_LEAD_MAX_DAYS = 3650;
 
     /**
      * 期限行。日期字段凡是拿不到的都给 {@code null}，不造值；具体缺什么由

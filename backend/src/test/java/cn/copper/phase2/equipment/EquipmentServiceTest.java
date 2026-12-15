@@ -48,7 +48,7 @@ class EquipmentServiceTest {
     private static ReminderSettingService settingWith(int maintenanceLeadDays) {
         ReminderSettingService reminderSetting = mock(ReminderSettingService.class);
         when(reminderSetting.current()).thenReturn(
-                new ReminderSetting(15, maintenanceLeadDays, 1L, null));
+                new ReminderSetting(15, maintenanceLeadDays, 365, 1L, null));
         return reminderSetting;
     }
 

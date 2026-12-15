@@ -30,14 +30,14 @@ class DeadlineServiceTest {
 
     private static ReminderSettingService reminderWith(int warranty, int maintenance) {
         ReminderSettingService reminder = mock(ReminderSettingService.class);
-        when(reminder.current()).thenReturn(new ReminderSetting(warranty, maintenance, 4L, null));
+        when(reminder.current()).thenReturn(new ReminderSetting(warranty, maintenance, 365, 4L, null));
         return reminder;
     }
 
     private static DeadlineRepository emptyRepository() {
         DeadlineRepository repository = mock(DeadlineRepository.class);
-        when(repository.search(any(), anyLong(), anyLong(), any())).thenReturn(List.of());
-        when(repository.count(any(), anyLong(), anyLong(), any())).thenReturn(0L);
+        when(repository.search(any(), anyLong(), anyLong(), anyLong(), any())).thenReturn(List.of());
+        when(repository.count(any(), anyLong(), anyLong(), anyLong(), any())).thenReturn(0L);
         return repository;
     }
 
@@ -49,8 +49,8 @@ class DeadlineServiceTest {
                 .search(null, null, null, null, null, null);
 
         ArgumentCaptor<DeadlineQuery> captor = ArgumentCaptor.forClass(DeadlineQuery.class);
-        verify(repository).search(captor.capture(), eq(15L), eq(45L), any(LocalDate.class));
-        verify(repository).count(any(), eq(15L), eq(45L), any(LocalDate.class));
+        verify(repository).search(captor.capture(), eq(15L), eq(45L), eq(365L), any(LocalDate.class));
+        verify(repository).count(any(), eq(15L), eq(45L), eq(365L), any(LocalDate.class));
         assertEquals(1, result.page());
         assertEquals(20, result.pageSize());
         assertTrue(result.items().isEmpty());
@@ -64,7 +64,7 @@ class DeadlineServiceTest {
                 .search(null, null, "warranty", "due_soon", 1, 10);
 
         ArgumentCaptor<DeadlineQuery> captor = ArgumentCaptor.forClass(DeadlineQuery.class);
-        verify(repository).search(captor.capture(), anyLong(), anyLong(), any());
+        verify(repository).search(captor.capture(), anyLong(), anyLong(), anyLong(), any());
         assertEquals("WARRANTY", captor.getValue().reminderType());
         assertEquals("DUE_SOON", captor.getValue().expiryState());
     }
@@ -77,7 +77,7 @@ class DeadlineServiceTest {
                 .search("  ", "", " ", null, 1, 10);
 
         ArgumentCaptor<DeadlineQuery> captor = ArgumentCaptor.forClass(DeadlineQuery.class);
-        verify(repository).search(captor.capture(), anyLong(), anyLong(), any());
+        verify(repository).search(captor.capture(), anyLong(), anyLong(), anyLong(), any());
         assertNull(captor.getValue().equipmentId());
         assertNull(captor.getValue().workshopId());
         assertNull(captor.getValue().reminderType());

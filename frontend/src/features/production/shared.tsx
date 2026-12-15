@@ -19,6 +19,10 @@ export interface FieldSpec {
   type?: 'text' | 'date' | 'datetime-local' | 'select';
   options?: [string, string][];
   placeholder?: string; defaultValue?: string;
+  /** 日期/时间输入的上限（如实际发生日期不得晚于今天）。 */
+  max?: string;
+  /** 日期/时间输入的下限。 */
+  min?: string;
 }
 
 /**
@@ -53,7 +57,7 @@ export function FormRow({fields, hint, busy, onSubmit, submitLabel = '保存'}: 
             {field.options?.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           : <input name={field.name} type={field.type ?? 'text'} placeholder={field.placeholder}
-            defaultValue={field.defaultValue ?? ''}
+            defaultValue={field.defaultValue ?? ''} max={field.max} min={field.min}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5,
               padding: '0 11px', minWidth: 150}}/>}
       </label>)}

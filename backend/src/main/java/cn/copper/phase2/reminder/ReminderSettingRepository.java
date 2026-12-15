@@ -19,7 +19,7 @@ public class ReminderSettingRepository {
     private static final long SETTING_ID = 1L;
 
     static final String SELECT_SQL = """
-            SELECT warranty_lead_days, maintenance_lead_days, version, updated_at
+            SELECT warranty_lead_days, maintenance_lead_days, equipment_life_lead_days, version, updated_at
             FROM p2_reminder_setting WHERE setting_id = ?
             """;
 
@@ -28,14 +28,14 @@ public class ReminderSettingRepository {
     /** 补默认行：V8 迁移已经写过一次，这里保留幂等写法以应对迁移未执行的库。 */
     static final String INSERT_DEFAULT_SQL = """
             INSERT INTO p2_reminder_setting
-                (setting_id, warranty_lead_days, maintenance_lead_days, version, updated_at)
-            SELECT ?, 30, 30, 1, NOW(3) FROM DUAL
+                (setting_id, warranty_lead_days, maintenance_lead_days, equipment_life_lead_days, version, updated_at)
+            SELECT ?, 30, 30, 90, 1, NOW(3) FROM DUAL
             WHERE NOT EXISTS (SELECT 1 FROM p2_reminder_setting WHERE setting_id = ?)
             """;
 
     static final String UPDATE_SQL = """
             UPDATE p2_reminder_setting
-               SET warranty_lead_days = ?, maintenance_lead_days = ?,
+               SET warranty_lead_days = ?, maintenance_lead_days = ?, equipment_life_lead_days = ?,
                    version = version + 1, updated_at = NOW(3)
              WHERE setting_id = ? AND version = ?
             """;
@@ -45,6 +45,7 @@ public class ReminderSettingRepository {
         return new ReminderSetting(
                 rs.getInt("warranty_lead_days"),
                 rs.getInt("maintenance_lead_days"),
+                rs.getInt("equipment_life_lead_days"),
                 rs.getLong("version"),
                 updatedAt == null ? null : updatedAt.toLocalDateTime().atZone(ZONE).toOffsetDateTime());
     };
@@ -68,8 +69,9 @@ public class ReminderSettingRepository {
     }
 
     /** 按版本条件更新；返回 0 表示版本已被推进。 */
-    public int update(int warrantyLeadDays, int maintenanceLeadDays, long expectedVersion) {
-        return jdbc.update(UPDATE_SQL, warrantyLeadDays, maintenanceLeadDays,
+    public int update(int warrantyLeadDays, int maintenanceLeadDays, int equipmentLifeLeadDays,
+                      long expectedVersion) {
+        return jdbc.update(UPDATE_SQL, warrantyLeadDays, maintenanceLeadDays, equipmentLifeLeadDays,
                 SETTING_ID, expectedVersion);
     }
 }

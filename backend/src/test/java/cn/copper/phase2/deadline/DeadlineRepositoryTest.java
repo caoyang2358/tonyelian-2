@@ -39,16 +39,23 @@ class DeadlineRepositoryTest {
     }
 
     /**
-     * 文档明确要求"寿命不足一年不被这两个提前量替换"。
-     * 这里把提前量设成极端值，确认寿命分支仍是 365。
+     * 寿命分支优先用设置里配置的提前量；未配置时回落到默认 90 天，不受质保/维保提前量影响。
      */
     @Test
-    void expectedLifeAlwaysUsesOneYearRegardlessOfLeadDays() {
+    void expectedLifeUsesDefaultLeadDaysWithoutBeingOverriddenByWarrantyOrMaintenance() {
         String sql = DeadlineRepository.withCte(0, 999);
 
-        assertTrue(sql.contains("ELSE 365 END AS lead_days"), sql);
+        assertTrue(sql.contains("ELSE 90 END AS lead_days"), sql);
         assertFalse(sql.contains("ELSE 999"), sql);
         assertFalse(sql.contains("ELSE 0 END"), sql);
+    }
+
+    /** 显式配置寿命提前量时，SQL 里的寿命分支使用配置值。 */
+    @Test
+    void expectedLifeLeadDaysIsConfigurable() {
+        String sql = DeadlineRepository.withCte(30, 30, 180);
+
+        assertTrue(sql.contains("ELSE 180 END AS lead_days"), sql);
     }
 
     @Test

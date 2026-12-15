@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  cardTone, datesBetween, dayCount, pageIndexOfDate, paginateRange, shiftDate, weekdayLabel,
+  cardTone, clampDateRange, datesBetween, dayCount, normalizeRange, pageIndexOfDate, paginateRange, shiftDate, weekdayLabel,
 } from '../src/features/production/calendarUtils.ts';
 
 const task = (over: Record<string, unknown> = {}) => ({
@@ -108,4 +108,23 @@ test('已结束但未达计划判为欠产，已结束且达标判为已达成',
   assert.equal(cardTone(task({executionState: 'COMPLETED', completedPercent: '98.3'})).tone, 'short');
   assert.equal(cardTone(task({executionState: 'COMPLETED', completedPercent: '100'})).tone, 'done');
   assert.equal(cardTone(task({executionState: 'COMPLETED', completedPercent: null})).tone, 'short');
+});
+
+test('日期区间钳制：改起始日晚于截止日时，截止日自动跟到同一天', () => {
+  assert.deepEqual(clampDateRange('from', '2026-12-20', '2026-12-14'), {from: '2026-12-20', to: '2026-12-20'});
+  assert.deepEqual(clampDateRange('from', '2026-12-10', '2026-12-14'), {from: '2026-12-10', to: '2026-12-14'});
+  // 改截止日早于起始日时，起始日跟到同一天
+  assert.deepEqual(clampDateRange('to', '2026-12-01', '2026-12-14'), {from: '2026-12-01', to: '2026-12-01'});
+  assert.deepEqual(clampDateRange('to', '2026-12-16', '2026-12-14'), {from: '2026-12-14', to: '2026-12-16'});
+  // 另一端为空时两边对齐
+  assert.deepEqual(clampDateRange('from', '2026-12-05', ''), {from: '2026-12-05', to: '2026-12-05'});
+  assert.deepEqual(clampDateRange('to', '', '2026-12-05'), {from: '2026-12-05', to: '2026-12-05'});
+});
+
+test('日期区间规范化：起止倒置自动对调，不使用倒置区间查空', () => {
+  assert.deepEqual(normalizeRange('2026-12-14', '2026-12-01'), {from: '2026-12-01', to: '2026-12-14', swapped: true});
+  assert.deepEqual(normalizeRange('2026-12-01', '2026-12-14'), {from: '2026-12-01', to: '2026-12-14', swapped: false});
+  assert.deepEqual(normalizeRange('', '2026-12-14'), {from: '2026-12-14', to: '2026-12-14', swapped: false});
+  assert.deepEqual(normalizeRange('', ''), {from: '', to: '', swapped: false});
+  assert.deepEqual(normalizeRange('', '', '2026-12-14'), {from: '2026-12-14', to: '2026-12-14', swapped: false});
 });

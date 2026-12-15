@@ -16,6 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -42,6 +44,7 @@ class AlertHandlingApiTest {
     @Autowired private MockMvc mvc;
     @Autowired private ObjectMapper objectMapper;
     @MockitoBean private AlertEventRepository repository;
+    @MockitoBean private AlertEventAutoTriggerService autoTrigger;
     @MockitoBean private IdempotencyRepository idempotencyRepository;
 
     private static final String REQUEST_ID = "3f2a1c88-1d4e-4a52-9c31-8f6b7d5e2a10";
@@ -57,7 +60,9 @@ class AlertHandlingApiTest {
                 .thenReturn(Optional.empty());
         when(repository.lockEvent(9L)).thenReturn(new AlertEventRepository.EventLock(2, null, null));
         when(repository.insertHandlingRecord(9L, "ACKNOWLEDGED", "已通知当班班组检查", "李四")).thenReturn(5L);
-        when(repository.touchEvent(9L)).thenReturn(new AlertEventRepository.EventTouch(3, UPDATED_AT));
+        // 会议口径：已知悉＝无需进一步处理，事件就此结束（recovered_at 不写），转入历史。
+        when(repository.closeEvent(9L, "ACKNOWLEDGED"))
+                .thenReturn(new AlertEventRepository.EventTouch(3, UPDATED_AT));
 
         mvc.perform(post("/api/v1/alert-events/9/handling-records")
                         .contentType(MediaType.APPLICATION_JSON).content(BODY))
@@ -65,10 +70,49 @@ class AlertHandlingApiTest {
                 .andExpect(jsonPath("$.code").value("OK"))
                 .andExpect(jsonPath("$.data.handlingRecordId").value("5"))
                 .andExpect(jsonPath("$.data.handlingState").value("ACKNOWLEDGED"))
+                .andExpect(jsonPath("$.data.eventState").value("ACKNOWLEDGED"))
+                .andExpect(jsonPath("$.data.endReason").value("ACKNOWLEDGED"))
                 .andExpect(jsonPath("$.data.version").value(3))
                 .andExpect(jsonPath("$.data.updatedAt").value("2026-11-03T21:00:00+08:00"));
 
+        verify(repository).closeEvent(9L, "ACKNOWLEDGED");
+        verify(repository, never()).touchEvent(anyLong());
         verify(idempotencyRepository).complete(eq(REQUEST_ID), anyString());
+    }
+
+    @Test
+    void acknowledgingEventWithOpenRepairOrderIsRejected() throws Exception {
+        when(idempotencyRepository.insertIfAbsent(anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.empty());
+        when(repository.lockEvent(9L)).thenReturn(new AlertEventRepository.EventLock(2, null, null));
+        when(repository.findRepairOrders(9L)).thenReturn(List.of(
+                new AlertEventModels.RepairOrderRef("5", "RO-20261112-000005", "IN_REPAIR")));
+
+        mvc.perform(post("/api/v1/alert-events/9/handling-records")
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("EVENT_HAS_OPEN_ORDER"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("未结维修工单")));
+
+        verify(repository, never()).insertHandlingRecord(anyLong(), anyString(), anyString(), anyString());
+        verify(repository, never()).closeEvent(anyLong(), anyString());
+    }
+
+    @Test
+    void acknowledgingEventWhoseRepairOrderIsCompletedIsAllowed() throws Exception {
+        when(idempotencyRepository.insertIfAbsent(anyString(), anyString(), anyString(), any()))
+                .thenReturn(Optional.empty());
+        when(repository.lockEvent(9L)).thenReturn(new AlertEventRepository.EventLock(2, null, null));
+        when(repository.findRepairOrders(9L)).thenReturn(List.of(
+                new AlertEventModels.RepairOrderRef("5", "RO-20261112-000005", "COMPLETED")));
+        when(repository.insertHandlingRecord(9L, "ACKNOWLEDGED", "已通知当班班组检查", "李四")).thenReturn(5L);
+        when(repository.closeEvent(9L, "ACKNOWLEDGED"))
+                .thenReturn(new AlertEventRepository.EventTouch(3, UPDATED_AT));
+
+        mvc.perform(post("/api/v1/alert-events/9/handling-records")
+                        .contentType(MediaType.APPLICATION_JSON).content(BODY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.eventState").value("ACKNOWLEDGED"));
     }
 
     @Test
@@ -87,7 +131,11 @@ class AlertHandlingApiTest {
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.handlingState").value("DEFER_REPAIR"))
+                .andExpect(jsonPath("$.data.eventState").value("ONGOING"))
+                .andExpect(jsonPath("$.data.endReason").value(nullValue()))
                 .andExpect(jsonPath("$.data.version").value(4));
+        // 暂不报修只是留痕，不结束事件：事件仍留在当前待处理里，之后还能补报修。
+        verify(repository, never()).closeEvent(anyLong(), anyString());
     }
 
     @Test
@@ -96,7 +144,7 @@ class AlertHandlingApiTest {
         byte[] hash = MessageDigest.getInstance("SHA-256")
                 .digest(objectMapper.writeValueAsString(request).getBytes(StandardCharsets.UTF_8));
         String storedResponse = objectMapper.writeValueAsString(
-                new HandlingResult("5", "ACKNOWLEDGED", 3, UPDATED_AT));
+                new HandlingResult("5", "ACKNOWLEDGED", 3, UPDATED_AT, "ACKNOWLEDGED", "ACKNOWLEDGED"));
 
         when(idempotencyRepository.insertIfAbsent(eq(REQUEST_ID), eq("ALERT_HANDLING_CREATE"), eq("9"), any()))
                 .thenReturn(Optional.of(new StoredRequest(

@@ -12,12 +12,18 @@ public final class ReminderSettingModels {
     private ReminderSettingModels() {
     }
 
-    /** 当前设置；{@code version} 供更新时做乐观锁。 */
+    /**
+     * 当前设置；{@code version} 供更新时做乐观锁。
+     *
+     * <p>{@code equipmentLifeLeadDays}：设备预计寿命临期提前天数（默认 90），
+     * 与质保/维保同级，按「预计寿命到期日 − 今天 ≤ 该天数」判定临期。</p>
+     */
     public record ReminderSetting(int warrantyLeadDays, int maintenanceLeadDays,
+                                  int equipmentLifeLeadDays,
                                   long version, OffsetDateTime updatedAt) {}
 
-    /** 更新请求：U 字段 + 两个天数，天数必须是非负整数。 */
+    /** 更新请求：U 字段 + 三个天数，天数必须是非负整数；设备寿命提前量可省略（省略时保持原值）。 */
     public record ReminderSettingUpdate(String requestId, String operatorName, long expectedVersion,
                                         String reason, int warrantyLeadDays,
-                                        int maintenanceLeadDays) {}
+                                        int maintenanceLeadDays, Integer equipmentLifeLeadDays) {}
 }

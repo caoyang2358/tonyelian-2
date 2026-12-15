@@ -108,7 +108,7 @@ export function UnplannedPanel({onClose, onSaved}: {onClose: () => void; onSaved
         <ProductSelect workshopId={workshopId}/>
         <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
           <span>发生日期</span>
-          <input name="actualDate" type="date" required defaultValue={today()}
+          <input name="actualDate" type="date" required defaultValue={today()} max={today()}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
         </label>
         <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
