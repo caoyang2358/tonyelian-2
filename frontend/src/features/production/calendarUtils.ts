@@ -42,6 +42,39 @@ export function shiftDate(date: string, days: number): string {
   return base.toISOString().slice(0, 10);
 }
 
+/**
+ * 起止日期兜底：任何一个为空、或起止填反时给出合法区间。
+ * - 两个都空：返回 null（不限制日期）；
+ * - 只填起始：截止 = max(起始, 原截止) 由调用方决定 —— 这里直接把截止对齐为不小于起始；
+ * - 起始 > 截止：自动对调，而不是让用户看到一张空表。
+ * 返回的 from 永远 ≤ to。
+ */
+export function normalizeRange(from: string, to: string, fallback?: string):
+  {from: string; to: string; swapped: boolean} {
+  let start = from || '';
+  let end = to || '';
+  if (!start && !end) return {from: fallback ?? '', to: fallback ?? '', swapped: false};
+  if (!start) start = end;
+  if (!end) end = start;
+  const swapped = start > end;
+  return swapped ? {from: end, to: start, swapped} : {from: start, to: end, swapped: false};
+}
+
+/**
+ * 约束一个日期输入：给定另一端日期时，把"起始日"钳制到不晚于截止日、把"截止日"钳制到不早于起始日。
+ * 用于「改起始日时若晚于截止日，就把截止日推到同一天」的合理默认行为，避免出现倒置区间。
+ */
+export function clampDateRange(
+  changed: 'from' | 'to', value: string, other: string,
+): {from: string; to: string} {
+  if (!value) return {from: other || '', to: other || ''};
+  if (!other) return {from: value, to: value};
+  if (changed === 'from') {
+    return value > other ? {from: value, to: value} : {from: value, to: other};
+  }
+  return value < other ? {from: value, to: value} : {from: other, to: value};
+}
+
 /** 两个日期之间的所有日期（含首尾）。区间由调用方保证已收敛到 ≤1 个月或按周分页。 */
 export function datesBetween(from: string, to: string): string[] {
   if (!from || !to) return [];

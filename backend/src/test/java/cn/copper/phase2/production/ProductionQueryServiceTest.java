@@ -95,6 +95,29 @@ class ProductionQueryServiceTest {
     }
 
     @Test
+    void confirmMovesPendingTonIntoCompletedAndRefreshesPercent() {
+        // 评审第 4 条：核对确认后同步更新计划执行数量与完成比例。
+        // 确认前：只有待核对 1.200，完成量/完成比例均为「待统计」，不得把待核对的数算进完成率。
+        stubTaskRow(new BigDecimal("6.000"));
+        when(repo.taskHasConfirmedOutput(1L)).thenReturn(false);
+        when(repo.taskHasNoOutput(1L)).thenReturn(false);
+        when(repo.taskPendingTon(1L)).thenReturn(new BigDecimal("1.200"));
+        when(repo.taskPendingDates(1L)).thenReturn(List.of(DAY));
+        Map<String, Object> before = firstItem();
+        assertNull(before.get("completedPercent"));
+
+        // 确认后：待核对归零、已核对 1.200 → 完成比例 20.0%（1.200 / 6.000）。
+        stubTaskRow(new BigDecimal("6.000"));
+        when(repo.taskHasConfirmedOutput(1L)).thenReturn(true);
+        when(repo.taskQualifiedTon(1L)).thenReturn(new BigDecimal("1.200"));
+        when(repo.taskPendingTon(1L)).thenReturn(BigDecimal.ZERO);
+        Map<String, Object> after = firstItem();
+        assertEquals("1.200", after.get("actualQualifiedTon"));
+        assertEquals("20.0", after.get("completedPercent"));
+        assertEquals("-4.800", after.get("varianceTon"));
+    }
+
+    @Test
     void illegalDateIsRejectedInsteadOfIgnored() {
         BusinessException error = assertThrows(BusinessException.class,
                 () -> service.listTasks(null, null, "2026-13-40", null, null, null, null, 1, 20));
@@ -115,6 +138,36 @@ class ProductionQueryServiceTest {
         assertEquals(1L, shortfall.get("shortfallTaskCount"));
         assertEquals("0.100", shortfall.get("shortfallTon"));
         assertEquals(2L, shortfall.get("pendingTaskCount"));
+    }
+
+    @Test
+    void reversedTaskDateRangeIsSwappedInsteadOfReturningEmpty() {
+        when(repo.listTasks(any())).thenReturn(List.of());
+        when(repo.countTasks(any())).thenReturn(0L);
+        stubShortfall(0, "0.000", 0);
+
+        // 计划起止填反（开始晚于结束）时，后端自动对调，不按倒置区间静默查空。
+        service.listTasks(null, null, "2026-12-10", "2026-12-01", null, null, null, 1, 20);
+
+        ArgumentCaptor<ProductionRepository.TaskFilter> captor =
+                ArgumentCaptor.forClass(ProductionRepository.TaskFilter.class);
+        verify(repo).listTasks(captor.capture());
+        assertEquals(LocalDate.parse("2026-12-01"), captor.getValue().plannedFrom());
+        assertEquals(LocalDate.parse("2026-12-10"), captor.getValue().plannedTo());
+    }
+
+    @Test
+    void reversedRecordDateRangeIsSwappedInsteadOfReturningEmpty() {
+        when(repo.timeline(any(), any(Integer.class), any(Integer.class))).thenReturn(List.of());
+        when(repo.countTimeline(any())).thenReturn(0L);
+
+        service.listRecords(null, null, null, null, null, "2026-12-10", "2026-12-01", null, 1, 20);
+
+        ArgumentCaptor<ProductionRepository.RecordFilter> captor =
+                ArgumentCaptor.forClass(ProductionRepository.RecordFilter.class);
+        verify(repo).countTimeline(captor.capture());
+        assertEquals(LocalDate.parse("2026-12-01"), captor.getValue().actualFrom());
+        assertEquals(LocalDate.parse("2026-12-10"), captor.getValue().actualTo());
     }
 
     private void stubTaskRow(BigDecimal planned) {

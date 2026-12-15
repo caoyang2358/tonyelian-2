@@ -144,6 +144,8 @@ class ProductionFlowIT {
         long rod = material("COPPER-ROD-PHI8");
         long wire = material("WIRE-2.6");
         long taskId = unplannedTask(workshop, wire, WIRE_DAY, "8.000");
+        // 交接要扣铜杆库存：先自给到足够，再取基准余额（在补库存之后取，避免基准把补的量算进去）。
+        ensureRodStock("30.000");
         BigDecimal rod0 = balance(rod);
         BigDecimal wire0 = balance(wire);
 
@@ -346,7 +348,7 @@ class ProductionFlowIT {
     }
 
     @Test
-    void correctingSecondWeighingUsesWholeTaskInputNotPerRowSnapshot() {
+    void pendingWeighingCanBeCorrectedBeforeConfirmAndFrozenAfterConfirm() {
         long workshop = workshop("WS-ROD");
         long plate = material("COPPER-PLATE");
         long rod = material("COPPER-ROD-PHI8");
@@ -355,11 +357,12 @@ class ProductionFlowIT {
         BigDecimal rod0 = balance(rod);
         plateInput(taskId, ROD_DAY, "2.000");
         rodOutput(taskId, ROD_DAY, "1.500");
-        confirm(workshop, ROD_DAY);
+        // 第一笔先不确认，让第二笔与它都处于「待核对」：待核对阶段允许修改数量（评审第 3 条）。
         Map<String, Object> second = rodOutput(taskId, ROD_DAY, "0.300");
+        long secondOutputId = Long.parseLong(String.valueOf(second.get("outputId")));
+        correctOutput(secondOutputId, "0.200");
         confirm(workshop, ROD_DAY);
-
-        correctOutput(Long.parseLong(String.valueOf(second.get("outputId"))), "0.200");
+        // 全天投入 2.000 − 合格 1.700 = 0.300 回铜板，净支出 1.700；杆入库 1.700
         assertDecimal(plate0.subtract(new BigDecimal("1.700")), balance(plate));
         assertDecimal(rod0.add(new BigDecimal("1.700")), balance(rod));
         BigDecimal rejected = jdbc.queryForObject("""
@@ -367,6 +370,10 @@ class ProductionFlowIT {
                 WHERE task_id = ? AND actual_date = ? AND voided_at IS NULL
                 """, BigDecimal.class, taskId, java.sql.Date.valueOf(ROD_DAY));
         assertDecimal(new BigDecimal("0.300"), rejected);
+        // 确认入库后不再允许直接改数（评审第 3 条）。
+        BusinessException frozen = assertThrows(BusinessException.class,
+                () -> correctOutput(secondOutputId, "0.250"));
+        assertEquals(ErrorCode.STATE_CONFLICT, frozen.errorCode());
     }
 
     @Test
@@ -423,6 +430,25 @@ class ProductionFlowIT {
                 "SELECT physical_quantity_ton FROM p2_stock_balance WHERE material_id = ?",
                 BigDecimal.class, materialId);
         return value == null ? new BigDecimal("0.000") : value;
+    }
+
+    /**
+     * 集成测试自给铜杆库存：交接要扣「交出量」，而演示联调会把库存花到低位。
+     * 测试事务结束会回滚，这里先补一笔期初到足以走完用例，不依赖外部库当前余额。
+     */
+    private void ensureRodStock(String ton) {
+        long rod = material("COPPER-ROD-PHI8");
+        if (balance(rod).compareTo(new BigDecimal(ton)) >= 0) return;
+        BigDecimal topUp = new BigDecimal(ton).subtract(balance(rod));
+        // OPENING 每个物料只能有一条，补齐用「外购入库」类型（允许正数、无唯一键限制）。
+        jdbc.update("""
+                INSERT INTO p2_stock_movement (material_id, movement_type, source_type, source_id,
+                    request_id, business_date, quantity_delta_ton, physical_after_ton, operator_name, reason)
+                VALUES (?, 'PURCHASE_RECEIPT', 'IT_TEST', ?, ?, ?, ?, ?, '集成测试', '集成测试补库存，事务回滚')
+                """, rod, "IT-TOPUP-" + UUID.randomUUID(), "it-topup-" + UUID.randomUUID(),
+                java.sql.Date.valueOf(ROD_DAY), topUp, balance(rod).add(topUp));
+        jdbc.update("UPDATE p2_stock_balance SET physical_quantity_ton = physical_quantity_ton + ?"
+                + " WHERE material_id = ?", topUp, rod);
     }
 
     private static void assertDecimal(BigDecimal expected, BigDecimal actual) {
@@ -507,6 +533,8 @@ class ProductionFlowIT {
     }
 
     private void handover(long taskId, LocalDate date, String sent, String received) {
+        // 交接按交出量扣铜杆库存：测试自行补足，避免演示库余额偏低时误报。
+        ensureRodStock("30.000");
         Map<String, Object> body = baseBody();
         body.put("expectedVersion", String.valueOf(repo.findTask(taskId).version()));
         body.put("actualDate", date.toString());

@@ -7,19 +7,26 @@ import {
 } from '../../lib/productionApi';
 import {MATERIAL_LABELS, SaveFeedback, errorFeedback, workshopName} from './shared';
 import {Dialog} from './Dialog';
+import {clampDateRange, normalizeRange, shiftDate} from './calendarUtils';
 
 const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
 
-/** 默认区间起点：最近 30 天，避免没登记的日期一打开就是空表。 */
-const defaultFrom = () => {
-  const date = new Date();
-  date.setDate(date.getDate() - 29);
-  return date.toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
-};
+/** 默认区间与任务页一致：开始 = 今天，结束 = 今天 + 7 天（「未来 7 天」口径），保证开始不晚于结束。 */
+const defaultFrom = today;
+const defaultTo = () => shiftDate(today(), 6);
+
+/** 快捷区间：与任务页同一套按钮，方便一键切到有历史记录的近期范围。 */
+const RECORD_QUICK_RANGES: {key: string; label: string; from: (today: string) => string;
+  to: (today: string) => string}[] = [
+  {key: 'next7', label: '未来 7 天', from: date => date, to: date => shiftDate(date, 6)},
+  {key: 'today', label: '只看今天', from: date => date, to: date => date},
+  {key: 'last7', label: '近 7 天', from: date => shiftDate(date, -6), to: date => date},
+  {key: 'last30', label: '近 30 天', from: date => shiftDate(date, -29), to: date => date},
+];
 
 export function RecordsTab() {
   const [actualFrom, setActualFrom] = useState(defaultFrom);
-  const [actualTo, setActualTo] = useState(today);
+  const [actualTo, setActualTo] = useState(defaultTo);
   const [workshopId, setWorkshopId] = useState('');
   const [recordType, setRecordType] = useState('');
   const [source, setSource] = useState('');
@@ -29,11 +36,18 @@ export function RecordsTab() {
   const [page, setPage] = useState(1);
   const pageSize = 20;
 
+  // 查询前把区间规范化（起止倒置对调、单边为空补齐），避免把倒置区间原样传给后端查空。
+  const day = today();
+  const rangeFrom = normalizeRange(actualFrom, actualTo, day).from;
+  const rangeTo = normalizeRange(actualFrom, actualTo, day).to;
+  const activeQuick = RECORD_QUICK_RANGES.find(item =>
+    item.from(day) === rangeFrom && item.to(day) === rangeTo)?.key ?? null;
   const load = useCallback((signal: AbortSignal) => fetchRecords({
-    actualFrom, actualTo, workshopId: workshopId || undefined,
+    actualFrom: rangeFrom || undefined, actualTo: rangeTo || undefined,
+    workshopId: workshopId || undefined,
     recordType: recordType || undefined, source: source || undefined,
     page, pageSize,
-  }, signal), [actualFrom, actualTo, workshopId, recordType, source, page]);
+  }, signal), [rangeFrom, rangeTo, workshopId, recordType, source, page]);
   const records = useResource(load);
 
   // 改筛选条件回到第一页；总数变少时把页码收回到最后一页，避免停在空白页。
@@ -90,12 +104,26 @@ export function RecordsTab() {
         </div>
       </div>
       <div className="filters" style={{paddingBottom: 16}}>
+        <div className="cal-quick">
+          {RECORD_QUICK_RANGES.map(item => <button key={item.key} type="button"
+            className={`button ${activeQuick === item.key ? 'is-active' : ''}`}
+            onClick={() => {setActualFrom(item.from(day)); setActualTo(item.to(day));}}>{item.label}</button>)}
+        </div>
         <label className="select-field">实际日期从
-          <input type="date" value={actualFrom} onChange={event => setActualFrom(event.target.value)}
+          <input type="date" value={actualFrom}
+            onChange={event => {
+              // 起始日晚于截止日时，截止日自动跟到同一天，避免倒置区间查出空表。
+              const next = clampDateRange('from', event.target.value, actualTo);
+              setActualFrom(next.from); setActualTo(next.to);
+            }}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
         </label>
         <label className="select-field">至
-          <input type="date" value={actualTo} onChange={event => setActualTo(event.target.value)}
+          <input type="date" value={actualTo}
+            onChange={event => {
+              const next = clampDateRange('to', event.target.value, actualFrom);
+              setActualFrom(next.from); setActualTo(next.to);
+            }}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
         </label>
         <label className="select-field">车间
@@ -144,7 +172,7 @@ export function RecordsTab() {
       </div>}
     </section>
     {dayCheckOpen && <DayCheckPanel onClose={() => {setDayCheckOpen(false); records.reload();}}
-      workshopId={workshopId} initialDate={actualTo}/>}
+      workshopId={workshopId} initialDate={actualTo} onChanged={() => records.reload()}/>}
     {feedback && <SaveFeedback feedback={feedback}/>}
   </>;
 }
@@ -208,6 +236,13 @@ const DETAIL_FIELD_LABELS: Record<string, string> = {
   materialAmountYuan: '材料金额（元）', startedAt: '开工时间', stoppedAt: '停工时间',
   handoverState: '交接状态', errorRate: '误差率', confirmedBy: '确认人',
   workshopId: '车间', materialId: '产品', source: '来源', releaseReason: '放行原因',
+  reviewState: '核对状态', rejectedQuantityTon: '不合格量（吨）', voidedAt: '作废时间',
+  recordedAt: '录入时间', reviewedAt: '核对时间', reviewedBy: '核对人',
+};
+
+/** 核对状态的中文展示名。 */
+const REVIEW_STATE_LABELS: Record<string, string> = {
+  PENDING: '待核对（未入库）', CONFIRMED: '已核对入库', VOIDED: '已作废',
 };
 
 /** 交接状态的中文展示名。 */
@@ -221,6 +256,7 @@ function detailValue(key: string, value: unknown): string {
   if (key === 'materialId') {
     return MATERIAL_LABELS[String(value)] ?? String(value);
   }
+  if (key === 'reviewState') return REVIEW_STATE_LABELS[String(value)] ?? String(value);
   return String(value);
 }
 
@@ -254,7 +290,9 @@ function RecordDetailInline({recordType, recordId, onReload}:
   return <div style={{padding: '14px 23px 10px'}}>
     <dl className="ops-detail" style={{gridTemplateColumns: 'repeat(3, minmax(0,1fr))'}}>
       {Object.entries(data.current ?? {})
-        .filter(([key, value]) => value != null && value !== '' && key !== 'recordId' && key !== 'requestId')
+        // recordType 已经显示在弹窗标题里，不再重复占一个字段位。
+        .filter(([key, value]) => value != null && value !== ''
+          && key !== 'recordId' && key !== 'requestId' && key !== 'recordType')
         .slice(0, 12)
         .map(([key, value]) => <div key={key}><dt>{DETAIL_FIELD_LABELS[key] ?? key}</dt>
           <dd>{detailValue(key, value)}</dd></div>)}
@@ -281,6 +319,15 @@ function RecordDetailInline({recordType, recordId, onReload}:
       {data.errorRate ? ` · 误差率 ${(Number(data.errorRate) * 100).toFixed(2)}%` : ''}
     </p>}
     <p style={{fontSize: 10, color: '#9aa294', margin: '8px 0 0'}}>
+      核对状态：{data.reviewState === 'CONFIRMED'
+        ? <span style={{color: '#3f8a56'}}>已核对入库（定稿，不再允许直接修改数量）</span>
+        : data.reviewState === 'PENDING'
+          ? <span style={{color: '#c08a1f'}}>待核对（未入库；核对确认前可在核对面板改数）</span>
+          : data.reviewState === 'VOID'
+            ? <span style={{color: '#b4553f'}}>已作废</span> : '—'}
+      {data.reviewedBy ? ` · 核对人 ${data.reviewedBy}${data.reviewedAt ? ` · ${data.reviewedAt.replace('T', ' ').slice(0, 16)}` : ''}` : ''}
+    </p>
+    <p style={{fontSize: 10, color: '#9aa294', margin: '4px 0 0'}}>
       更正历史 {data.corrections.length} 条
       {data.corrections.length > 0 && <>　最近：{data.corrections[0].operatorName} ·
         {data.corrections[0].reason ?? '（无原因记录）'}</>}
@@ -406,35 +453,73 @@ function HandoverReceiveInline({recordId, version, pending}: {
 }
 
 /**
- * 当日录全核对（S2-R18/R19）。车间取上方筛选；核对日期由面板自己维护，
- * 回看历史日不会把上方记录列表的查询区间改成倒置。
+ * 当日录全核对（S2-R18/R19）。
+ *
+ * <p>车间关联（评审第 2 条）：核对面板固定显示"当前车间"，不再是"全部车间"两栏并列——
+ * 从实际记录页选了车间就只核那个车间；没选时默认落到当前有记录的车间，并可在面板内切换，
+ * 不会把两个车间的指标、记录清单混在一张弹窗里让人误以为是一条线。</p>
+ *
+ * <p>核对日期由面板自己维护（默认取上方筛选的截止日，且不晚于今天），
+ * 回看历史日不会把上方记录列表的查询区间改成倒置。</p>
  */
-function DayCheckPanel({onClose, workshopId, initialDate}:
-  {onClose: () => void; workshopId: string; initialDate: string}) {
-  const [actualDate, setActualDate] = useState(initialDate);
-  // 上方筛选“全部车间”时两个车间各核一次，避免漏掉一边。
-  const workshops = workshopId ? [workshopId] : ['1', '2'];
+function DayCheckPanel({onClose, workshopId, initialDate, onChanged}: {
+  onClose: () => void; workshopId: string; initialDate: string; onChanged?: () => void;
+}) {
+  // 今天：与上方一致，取 Asia/Shanghai 业务日。
+  const todayDate = today();
+  // 默认核对日期：不晚于今天（上方截止日可能是未来日，核对不能核未来）。
+  const [actualDate, setActualDate] = useState(initialDate && initialDate <= todayDate ? initialDate : todayDate);
+  // 当前车间：上方选了就固定它；没选时先推断"当日有产出的车间"（异步），兜底车间1。
+  const [currentWorkshop, setCurrentWorkshop] = useState(workshopId || '1');
+  const [picked, setPicked] = useState(false);
+  useEffect(() => {
+    if (workshopId || picked) return;
+    let alive = true;
+    // 一次查两个车间当天的产出记录：哪个车间有记录默认核哪个。
+    (async () => {
+      try {
+        const [one, two] = await Promise.all([
+          fetchRecords({actualFrom: actualDate, actualTo: actualDate, workshopId: '1', page: 1}),
+          fetchRecords({actualFrom: actualDate, actualTo: actualDate, workshopId: '2', page: 1}),
+        ]);
+        if (!alive) return;
+        if ((one.data?.total ?? 0) === 0 && (two.data?.total ?? 0) > 0) setCurrentWorkshop('2');
+      } catch { /* 推断失败就保留默认 */ }
+    })();
+    return () => { alive = false; };
+  }, [workshopId, actualDate, picked]);
   return <Dialog title="核对当日记录" width={1040} onClose={onClose}
-    subtitle={`${workshopId ? workshopName(workshopId) : '全部车间'} · ${actualDate}`}>
+    subtitle={`${workshopName(currentWorkshop)} · ${actualDate}`}>
     <div style={{display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap',
       padding: '14px 23px 0'}}>
+      <label className="select-field">核对车间
+        <select value={currentWorkshop} disabled={Boolean(workshopId)}
+          onChange={event => { setCurrentWorkshop(event.target.value); setPicked(true); }}
+          style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}>
+          <option value="1">车间1 · 铜杆</option>
+          <option value="2">车间2 · 铜丝</option>
+        </select>
+      </label>
       <label className="select-field">核对日期
-        <input type="date" value={actualDate} max={today()}
-          onChange={event => setActualDate(event.target.value)}
+        <input type="date" value={actualDate} max={todayDate}
+          onChange={event => setActualDate(event.target.value || todayDate)}
           style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
       </label>
-      <button type="button" className="button" disabled={actualDate === today()}
-        onClick={() => setActualDate(today())}>今天</button>
+      <button type="button" className="button" disabled={actualDate === todayDate}
+        onClick={() => setActualDate(todayDate)}>今天</button>
       <span style={{fontSize: 11, color: '#8a9684'}}>
-        核对确认即定稿：合格量入库、不合格量回原料库，之后不再重复核对。</span>
+        核对确认即定稿：合格量入库、不合格量回原料库，之后不再重复核对。
+        {workshopId ? '' : '（可在上方筛选车间固定核对范围）'}</span>
     </div>
-    {workshops.map(id => <DayCheckBlock key={`${id}-${actualDate}`} workshopId={id}
-      actualDate={actualDate}/>)}
+    <DayCheckBlock key={`${currentWorkshop}-${actualDate}`} workshopId={currentWorkshop}
+      actualDate={actualDate} onChanged={onChanged}/>
   </Dialog>;
 }
 
 /** 一个车间的当日核对：指标 + 当天记录清单 + 补称重 + 确认。 */
-function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate: string}) {
+function DayCheckBlock({workshopId, actualDate, onChanged}: {
+  workshopId: string; actualDate: string; onChanged?: () => void;
+}) {
   const load = useCallback((signal: AbortSignal) => fetchDayStatus(workshopId, actualDate, signal),
     [workshopId, actualDate]);
   const status = useResource(load);
@@ -467,17 +552,20 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
       setFeedback({ok: true,
         message: '已确认核对完成，产量已入库。'});
       status.reload();
+      onChanged?.();
     } catch (error) {
       setFeedback({ok: false,
         message: error instanceof Error ? error.message : '确认失败。'});
     } finally {
       setBusy(false);
     }
-  }, [data, workshopId, actualDate, status]);
+  }, [data, workshopId, actualDate, status, onChanged]);
 
   return <div style={{borderTop: '1px solid #eef1e9'}}>
     <p style={{padding: '10px 23px 0', margin: 0, fontSize: 12, color: '#354c39'}}>
-      <strong>{workshopName(workshopId)}</strong></p>
+      <strong>{workshopName(workshopId)}</strong>
+      <span style={{marginLeft: 8, fontSize: 11, color: '#8a9684'}}>
+        · 仅显示该车间当日的生产任务与记录</span></p>
     {status.loading && <p style={{padding: '0 23px 20px'}}>读取中…</p>}
     {status.error && <p style={{padding: '0 23px 20px'}}>{status.error}</p>}
     {data && <>
@@ -534,11 +622,11 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
           {dayRecords.data.items.map(item =>
             <DayRecordItem key={`${item.recordType}-${item.recordId}`} item={item}
               onDirtyChange={value => markDirty(`${item.recordType}-${item.recordId}`, value)}
-              onChanged={() => {status.reload(); dayRecords.reload();}}/>)}
+              onChanged={() => {status.reload(); dayRecords.reload(); onChanged?.();}}/>)}
         </ul>}
       </div>}
       <DayWeighInline workshopId={workshopId} actualDate={actualDate}
-        onDone={() => {status.reload(); dayRecords.reload();}}/>
+        onDone={() => {status.reload(); dayRecords.reload(); onChanged?.();}}/>
       {data.blockingItems.length > 0 && <div style={{padding: '10px 23px 4px'}}>
         {data.blockingItems.map(item =>
           <p key={item.code} style={{fontSize: 11, color: '#a04a34', margin: '4px 0'}}>
@@ -546,7 +634,7 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
       </div>}
       {data.blockingItems.some(item => item.code === 'ZERO_CONFIRMATION_MISSING')
         && <DayNoOutputInline workshopId={workshopId} actualDate={actualDate}
-          onDone={() => {status.reload(); dayRecords.reload();}}/>}
+          onDone={() => {status.reload(); dayRecords.reload(); onChanged?.();}}/>}
       {data.missingItems.length > 0 && <div style={{padding: '4px 23px'}}>
         {data.missingItems.map(item =>
           <p key={item.code} style={{fontSize: 11, color: '#8a6a1f', margin: '4px 0'}}>
@@ -559,6 +647,9 @@ function DayCheckBlock({workshopId, actualDate}: {workshopId: string; actualDate
             onClick={confirm}>
             {busy ? '提交中…' : data.recordsComplete ? '已核对确认' : '核对确认并入库'}
           </button>
+          {data.recordsComplete && <span style={{fontSize: 11, color: '#2f6b3a', marginLeft: 10}}>
+            已入库：该日产量已计入库存与计划完成量，记录不再允许修改。
+          </span>}
           {dirtyCount > 0 && !data.recordsComplete && <span style={{fontSize: 11,
             color: '#a04a34', marginLeft: 10}}>
             {dirtyCount} 条数量已改未保存，请先点「保存数量」
@@ -806,7 +897,7 @@ function DayWeighForm({task, actualDate, onDone}: {
       </label>
       <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
         <span>发生日期</span>
-        <input name="actualDate" type="date" required defaultValue={actualDate}
+        <input name="actualDate" type="date" required defaultValue={actualDate} max={today()}
           style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
       </label>
       <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>

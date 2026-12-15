@@ -75,6 +75,10 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
         setFeedback({ok: false, message: '请填写日期、计划量与原因。'});
         return;
       }
+      if (productionDate > today()) {
+        setFeedback({ok: false, message: '生产日期不能晚于今天（计划外任务补的是已经发生的生产）。'});
+        return;
+      }
       setBusy(true); setFeedback(null);
       try {
         const result = await postProduction('/api/v1/production/unplanned-tasks', {
@@ -107,7 +111,7 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
         <ProductSelect workshopId={workshopId} initialId={prefill?.materialId}/>
         <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
           <span>生产日期</span>
-          <input name="productionDate" type="date" required value={productionDate}
+          <input name="productionDate" type="date" required value={productionDate} max={today()}
             onChange={event => setProductionDate(event.target.value)}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
         </label>
