@@ -181,7 +181,7 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
 
       {error && <div className="state-error" role="alert">
         <div className="state-icon"><Icon name="alert" size={24} /></div>
-        <div><h3>暂时无法读取设备</h3><p>{error}</p>{result && <p>下方保留上次读取结果，尚未刷新。</p>}</div>
+        <div><h3>当前无法读取设备</h3><p>{error}</p>{result && <p>下方保留上次读取结果，尚未刷新。</p>}</div>
         <button className="button" type="button" onClick={reload} disabled={loading}>重试读取</button>
       </div>}
 

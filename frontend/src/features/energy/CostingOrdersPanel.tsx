@@ -153,7 +153,7 @@ export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpe
           <tbody>
             {loading && !data && <tr><td className="en-empty" colSpan={8}>读取中…</td></tr>}
             {data && items.length === 0 && (
-              <tr><td className="en-empty" colSpan={8}>无匹配订单。</td></tr>
+              <tr><td className="en-empty" colSpan={8}>当前筛选下没有订单。</td></tr>
             )}
             {items.map(item => (
               <OrderRow key={item.orderId} item={item} onDetail={() => setDetailOrderId(item.orderId)} />
@@ -243,7 +243,7 @@ function OrderRow({item, onDetail}: {item: CostOrderItem; onDetail: () => void})
       </td>
       <td className="en-mono">
         {item.applicableAmountYuan != null ? money(item.applicableAmountYuan) : '—'}
-        {amountUnconfirmed && <span className="en-scope-detail en-missing">尚未确认</span>}
+        {amountUnconfirmed && <span className="en-scope-detail en-missing">未确认</span>}
       </td>
       <td className="en-mono">
         {item.totalCostAmountYuan != null
@@ -289,8 +289,9 @@ function orderState(row: {cancelled: boolean; profitDisplayable: boolean; profit
   if (!row) return {label: '读取中', tone: 'muted'};
   if (row.cancelled) return {label: '已取消', tone: 'muted'};
   if (row.profitDisplayable) return {label: '可出估算毛利', tone: 'ok'};
+  if (row.profitBlockedReason === 'PRODUCTION_NOT_COMPLETED') return {label: '待生产完成', tone: 'warn'};
   return {
-    label: row.profitBlockedReason === 'COST_INCOMPLETE' ? '成本待补齐' : '暂不出数',
+    label: row.profitBlockedReason === 'COST_INCOMPLETE' ? '成本项待补齐' : '当前暂不计算估算毛利',
     tone: 'warn',
   };
 }
@@ -300,11 +301,11 @@ function profitStatusLabel(row: {profitDisplayable: boolean; profitBlockedReason
   if (row.profitDisplayable) return '可出估算毛利';
   switch (row.profitBlockedReason) {
     case 'PRODUCTION_NOT_COMPLETED': return '待生产完成';
-    case 'COST_INCOMPLETE': return '成本待补齐';
+    case 'COST_INCOMPLETE': return '成本项待补齐';
     case 'AMOUNT_UNCONFIRMED': return '待确认金额';
     case 'COST_RUN_MISSING': return '待核算';
     case 'CANCELLED': return '已取消';
-    default: return '暂不出数';
+    default: return '当前暂不计算估算毛利';
   }
 }
 
@@ -380,7 +381,7 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
   // 会重复解释一遍）。短名表里没有的 code 回退用后端 message 的首句。
   const missingBrief = (item: CostMissingItem): string =>
     item.code === 'ORDER_COST_NOT_COVERED'
-      ? (data?.profitBlockedReason === 'AMOUNT_UNCONFIRMED' ? '约定金额尚未确认' : '尚未生成成本项')
+      ? (data?.profitBlockedReason === 'AMOUNT_UNCONFIRMED' ? '约定金额未确认' : '成本项待补齐')
       : (COST_MISSING_LABELS[item.code] ?? (item.message?.split('。')[0] ?? item.message ?? ''));
 
   return (
@@ -436,11 +437,11 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                   {data.profitDisplayable
                     ? (data.estimatedProfitYuan != null
                       ? <><span className="en-cur">¥</span>{money(data.estimatedProfitYuan).slice(1)}</>
-                      : '暂不可用')
+                      : '当前暂不计算估算毛利')
                     : (data.profitBlockedReason === 'PRODUCTION_NOT_COMPLETED'
                       ? '待生产完成后计算'
-                      : (data.profitBlockedReason === 'COST_INCOMPLETE' ? '待成本补齐'
-                        : (profitReason ? '暂不可计算' : '暂不可用')))}
+                      : (data.profitBlockedReason === 'COST_INCOMPLETE' ? '待成本项补齐'
+                        : (profitReason ? '暂不计算估算毛利' : '当前暂不计算估算毛利')))}
                 </p>
 
                 <p className="en-summary-line">
@@ -454,10 +455,10 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                     : (data.profitBlockedReason === 'PRODUCTION_NOT_COMPLETED'
                       ? '该订单尚未生产结束，暂不计算估算毛利。'
                       : (data.profitBlockedReason === 'COST_INCOMPLETE'
-                        ? '成本项尚未补齐，暂不可计算估算毛利。'
+                        ? '原因：成本项待补齐。'
                         : (profitReason
-                          ? `原因：${profitReason}`
-                          : (blockedReason ? `暂不可计算：${blockedReason}。` : '暂不可计算。'))))}
+                          ? `原因：${profitReason}。`
+                          : (blockedReason ? `原因：${blockedReason}。` : '当前暂不计算估算毛利。'))))}
                 </p>
 
                 {showFacts && (
@@ -570,7 +571,7 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                   <p className="en-sheet-row">
                     <span className="en-sheet-row-title">成本明细</span>
                     <span className="en-sheet-row-text">
-                      当前无可核算成本项。已排产但尚未形成产出、领料或能源归属。
+                      当前无可核算成本项。已排产，但尚未形成产出、领料或能源归属。
                     </span>
                   </p>
                 ) : shownCostItems.length === 0 ? (
@@ -611,7 +612,7 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                   <p className="en-sheet-row">
                     <span className="en-sheet-row-title">缺失项</span>
                     <span className="en-sheet-row-text">
-                      缺失 {data.missingItems.length} 项：{data.missingItems.map(missingBrief).join('；')}；
+                      缺失 {data.missingItems.length} 项：{data.missingItems.map(missingBrief).join('；')}。
                       确认并补齐成本后重新核算。
                     </span>
                   </p>

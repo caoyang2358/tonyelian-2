@@ -75,12 +75,12 @@ export const ACCOUNTING_STATE_LABELS: Record<string, string> = {
 
 /** 估算毛利为何不可展示。后端给的是码，这里只负责翻译，不改判定。 */
 export const PROFIT_BLOCKED_LABELS: Record<string, string> = {
-  CANCELLED: '订单已取消，保留历史实际，不计列估算毛利',
-  COST_RUN_MISSING: '尚未核算：无可用核算运行',
+  CANCELLED: '订单已取消，不计算估算毛利',
+  COST_RUN_MISSING: '尚未核算',
   AMOUNT_UNCONFIRMED: '约定金额未确认',
-  COST_INCOMPLETE: '必要成本仍缺项',
-  PRODUCTION_NOT_COMPLETED: '生产尚未结束',
-  UNKNOWN: '暂不可展示',
+  COST_INCOMPLETE: '成本项待补齐',
+  PRODUCTION_NOT_COMPLETED: '待生产完成',
+  UNKNOWN: '当前暂不计算估算毛利',
 };
 
 /** 成本运行状态。NOT_RUN 是「没跑过」，不是「跑失败」。 */

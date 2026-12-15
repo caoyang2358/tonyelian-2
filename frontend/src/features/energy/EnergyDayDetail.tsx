@@ -141,7 +141,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords,
                 <p className="en-summary-label">当期能源费用合计</p>
                 <p className={`en-summary-amount${amount ? '' : ' en-summary-amount-na'}`}>
                   {/* 币种符号与小一号的数字分开：¥ 跟数字同高会把整块读成「¥」开头的一串字。 */}
-                  {amount ? <><span className="en-cur">¥</span>{amount.slice(1)}</> : '暂不可用'}
+                  {amount ? <><span className="en-cur">¥</span>{amount.slice(1)}</> : '当前暂不计算'}
                 </p>
 
                 {/* 金额之下只留一句结论：为什么卡住、钱暂时记在哪。
@@ -477,10 +477,10 @@ function unpricedSourcesText(data: EnergyWorkshopDayAllocation): string {
   if (!names) return '当天没有任何能源计量。';
   const noReading = data.sources.every(source => quantityText(source.consumption) === null);
   const noPrice = data.sources.every(source => !source.price);
-  if (noReading && noPrice) return `${names}没有读数，也没有生效单价，费用无法计算。`;
-  if (noReading) return `${names}没有读数，费用无法计算。`;
-  if (noPrice) return `${names}缺生效单价，费用无法计算。`;
-  return `${names}用量已采到，费用尚未结算。`;
+  if (noReading && noPrice) return `${names}无读数且无生效单价，当前暂不计算费用。`;
+  if (noReading) return `${names}暂无读数，当前暂不计算费用。`;
+  if (noPrice) return `${names}缺生效单价，当前暂不计算费用。`;
+  return `${names}用量已采到，费用待后续结算。`;
 }
 
 /**
@@ -491,7 +491,7 @@ function unpricedSourcesText(data: EnergyWorkshopDayAllocation): string {
  */
 function noShareText(data: EnergyWorkshopDayAllocation): string {
   if (data.status !== 'NO_OUTPUT_CONFIRMED' && data.denominator.quantityTon) {
-    return '产量已登记，尚未归属到订单';
+    return '产量已登记，待归属到订单';
   }
   return '本期没有分摊记录';
 }

@@ -334,7 +334,7 @@ export function EnergyTotalsPanel({onOpenRecords, initialDetail, onConsumeInitia
         </h3>
         {loadingTotals && !totals && <p className="en-hint">读取中…</p>}
         {totals && totals.workshops.length === 0 && (
-          <p className="en-empty">暂无可统计的生产车间。</p>
+          <p className="en-empty">当前没有可统计的生产车间。</p>
         )}
         {/* 统计区间里「还没登记产量」的日子：把每条说的第一次日期列出来，点一下直接去那一天。 */}
         {(() => {
@@ -352,7 +352,7 @@ export function EnergyTotalsPanel({onOpenRecords, initialDetail, onConsumeInitia
           return (
             <p className="en-hint en-total-hint">
               {dates.length === 1
-                ? `${first} 尚未登记产量，暂不计入区间合计；能源用量按已抄到的读数照常计入。`
+                ? `${first} 未登记产量，暂不计入区间合计；能源用量按已抄到的读数照常计入。`
                 : `${dates.length} 天尚未登记产量（${first} 起），暂不计入区间合计；能源用量按已抄到的读数照常计入。`}
               {onOpenRecords && (
                 <button type="button" className="en-link"
@@ -428,8 +428,8 @@ export function EnergyTotalsPanel({onOpenRecords, initialDetail, onConsumeInitia
                   <td className="en-empty" colSpan={DAILY_COLUMN_COUNT}>
                     {/* 空表最常见的原因不是「真没用量」，而是默认区间落在没有数据的日子上。
                         只说「无记录」，用户不知道是没采、没产，还是查错了日期。 */}
-                    该时段无用量记录。若这里本该有用量，请检查上方的起止时间；
-                    最近一次有数据的日期可在「生产记录」页查看。
+                    该时段无用量记录。若应有数据，请检查上方起止时间；
+                    最近有数据的日期可在「生产记录」页查看。
                   </td>
                 </tr>
               )}

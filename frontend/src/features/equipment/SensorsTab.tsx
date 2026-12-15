@@ -250,7 +250,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
                 </button>
               </div>
               {detail.parameters.length === 0
-                ? <p className="eq-param-empty">这个测点还没有参数定义。</p>
+                ? <p className="eq-param-empty">该测点尚未配置参数。</p>
                 : <ul className="eq-sensor-params">
                   {detail.parameters.map(parameter => {
                     const latest = readings[parameter.parameterId];
