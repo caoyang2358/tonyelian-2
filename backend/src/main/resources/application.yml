@@ -66,8 +66,6 @@ phase2:
       # 一期真实采集接通后关掉它，改成从采集原始值落读数。
       enabled: ${PHASE2_METER_READING_ENABLED:true}
       cron: "${PHASE2_METER_READING_CRON:0 5 * * * *}"
-      # 模拟表码起点：用量按实际生产记录推算，没有合格产出的日期表码不变。
-      sim-start: ${PHASE2_METER_READING_SIM_START:2026-11-01T00:00:00}
   monitoring:
     # 最新值超过该分钟数未刷新即视为数据过期（STALE）。这是展示口径，不是设备状态：
     # 过期只说明采集停了，不推断测点损坏或机械故障。

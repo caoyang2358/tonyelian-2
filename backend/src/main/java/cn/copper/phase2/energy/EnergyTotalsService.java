@@ -235,7 +235,7 @@ public class EnergyTotalsService {
                 allComplete = false;
                 // 这里只说明「没登记」，接一句去哪儿补；日期由前端右侧单独显示，不在文案里重复。
                 missing.add(unconfirmed(workshopId, date, status,
-                        "该日未登记产量。补登称重或登记零产出并确认当天记录后计入；未登记前不按零计算"));
+                        "该日未登记产量。请到「生产记录」补登称重或登记零产出，并确认当天记录；未登记前不按零计算"));
                 continue;
             }
             knownParts.add(qualified == null ? BigDecimal.ZERO : qualified);

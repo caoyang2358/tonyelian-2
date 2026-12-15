@@ -1,7 +1,6 @@
 package cn.copper.phase2.energy;
 
 import cn.copper.phase2.common.DataClock;
-import cn.copper.phase2.energy.EnergySourceRepository.OutputFact;
 import cn.copper.phase2.energy.MeterReadingRepository.MeterTarget;
 import cn.copper.phase2.energy.MeterReadingRepository.Reading;
 import org.slf4j.Logger;
@@ -9,49 +8,39 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeParseException;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
-import java.util.Set;
+import java.util.Optional;
 
 /**
- * 模拟抄表：按实际生产记录推算车间总表的累计读数。
+ * 模拟抄表：按固定间隔给每块车间总表追加一笔累计读数。
  *
- * <p>模拟不等于随便造数。能源统计最终要和产量放在一起看，若生产记录只有一天、总表却天天走字，
- * 能耗强度就会随日期忽高忽低，甚至出现「没生产的车间也在大量用能」。所以这里改为：</p>
+ * <p>这与「用脚本把用量灌进表里」是两件不同的事。灌进去的是一份结论，跑完就停在那里，
+ * 时间往前走数据不会长；这里记的是表码，程序每小时自己往前推一笔，用量由
+ * {@link MeterReadingDiff} 相减得出。所以：</p>
  * <ul>
- *   <li><b>只在有实际合格产出的日期、按产出吨数计算当日总用量</b>：单位产量能耗取车间工艺
- *       与设备构成对应的定额（见 {@link #intensity}），没有产量记录或零产出的日期当日用量为 0，
- *       表码保持不变；</li>
- *   <li><b>有产量时再把当日总量按班次负荷曲线拆到 24 小时</b>，每小时写一笔只增不减的累计表码；
- *       按小时前缀比例分配并做末位取整，保证 24 小时相加严格等于当日总用量；</li>
- *   <li><b>表码是原始码，增量要除以倍率</b>；差值再乘回倍率才得到用量，倍率不是 1 也不会放大用量；</li>
- *   <li><b>每次同步重算整个模拟区间</b>（只做增量 upsert）：生产记录补录或更正后，历史用量
- *       随之修正；已存在非模拟读数的表计跳过，不覆盖真实采集或手工抄表。</li>
+ *   <li>换台机器部署，等一个周期数据自己就长出来，不像以前要先记得跑一遍 SQL；</li>
+ *   <li>抄表间隔是数据本身的属性，调成 4 小时或 6 小时只是改配置，不用改算法；</li>
+ *   <li>「这个数怎么来的」始终查得到：哪两笔读数、相差多少、乘了多少倍率。</li>
  * </ul>
  *
- * <p>读数表的配置来自 {@code dim_sensor}（车间级总表、已启用），与 {@link EnergySourceRepository#meters}
- * 同一口径，避免出现「统计认得这块表、抄表不给它记数」。真实采集接通后关闭本组件的模拟开关即可。</p>
+ * <p>首次启动时若读数表为空，用一期已有的小时用量反推一份累计表码作为起点。
+ * 反推只决定读数的绝对值，不改变任何差值，因此页面上的数与切换到读数法之前完全一致。</p>
  */
 @Component
 public class MeterReadingGenerator {
 
     private static final Logger LOG = LoggerFactory.getLogger(MeterReadingGenerator.class);
     private static final String SOURCE = "SIMULATED";
-    /** 没有配置起点时的缺省模拟起点，与其他演示数据的 2026-11-01 口径一致。 */
-    private static final LocalDateTime DEFAULT_SIM_START = LocalDateTime.of(2026, 11, 1, 0, 0);
 
     /**
      * 三班负荷曲线（千分位）。夜班低、白班两个高峰；水与煤气平得多，
@@ -71,45 +60,28 @@ public class MeterReadingGenerator {
             "GAS", new BigDecimal("9120.000000"),
             "COAL_GAS", new BigDecimal("9120.000000"));
 
-    /**
-     * 每吨合格产量的单位能耗定额，按车间工艺与设备构成取：
-     * <ul>
-     *   <li>电：铜杆与铜丝车间均按 100 kWh/t（现有 2026-11-19 演示基线：6 t → 600 kWh，10 t → 1000 kWh）；</li>
-     *   <li>水：铜杆车间 10/3 m³/t（6 t → 20 m³）；铜丝拉拔冷却用水更大，按 10 m³/t（10 t → 100 m³）；</li>
-     *   <li>煤气：仅铜杆熔铸/保温工序使用，50/6 Nm³/t（6 t → 50 Nm³）；铜丝拉丝不用煤气，为 0。</li>
-     * </ul>
-     * 这些是演示阶段的模拟定额，不是设备铭牌实测值；接入真实采集后整块模拟关闭。
-     */
-    private static final BigDecimal ELECTRICITY_PER_TON = new BigDecimal("100.000000");
-    private static final BigDecimal WATER_PER_TON_ROD = new BigDecimal("3.3333333333");
-    private static final BigDecimal WATER_PER_TON_WIRE = new BigDecimal("10.000000");
-    private static final BigDecimal GAS_PER_TON_ROD = new BigDecimal("8.3333333333");
-
-    private static final Map<String, LoadCurve> CURVES = Map.of(
-            "ELECTRICITY", LoadCurve.of(CURVE_ELECTRICITY),
-            "WATER", LoadCurve.of(CURVE_WATER),
-            "GAS", LoadCurve.of(CURVE_GAS),
-            "COAL_GAS", LoadCurve.of(CURVE_GAS));
+    /** 没有历史用量时的缺省小时量（车间级总表量级）。 */
+    private static final Map<String, BigDecimal> FALLBACK_HOURLY = Map.of(
+            "ELECTRICITY", new BigDecimal("600"),
+            "WATER", new BigDecimal("20"),
+            "GAS", new BigDecimal("50"),
+            "COAL_GAS", new BigDecimal("50"));
 
     private final MeterReadingRepository readings;
-    private final EnergySourceRepository outputs;
+    private final JdbcTemplate jdbc;
     private final DataClock clock;
     private final boolean enabled;
-    private final LocalDateTime simStart;
 
-    public MeterReadingGenerator(MeterReadingRepository readings, EnergySourceRepository outputs,
-                                 DataClock clock,
-                                 @Value("${phase2.energy.meter-reading.enabled:true}") boolean enabled,
-                                 @Value("${phase2.energy.meter-reading.sim-start:}") String simStart) {
+    public MeterReadingGenerator(MeterReadingRepository readings, JdbcTemplate jdbc, DataClock clock,
+                                 @Value("${phase2.energy.meter-reading.enabled:true}") boolean enabled) {
         this.readings = readings;
-        this.outputs = outputs;
+        this.jdbc = jdbc;
         this.clock = clock;
         this.enabled = enabled;
-        this.simStart = parseStart(simStart);
     }
 
     /**
-     * 启动时同步一次。放在 {@code ApplicationReadyEvent} 而不是构造器里：构造器执行时
+     * 启动时补齐。放在 {@code ApplicationReadyEvent} 而不是构造器里：构造器执行时
      * 数据源可能还没就绪，失败会把整个应用拖起不来。抄表是后台的事，不该挡住服务启动。
      */
     @EventListener(ApplicationReadyEvent.class)
@@ -119,169 +91,166 @@ public class MeterReadingGenerator {
             return;
         }
         try {
-            sync();
+            seedIfEmpty();
+            catchUp();
         } catch (RuntimeException e) {
-            LOG.warn("模拟抄表启动同步失败：{}", e.getMessage());
+            LOG.warn("模拟抄表启动补齐失败：{}", e.getMessage());
         }
     }
 
-    /** 整点后第 5 分钟同步一次，给上游采集留出落数时间。 */
+    /** 整点后第 5 分钟抄一次，给上游采集留出落数时间。 */
     @Scheduled(cron = "${phase2.energy.meter-reading.cron:0 5 * * * *}")
     public void onSchedule() {
         if (!enabled) return;
         try {
-            sync();
+            catchUp();
         } catch (RuntimeException e) {
             LOG.warn("模拟抄表失败：{}", e.getMessage());
         }
     }
 
-    /**
-     * 按生产记录重算从模拟起点到当前整点的累计表码，只写有变化或新增的行。
-     *
-     * <p>每次同步都重算全区间而不是只在末尾追加：生产记录事后补录或更正时，已生成的
-     * 表码必须一起回改，否则错误用量会永久留在历史里。读数总量是六块表、几千行，
-     * 全量比对的开销可以忽略。</p>
-     */
-    void sync() {
-        LocalDateTime until = clock.currentHour();
-        if (!until.isAfter(simStart)) return;
-
+    /** 读数表为空时，用一期已有小时用量反推累计表码。 */
+    void seedIfEmpty() {
+        if (!readings.isEmpty()) return;
         List<MeterTarget> targets = readings.meterTargets();
-        if (targets.isEmpty()) return;
-
-        Map<Long, Map<LocalDate, BigDecimal>> production =
-                qualifiedOutputByWorkshop(targets, simStart.toLocalDate(), until.toLocalDate());
-        Set<Long> protectedSensors = new HashSet<>(readings.nonSimulatedSensors(
-                targets.stream().map(MeterTarget::sensorId).toList()));
-
-        int changedRows = 0;
-        int changedSensors = 0;
+        List<Reading> rows = new ArrayList<>();
         for (MeterTarget target : targets) {
-            if (protectedSensors.contains(target.sensorId())) {
-                LOG.warn("模拟抄表跳过表计 {}（{}）：已存在非模拟读数，避免覆盖真实采集或手工抄表",
-                        target.sensorCode(), target.sensorName());
-                continue;
-            }
-            List<Reading> desired = series(target, production, until);
-            List<Reading> changed = changedRows(target, desired);
-            if (changed.isEmpty()) continue;
-            readings.insertAll(changed);
-            changedRows += changed.size();
-            changedSensors++;
+            rows.addAll(seedFromHistory(target));
         }
-        if (changedRows > 0) {
-            LOG.info("模拟抄表：{} 块表计按实际生产记录写入/更新 {} 笔累计读数，截至 {}",
-                    changedSensors, changedRows, until);
-        } else {
-            LOG.info("模拟抄表：{} 块表计累计读数已与生产记录一致，无需写入（截至 {}）",
-                    targets.size() - protectedSensors.size(), until);
+        if (rows.isEmpty()) {
+            LOG.info("模拟抄表：没有可反推的历史用量，等第一个整点自行开始");
+            return;
         }
+        int written = readings.insertAll(rows);
+        LOG.info("模拟抄表初始化：{} 块表计，写入 {} 笔累计读数", targets.size(), written);
     }
 
-    /** 从起点到当前整点的完整表码序列；非生产时段表码不变。 */
-    private List<Reading> series(MeterTarget target,
-                                 Map<Long, Map<LocalDate, BigDecimal>> production,
-                                 LocalDateTime until) {
-        BigDecimal multiplier = multiplier(target);
-        LoadCurve curve = curveFor(target.energyCode());
-        BigDecimal starting = startingCode(target.energyCode());
-        List<Reading> rows = new ArrayList<>();
-        rows.add(new Reading(target.sensorId(), simStart, starting, multiplier, SOURCE, false));
+    /**
+     * 把一小时一行的用量还原成「只增不减的表码」：{@code 本笔表码 = 起始表码 + 之前所有小时之和}。
+     *
+     * <p>这样还原出来的读数和一期用量是同一份事实，只换了一种记法。中间若有小时缺口，
+     * 表码照样连续，缺口体现为「那一段跨了几小时」，端点差值仍给出真实总量。</p>
+     *
+     * <p>两处细节：</p>
+     * <ul>
+     *   <li><b>累加的量要除以倍率</b>。dws 里的用量是已乘过倍率的实耗，而读数存的是表计原始码，
+     *       差值出来还要再乘一次倍率。若不除，接上 CT 变比 40 的真表，用量会放大 40 倍。
+     *       当前六块表的倍率都是 1，所以这一点在没有真表之前看不出差别，属于提前堵住。</li>
+     *   <li><b>只补到「当前时刻」为止</b>。表计不可能有未来的抄表记录，明天的读数一旦存在，
+     *       今天的用量就会被算成已完成。</li>
+     * </ul>
+     */
+    private List<Reading> seedFromHistory(MeterTarget target) {
+        List<Bucket> buckets = jdbc.query("""
+                        SELECT bucket_time, consumption FROM dws_energy_hour
+                         WHERE sensor_id = ? AND bucket_time < ? ORDER BY bucket_time
+                        """,
+                (rs, row) -> new Bucket(rs.getTimestamp("bucket_time").toLocalDateTime(),
+                        rs.getBigDecimal("consumption") == null ? BigDecimal.ZERO : rs.getBigDecimal("consumption")),
+                target.sensorId(), clock.currentHour());
 
-        LocalDateTime lastDayStart = until.toLocalDate().atStartOfDay();
-        BigDecimal dayBase = starting;
-        for (LocalDate date = simStart.toLocalDate(); !date.isAfter(until.toLocalDate()); date = date.plusDays(1)) {
-            int endHour = date.atStartOfDay().equals(lastDayStart) ? until.getHour() : 24;
-            if (endHour == 0) break;
-            BigDecimal daily = dailyUsage(target, date, production);
-            for (int hour = 0; hour < endHour; hour++) {
-                BigDecimal usedSoFar = curve.consumedThrough(daily, hour + 1);
-                BigDecimal rawIncrement = usedSoFar.divide(multiplier, 6, RoundingMode.HALF_UP);
-                rows.add(new Reading(target.sensorId(), date.atStartOfDay().plusHours(hour + 1L),
-                        dayBase.add(rawIncrement), multiplier, SOURCE, false));
-            }
-            dayBase = dayBase.add(daily.divide(multiplier, 6, RoundingMode.HALF_UP));
+        BigDecimal multiplier = multiplier(target);
+        BigDecimal running = startingCode(target.energyCode());
+        List<Reading> rows = new ArrayList<>();
+        LocalDateTime last = null;
+        for (Bucket bucket : buckets) {
+            rows.add(new Reading(target.sensorId(), bucket.at(), running, multiplier, SOURCE, false));
+            running = running.add(bucket.consumption().divide(multiplier, 6, RoundingMode.HALF_UP));
+            last = bucket.at();
+        }
+        if (last != null) {
+            // 末笔读数：最后一个小时间隔的结束点，否则最后一段永远缺终点。
+            rows.add(new Reading(target.sensorId(), last.plusHours(1), running, multiplier, SOURCE, false));
         }
         return rows;
     }
 
-    /** 只挑出与库里已有读数的表码/倍率不同的行，避免每小时重写不变的历史。 */
-    private List<Reading> changedRows(MeterTarget target, List<Reading> desired) {
-        if (desired.isEmpty()) return List.of();
-        LocalDateTime to = desired.get(desired.size() - 1).readingAt();
-        NavigableMap<LocalDateTime, Reading> existing =
-                readings.index(List.of(target.sensorId()), simStart, to).get(target.sensorId());
-        if (existing == null || existing.isEmpty()) return desired;
-        List<Reading> changed = new ArrayList<>();
-        for (Reading row : desired) {
-            Reading old = existing.get(row.readingAt());
-            if (old == null || old.cumulative().compareTo(row.cumulative()) != 0
-                    || old.multiplier().compareTo(row.multiplier()) != 0) {
-                changed.add(row);
+    /** 把每块表从最后一笔读数补到当前整点。已经追平的直接跳过。 */
+    void catchUp() {
+        LocalDateTime until = clock.currentHour();
+        List<Reading> rows = new ArrayList<>();
+        for (MeterTarget target : readings.meterTargets()) {
+            Optional<Reading> last = readings.latest(target.sensorId());
+            LocalDateTime cursor;
+            BigDecimal cumulative;
+            if (last.isEmpty()) {
+                cursor = until.minusHours(24);
+                cumulative = startingCode(target.energyCode());
+            } else {
+                cursor = last.get().readingAt();
+                cumulative = last.get().cumulative();
+            }
+            if (!cursor.isBefore(until)) continue;
+
+            BigDecimal average = averageHourly(target, cursor);
+            BigDecimal multiplier = multiplier(target);
+            while (cursor.isBefore(until)) {
+                BigDecimal step = hourlyAmount(target.energyCode(), average, cursor);
+                cursor = cursor.plusHours(1);
+                cumulative = cumulative.add(step);
+                rows.add(new Reading(target.sensorId(), cursor, cumulative, multiplier, SOURCE, false));
             }
         }
-        return changed;
+        if (rows.isEmpty()) return;
+        readings.insertAll(rows);
+        LOG.info("模拟抄表：新增 {} 笔累计读数，追到 {}", rows.size(), until);
     }
 
     /**
-     * 某车间某日的总用量：合格产量（吨）× 单位能耗定额。无产量记录或零产出时为 0，
-     * 当日表码不变——不能把「这天没生产」继续按前一天的规模抄出用量。
+     * 近 24 小时的平均小时用量，作为继续外推的基准。
+     *
+     * <p>用最近的历史而不是写死一个数：车间减产后，模拟读数跟着降下来；
+     * 写死的基准会让模拟数据越来越不像这个车间。</p>
      */
-    BigDecimal dailyUsage(MeterTarget target, LocalDate date,
-                          Map<Long, Map<LocalDate, BigDecimal>> production) {
-        Map<LocalDate, BigDecimal> byDate = production.get(target.workshopId());
-        BigDecimal ton = byDate == null ? null : byDate.get(date);
-        if (ton == null || ton.signum() <= 0) return BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP);
-        return ton.multiply(intensity(target, target.energyCode())).setScale(6, RoundingMode.HALF_UP);
+    private BigDecimal averageHourly(MeterTarget target, LocalDateTime reference) {
+        NavigableMap<LocalDateTime, Reading> history =
+                readings.index(List.of(target.sensorId()), reference.minusHours(25), reference)
+                        .get(target.sensorId());
+        if (history == null || history.size() < 2) return fallbackHourly(target.energyCode());
+        BigDecimal total = BigDecimal.ZERO;
+        int hours = 0;
+        LocalDateTime from = history.firstKey();
+        while (from.plusHours(1).compareTo(history.lastKey()) <= 0) {
+            Optional<MeterReadingDiff.Usage> usage = MeterReadingDiff.between(history, from, from.plusHours(1));
+            if (usage.isPresent()) {
+                total = total.add(usage.get().value());
+                hours++;
+            }
+            from = from.plusHours(1);
+        }
+        if (hours == 0) return fallbackHourly(target.energyCode());
+        return total.divide(BigDecimal.valueOf(hours), 6, RoundingMode.HALF_UP);
     }
 
     /**
-     * 单位产量能耗（每吨）。铜丝车间（拉丝）没有煤气消耗，冷却水单耗也高于铜杆车间；
-     * 铜杆车间的煤气与电对应熔炼、保温、连铸、轧制设备，水对应冷却。
+     * 某小时的模拟用量：基准 × 该小时的负荷权重，再叠一点抖动。
+     *
+     * <p>抖动按「表计 + 时刻」定种子，同一小时重跑得到同一个数——补数和重算不会互相打架。</p>
      */
-    static BigDecimal intensity(MeterTarget target, String energyCode) {
-        boolean wire = isWireWorkshop(target);
+    BigDecimal hourlyAmount(String energyCode, BigDecimal average, LocalDateTime hour) {
+        int[] curve = curve(energyCode);
+        int weight = curve[hour.getHour()];
+        BigDecimal scaled = average.multiply(BigDecimal.valueOf(weight))
+                .divide(BigDecimal.valueOf(1000), 6, RoundingMode.HALF_UP);
+        long seed = (long) hour.getDayOfYear() * 100003L + hour.getHour() * 7919L + energyCode.hashCode();
+        double jitter = 0.96 + (Math.abs(seed % 81) / 1000.0); // 0.960—1.040
+        return scaled.multiply(BigDecimal.valueOf(jitter)).setScale(6, RoundingMode.HALF_UP);
+    }
+
+    private static int[] curve(String energyCode) {
         return switch (energyCode) {
-            case "ELECTRICITY" -> ELECTRICITY_PER_TON;
-            case "WATER" -> wire ? WATER_PER_TON_WIRE : WATER_PER_TON_ROD;
-            case "GAS", "COAL_GAS" -> wire ? BigDecimal.ZERO : GAS_PER_TON_ROD;
-            default -> BigDecimal.ZERO;
+            case "WATER" -> CURVE_WATER;
+            case "GAS", "COAL_GAS" -> CURVE_GAS;
+            default -> CURVE_ELECTRICITY;
         };
-    }
-
-    private static boolean isWireWorkshop(MeterTarget target) {
-        String code = target.workshopCode();
-        String type = target.workshopType();
-        return "WS-WIRE".equalsIgnoreCase(code == null ? "" : code.trim())
-                || (type != null && type.contains("拉丝"));
-    }
-
-    private Map<Long, Map<LocalDate, BigDecimal>> qualifiedOutputByWorkshop(
-            List<MeterTarget> targets, LocalDate from, LocalDate to) {
-        Map<Long, Map<LocalDate, BigDecimal>> index = new HashMap<>();
-        Set<Long> workshopIds = new HashSet<>();
-        for (MeterTarget target : targets) workshopIds.add(target.workshopId());
-        for (long workshopId : workshopIds) {
-            Map<LocalDate, BigDecimal> byDate = new HashMap<>();
-            for (OutputFact fact : outputs.outputFacts(workshopId, from, to)) {
-                if (!"QUALIFIED_OUTPUT".equals(fact.recordType())
-                        || fact.quantityTon() == null || fact.quantityTon().signum() <= 0) {
-                    continue;
-                }
-                byDate.merge(fact.actualDate(), fact.quantityTon(), BigDecimal::add);
-            }
-            index.put(workshopId, byDate);
-        }
-        return index;
-    }
-
-    private static LoadCurve curveFor(String energyCode) {
-        return CURVES.getOrDefault(energyCode, CURVES.get("ELECTRICITY"));
     }
 
     private static BigDecimal startingCode(String energyCode) {
         return STARTING_CODE.getOrDefault(energyCode, new BigDecimal("10000.000000"));
+    }
+
+    private static BigDecimal fallbackHourly(String energyCode) {
+        return FALLBACK_HOURLY.getOrDefault(energyCode, new BigDecimal("10"));
     }
 
     private static BigDecimal multiplier(MeterTarget target) {
@@ -289,42 +258,5 @@ public class MeterReadingGenerator {
                 ? BigDecimal.ONE : target.multiplier();
     }
 
-    private static LocalDateTime parseStart(String raw) {
-        if (raw == null || raw.isBlank()) return DEFAULT_SIM_START;
-        try {
-            return LocalDateTime.parse(raw.trim()).truncatedTo(ChronoUnit.HOURS).toLocalDate().atStartOfDay();
-        } catch (DateTimeParseException e) {
-            LOG.warn("phase2.energy.meter-reading.sim-start 无法解析为日期时间（{}），已用缺省起点 {}",
-                    raw, DEFAULT_SIM_START);
-            return DEFAULT_SIM_START;
-        }
-    }
-
-    /**
-     * 一天的负荷曲线：前缀和用于把当日总量按小时累计分配。
-     * 第 h 小时结束时的累计占比 = prefix[h+1] / total，相邻两个累计值相减就是该小时用量，
-     * 最后第 24 小时正好落在 100%，整日相加不因四舍五入丢量。
-     */
-    private static final class LoadCurve {
-        private final int[] prefix;
-        private final int total;
-
-        private LoadCurve(int[] prefix) {
-            this.prefix = prefix;
-            this.total = prefix[prefix.length - 1];
-        }
-
-        static LoadCurve of(int[] weights) {
-            int[] prefix = new int[weights.length + 1];
-            for (int i = 0; i < weights.length; i++) prefix[i + 1] = prefix[i] + weights[i];
-            return new LoadCurve(prefix);
-        }
-
-        BigDecimal consumedThrough(BigDecimal daily, int hour) {
-            if (daily.signum() == 0) return BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP);
-            int through = prefix[Math.min(Math.max(hour, 0), 24)];
-            return daily.multiply(BigDecimal.valueOf(through))
-                    .divide(BigDecimal.valueOf(total), 6, RoundingMode.HALF_UP);
-        }
-    }
+    private record Bucket(LocalDateTime at, BigDecimal consumption) {}
 }

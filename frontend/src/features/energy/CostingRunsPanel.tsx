@@ -149,7 +149,9 @@ function CurrentRunCard({current, ready, detail}: {
       </dl>
 
       <p className="en-summary-line">
-        {complete ? '' : '存在缺失项，金额仅含可追溯部分。'}
+        {complete
+          ? ''
+          : '存在缺失项，金额仅含已归集部分。'}
       </p>
 
       {detail && detail.missingItems.length > 0 && <GapList items={detail.missingItems} />}
@@ -305,7 +307,7 @@ function RecalcReceiptCard({receipt, onDismiss}: {receipt: CostRecalcReceipt; on
           <dt>上游数据版本校验</dt>
           <dd>
             {receipt.sourceRevisionChecked === false
-              ? <span className="en-missing">未做（上游无版本号）</span>
+              ? <span className="en-missing">未做（上游没有版本号）</span>
               : <span className="en-muted">本次未要求</span>}
           </dd>
         </div>
@@ -392,7 +394,7 @@ function RunLookup({current, currentReady, onChanged, showCurrent}: {
           </button>
         )}
         {currentReady && !current?.costRunId && (
-          <span className="en-hint">尚无核算记录。完成一次重算后即可查询。</span>
+          <span className="en-hint">还没有核算记录。完成一次重算后即可查询。</span>
         )}
       </div>
       )}

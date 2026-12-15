@@ -216,15 +216,15 @@ export function settlementHeadline(status: string, basis: string, hasAmount: boo
       : '本期费用已按当日合格产量分摊至各订单，并计入成本台账。';
   }
   if (status === 'PENDING_COSTING') {
-    return '用量与产量已齐备，本期费用待核算后计入成本。';
+    return '用量与产量已齐备，本期费用尚未纳入成本核算。';
   }
 
   // 没算出来：不许说「计入」，只说「还没计入」并指明去哪儿补。
   if (!hasAmount) {
     return basis === 'STOCK_COST'
-      ? '当日生产记录尚未确认，无法确定可分摊产量，本期费用暂未计入成本。'
-        + '请到「生产记录」完成称重确认，并确认当天记录。'
-      : '当日合格产量未登记，本期费用暂未分摊到任何订单。请到「生产记录」登记当日产量。';
+      ? '当日生产记录未确认，无法确定可分摊的合格产量，本期费用暂未计入任何成本。'
+        + '请在生产记录中完成称重确认，并确认当天记录。'
+      : '当日合格产量未登记，本期费用暂未分摊到任何订单。请在生产记录中登记当日产量。';
   }
 
   return basis === 'STOCK_COST'
@@ -247,7 +247,7 @@ const TODO_BY_CODE: Record<string, PendingTodo> = {
   DAY_RECORDS_UNCONFIRMED: {
     code: 'DAY_RECORDS_UNCONFIRMED',
     title: '缺失当日产量登记',
-    detail: '该日未登记称重，也未确认「当天未生产」，无法确定分摊依据。请到「生产记录」完成称重补登并确认当天记录。',
+    detail: '该日未登记称重，也未确认「当天未生产」，无法确定分摊依据。请到「生产记录」完成称重补登，并确认当天记录。',
     target: 'RECORDS',
   },
   ZERO_CONFIRMATION_MISSING: {
@@ -259,19 +259,19 @@ const TODO_BY_CODE: Record<string, PendingTodo> = {
   PRICE_MISSING: {
     code: 'PRICE_MISSING',
     title: '缺失生效单价',
-    detail: '该日无生效单价，当前暂不计算费用。请到「能源价格」补录。',
+    detail: '该日没有生效单价，费用无法计算。请到「能源价格」补录。',
     target: null,
   },
   ENERGY_PRICE_MISSING: {
     code: 'ENERGY_PRICE_MISSING',
     title: '缺失生效单价',
-    detail: '该日无生效单价，当前暂不计算费用。请到「能源价格」补录。',
+    detail: '该日没有生效单价，费用无法计算。请到「能源价格」补录。',
     target: null,
   },
   COST_RUN_MISSING: {
     code: 'COST_RUN_MISSING',
-    title: '待纳入成本核算',
-    detail: '该日用量与产量已齐备，尚未生成核算记录，费用暂未进入成本台账。',
+    title: '尚未纳入成本核算',
+    detail: '该日用量与产量已齐备，还未生成核算批次，费用暂未进入成本台账。',
     target: null,
   },
 };

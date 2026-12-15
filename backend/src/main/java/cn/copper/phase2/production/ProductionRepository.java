@@ -1004,17 +1004,17 @@ public class ProductionRepository {
                     ? " AND NOT" + unplanned : " AND" + unplanned);
         }
         if (filter.orderId() != null) {
-            // 与 source 分支一样用普通字符串拼：每段自带前导空格。
-            // 原来这里是从文本块开头直接接 "AND"，紧跟 workshop_id 之后会拼成 `?AND`，
-            // MySQL 把它当成函数名（FUNCTION ... 1AND does not exist），被映射成 503。
-            sql.append(" AND ("
-                    + " (record_type IN ('QUALIFIED_OUTPUT', 'NO_OUTPUT', 'EXECUTION')"
-                    + "  AND EXISTS (SELECT 1 FROM p2_finished_allocation fa"
-                    + "              WHERE fa.output_id = timeline.record_id AND fa.order_id = ?))"
-                    + " OR (record_type = 'ROD_HANDOVER' AND handover_order_id = ?)"
-                    + " OR (record_type = 'PLATE_INPUT' AND EXISTS ("
-                    + "       SELECT 1 FROM p2_task_order tor"
-                    + "        WHERE tor.task_id = timeline.task_id AND tor.order_id = ?)))");
+            sql.append("""
+                    AND (
+                      (record_type IN ('QUALIFIED_OUTPUT', 'NO_OUTPUT', 'EXECUTION')
+                       AND EXISTS (SELECT 1 FROM p2_finished_allocation fa
+                                   WHERE fa.output_id = timeline.record_id AND fa.order_id = ?))
+                      OR (record_type = 'ROD_HANDOVER' AND handover_order_id = ?)
+                      OR (record_type = 'PLATE_INPUT' AND EXISTS (
+                            SELECT 1 FROM p2_task_order tor
+                            WHERE tor.task_id = timeline.task_id AND tor.order_id = ?))
+                    )
+                    """);
             args.add(filter.orderId());
             args.add(filter.orderId());
             args.add(filter.orderId());

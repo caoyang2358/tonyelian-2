@@ -44,18 +44,6 @@ interface FormState {
 let uidSeed = 0;
 const nextUid = () => `p${++uidSeed}`;
 
-/**
- * 今天（本地日期，yyyy-mm-dd），给日期输入当默认值与上限。
- *
- * <p>不用 `toISOString()`：那是 UTC，东八区早上 8 点前会退回前一天。
- * 投用日期一旦落在未来，设备就成了「尚未投用」——寿命、期限都算不出来。</p>
- */
-function todayIso(): string {
-  const now = new Date();
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
-
 function newRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
@@ -88,9 +76,7 @@ function initialForm(detail: EquipmentDetail | null): FormState {
     manufacturer: profile?.manufacturer ?? '',
     factorySerialNo: profile?.factorySerialNo ?? '',
     purchasedOn: profile?.purchasedOn ?? '',
-    // 新增时投用日期默认「今天」：留空虽然合规，但录入人多半会顺手点一个日期，
-    // 默认值给到合理位置比让人从空白日历里翻更安全。已有设备必须原样带出，空就是空。
-    commissionedOn: detail ? (profile?.commissionedOn ?? '') : todayIso(),
+    commissionedOn: profile?.commissionedOn ?? '',
     expectedLifeYears: profile?.expectedLifeYears == null ? '' : String(profile.expectedLifeYears),
     warrantyExpiresOn: profile?.warrantyExpiresOn ?? '',
     parameters: (profile?.technicalParameters ?? []).map(item => ({
@@ -191,7 +177,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
           setAlert({tone: 'warn', message: cause.message,
             hints: ['这台设备在你编辑期间被他人修改过。请关闭后重新打开详情，基于最新版本再改一次。']});
         } else if (cause.code === 'IDEMPOTENCY_CONFLICT') {
-          setAlert({tone: 'error', message: cause.message, hints: ['本次内容与上一次提交的不一致，请关掉弹窗重新打开后再保存。']});
+          setAlert({tone: 'error', message: cause.message, hints: ['同一请求编号不能提交不同内容。请关掉弹窗重新打开，再提交一次。']});
         } else if (fieldCount > 0) {
           setAlert({tone: 'error', message: `有 ${fieldCount} 处内容需要修正，已在对应输入框下方标出。`});
         } else {
@@ -207,16 +193,14 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
 
   const workshops = (options?.workshops ?? []).filter(item => item.enabled);
   const processes = (options?.processes ?? []).filter(item => item.enabled && item.workshopId === form.workshopId);
-  /* 未选车间时列表必然为空，此时说「该车间暂无工序」会让人以为数据没配，先说清缺的是车间。 */
-  const processPlaceholder = form.workshopId === ''
-    ? '请先选择车间'
-    : processes.length === 0 ? '该车间暂无工序' : '未指定';
 
   return <div className="eq-overlay" role="presentation" onClick={event => { if (event.target === event.currentTarget && !submitting) onClose(); }}>
     <div className="eq-dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="eq-dialog-title">
       <div className="eq-dialog-head">
         <h2 id="eq-dialog-title">{mode === 'create' ? '新增设备档案' : '更正设备档案'}</h2>
-        {mode === 'edit' && <p>保存后将生成新版本，并记录本次变更。</p>}
+        <p>{mode === 'create'
+          ? '一次填完共享字段与扩展档案，保存后列表立即可查。'
+          : `当前版本 v${detail!.version}，保存后版本升为 v${detail!.version + 1} 并留下变更记录。`}</p>
       </div>
 
       <div className="eq-dialog-body">
@@ -262,7 +246,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
               <option value="true">已启用</option>
               <option value="false">已停用</option>
             </select>
-            <small className="eq-form-hint">启用状态用于控制是否参与业务，与管理状态相互独立。</small>
+            <small className="eq-form-hint">是否参与业务，与档案中的管理状态相互独立。</small>
           </label>
         </div>
 
@@ -284,7 +268,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
             </select>
             {errorFor('profile.managementStatus')
               ? <small className="eq-form-error">{errorFor('profile.managementStatus')}</small>
-              : <small className="eq-form-hint">请按设备当前实际情况填写；该状态不由启用状态自动推导。</small>}
+              : <small className="eq-form-hint">设备当前所处阶段，按实际核实填写，不从启用状态推定。</small>}
           </label>
           <label className="eq-form-field">
             <span>型号</span>
@@ -319,8 +303,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
           </label>
           <label className="eq-form-field">
             <span>投用日期</span>
-            <input type="date" value={form.commissionedOn} max={todayIso()} title="默认今天，不能晚于今天"
-                   onChange={event => set('commissionedOn', event.target.value)} aria-invalid={marked('profile.commissionedOn')} />
+            <input type="date" value={form.commissionedOn} onChange={event => set('commissionedOn', event.target.value)} aria-invalid={marked('profile.commissionedOn')} />
             {errorFor('profile.commissionedOn') && <small className="eq-form-error">{errorFor('profile.commissionedOn')}</small>}
           </label>
           <label className="eq-form-field">
@@ -340,7 +323,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
           <label className="eq-form-field">
             <span>所属工序</span>
             <select value={form.processId} onChange={event => set('processId', event.target.value)} aria-invalid={marked('profile.processId')} disabled={processes.length === 0}>
-              <option value="">{processPlaceholder}</option>
+              <option value="">{processes.length === 0 ? '该车间暂无工序' : '未指定'}</option>
               {processes.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
             </select>
             {errorFor('profile.processId') && <small className="eq-form-error">{errorFor('profile.processId')}</small>}
@@ -349,7 +332,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
 
         <h3 className="eq-section-title">技术参数</h3>
         <div className="eq-params-editor">
-          {form.parameters.length === 0 && <p className="eq-param-empty">暂未填写技术参数。如需记录温度、压力、转速等参数，请点击下方「添加技术参数」。</p>}
+          {form.parameters.length === 0 && <p className="eq-param-empty">还没有技术参数。需要记录温度、压力、转速时点下面的按钮添加。</p>}
           {form.parameters.map((item, index) => <div key={item.uid}>
             <div className="eq-param-row">
               <input value={item.key} onChange={event => updateParam(item.uid, {key: event.target.value})}
@@ -380,7 +363,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
             <span>操作人<em>*</em></span>
             <input value={form.operatorName} onChange={event => set('operatorName', event.target.value)} aria-invalid={marked('operatorName')} maxLength={100} />
             {errorFor('operatorName') ? <small className="eq-form-error">{errorFor('operatorName')}</small>
-              : <small className="eq-form-hint">该操作人将记入本次变更记录。</small>}
+              : <small className="eq-form-hint">会记入变更记录的经手人</small>}
           </label>
           {mode === 'edit' && <label className="eq-form-field">
             <span>更正原因<em>*</em></span>
@@ -391,6 +374,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
       </div>
 
       <div className="eq-dialog-foot">
+        <span className="eq-form-hint">请求编号 {requestId.slice(0, 8)}… · 重试不会重复写入</span>
         <span className="eq-spacer" />
         <button type="button" className="button" onClick={onClose} disabled={submitting}>取消</button>
         <button type="button" className="button" onClick={submit} disabled={submitting}>

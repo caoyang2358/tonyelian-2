@@ -110,7 +110,7 @@ test('结论句按分摊口径分岔：只有走库存成本的口径才说记�
   // 金额还没算出来（hasAmount=false）时不许说「计入」：那时页面大标题是「暂不可用」，
   // 说「暂计入某处」等于宣布一分钱都还没落的账已经进了池子。
   const noAmount = settlementHeadline('PENDING_INPUT', 'STOCK_COST', false);
-  assert.match(noAmount, /暂未计入成本/);
+  assert.match(noAmount, /暂未计入任何成本/);
   assert.doesNotMatch(noAmount, /库存公共成本/);
   // 顺带指出去哪补：光说卡住不说怎么办，业务员只能猜。
   assert.match(noAmount, /生产记录/);

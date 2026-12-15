@@ -104,98 +104,18 @@ public class CostQueryService {
 
     private static final String CODE_COST_RUN_MISSING_TEXT = "COST_RUN_MISSING";
 
-    /**
-     * 本单这次核算没有任何成本项时，说清缺的是哪一环。
-     *
-     * <p>只说「没有成本明细」等于没回答「缺什么」：未排产的去排产、排产未生产的等生产、
-     * 生产了没归属的去归属、金额未确认的去确认——每条的前置动作都不一样，混成一句
-     * 「成本待补齐」读者只能瞎猜。</p>
-     */
-    private Map<String, Object> orderCostNotCovered(CostRepository.OrderRow order) {
-        if (!order.amountConfirmed()) {
-            return CostModels.missing("ORDER_COST_NOT_COVERED",
-                    "约定金额尚未确认：这张订单建单时没有勾选金额已确认，结算金额未知，无法与成本比较得出毛利。");
-        }
-        CostRepository.OrderFacts facts = repo.orderFacts(order.orderId());
-        if (facts.plannedTasks() == 0) {
-            return CostModels.missing("ORDER_COST_NOT_COVERED",
-                    "本单尚未生成可核算的成本：还没有为它安排生产（无计划任务），因此没有领料与能源归属。"
-                            + "请先在「订单与计划」排产。");
-        }
-        if (facts.completedTasks() == 0) {
-            return CostModels.missing("ORDER_COST_NOT_COVERED",
-                    "本单尚未生成可核算的成本：已排产但生产还没有产出——计划任务还没有完成，"
-                            + "因此还没有领料与能源归属。");
-        }
-        if (facts.allocations() == 0) {
-            return CostModels.missing("ORDER_COST_NOT_COVERED",
-                    "本单尚未生成可核算的成本：产出已完成，但还没有成品归属到本单（或交付），"
-                            + "请到「生产记录」完成订单归属。");
-        }
-        return CostModels.missing("ORDER_COST_NOT_COVERED",
-                "本单尚未生成可核算的成本：虽有归属记录，但本次核算没有为它生成成本项。"
-                        + "补齐后请重新核算。");
-    }
-
     // ---------------------------------------------------------------- 账龄
 
     /**
-     * 账龄提示的中文名与「为什么因此要重算」。按业务动作命名，不用表名：
-     * 用户要看到的是「生产记录变了」「订单交付了」「电价调了」，而不是「库存流水」「能源价格」。
+     * 四类事实的中文名。前三类进「过期」判定；材料价单列在 ignored 里，
+     * 但同样要有中文名——否则页面会直接印出 MATERIAL_PRICE 这种内部枚举。
      */
-    private static final Map<String, String> KIND_LABELS = Map.ofEntries(
-            Map.entry("PRODUCTION_RECORD", "生产记录变动"),
-            Map.entry("ORDER_DELIVERY", "订单交付"),
-            Map.entry("STOCK_ADJUSTMENT", "库存手工调整"),
-            Map.entry("OPENING_STOCK", "期初库存登记"),
-            Map.entry("STOCK_OTHER", "其他库存变动"),
-            Map.entry("METER_READING", "人工抄表"),
-            Map.entry("ENERGY_PRICE", "能源价格调整"),
-            Map.entry("FINISHED_ALLOCATION", "订单归属变更"),
-            Map.entry("MATERIAL_PRICE", "材料单价调整"));
-
-    private static final Map<String, String> KIND_CAUSES = Map.ofEntries(
-            Map.entry("PRODUCTION_RECORD",
-                    "产出、投料、铜杆交接、不合格回库或生产记录更正带来了新的库存流水，成本要按这些记录重算。"),
-            Map.entry("ORDER_DELIVERY",
-                    "订单已交付出库，交付出库按新成本重算后，订单盈亏才不是旧数。"),
-            Map.entry("STOCK_ADJUSTMENT",
-                    "外购入库、其他入库或其他出库，改变了库存数量与成本。"),
-            Map.entry("OPENING_STOCK", "期初库存被登记或补录，这部分数量和成本需要计入。"),
-            Map.entry("STOCK_OTHER", "另有库存流水变动，会影响成本。"),
-            Map.entry("METER_READING", "人工抄表的实际用量会改变能源费用与分摊。"),
-            Map.entry("ENERGY_PRICE", "能源价格已调整，按该价格分摊的能源成本需要按新价重算。"),
-            Map.entry("FINISHED_ALLOCATION", "成品归属调整，决定成本落在哪张订单上，订单盈亏需要重算。"),
-            Map.entry("MATERIAL_PRICE",
-                    "材料价不参与核算，改价只影响库存价值的估值列，已核算的账不受影响。"));
-
-    /** 能源价按能源种类说人话，避免只给一个「能源价格」的笼统名字。 */
-    private static final Map<String, String> ENERGY_LABELS = Map.of(
-            "ELECTRICITY", "电价调整",
-            "WATER", "水价调整",
-            "GAS", "燃气价调整",
-            "COAL_GAS", "燃气价调整");
-
-    private static final Map<String, String> ENERGY_CAUSES = Map.of(
-            "ELECTRICITY", "电价已调整，按电量分摊的能源成本需要按新价重算。",
-            "WATER", "水价已调整，按水量分摊的能源费用需要按新价重算。",
-            "GAS", "燃气价已调整，按气量分摊的能源成本需要按新价重算。",
-            "COAL_GAS", "燃气价已调整，按气量分摊的能源成本需要按新价重算。");
-
-    private static String labelOf(String kind, String detail) {
-        if ("ENERGY_PRICE".equals(kind)) {
-            return ENERGY_LABELS.getOrDefault(detail == null ? "" : detail, "能源价格调整");
-        }
-        return KIND_LABELS.getOrDefault(kind, kind);
-    }
-
-    private static String causeOf(String kind, String detail) {
-        if ("ENERGY_PRICE".equals(kind)) {
-            return ENERGY_CAUSES.getOrDefault(detail == null ? "" : detail,
-                    "能源价格已调整，按该价格分摊的能源成本需要按新价重算。");
-        }
-        return KIND_CAUSES.getOrDefault(kind, "该项数据发生变化，会影响已核算的成本。");
-    }
+    private static final Map<String, String> KIND_LABELS = Map.of(
+            "STOCK_MOVEMENT", "库存流水",
+            "METER_READING", "抄表",
+            "ENERGY_PRICE", "能源价格",
+            "FINISHED_ALLOCATION", "订单归属",
+            "MATERIAL_PRICE", "材料单价");
 
     /**
      * 账龄：账上的结果还能不能代表库里的事实。
@@ -204,12 +124,11 @@ public class CostQueryService {
      * 改材料单价不动账（材料价不进成本流水，只乘估值列），若一并算作过期，
      * 重算完提示仍在，就成了永久误报——用户会以为重算没生效。</p>
      *
-     * <p>所以只认真正进入核算的事实：生产记录、订单交付、库存手工调整、期初、人工抄表、
-     * 能源价、订单归属。材料价单独放在 {@code ignored} 里并附原因，让「改了价但不用重算」
-     * 这件事由页面说出口，而不是留给用户猜。</p>
+     * <p>所以只认三类真正进入核算的事实：库存流水、抄表、能源价格。
+     * 材料价单独放在 {@code ignored} 里并附原因，让「改了价但不用重算」这件事
+     * 由页面说出口，而不是留给用户猜。</p>
      *
-     * <p>每条都带 {@code cause}：不仅说「哪类数据动了」，还说「为什么这会让成本变旧」。
-     * 判据用录入时刻而非业务日期，见 {@link CostRepository#staleness}。</p>
+     * <p>判据用录入时刻而非业务日期，见 {@link CostRepository#staleness}。</p>
      */
     public Map<String, Object> staleness() {
         CostRepository.RunRow run = repo.latestPublishedRun().orElse(null);
@@ -231,15 +150,13 @@ public class CostQueryService {
             if (row.count() == 0) {
                 continue;
             }
-            String cause = causeOf(row.kind(), row.detail());
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("kind", row.kind());
-            entry.put("label", labelOf(row.kind(), row.detail()));
+            entry.put("label", KIND_LABELS.getOrDefault(row.kind(), row.kind()));
             entry.put("count", row.count());
             entry.put("latestAt", row.latestAt());
-            entry.put("cause", cause);
             if ("MATERIAL_PRICE".equals(row.kind())) {
-                entry.put("reason", cause);
+                entry.put("reason", "材料价不参与核算，改价只影响库存价值的估值列，已核算的账不受影响。");
                 ignored.add(entry);
             } else {
                 changes.add(entry);
@@ -593,7 +510,6 @@ public class CostQueryService {
                 item.put("amountYuan", CostModels.money(row.amountYuan()));
                 item.put("stockCostLedgerId", row.stockCostLedgerId());
                 item.put("energyAllocationId", row.energyAllocationId());
-                item.put("allocationWorkshopId", row.allocationWorkshopId());
                 List<String> rowMissing = missingCodes(row.missingItems());
                 item.put("missingItems", rowMissing.stream().map(CostModels::missing).toList());
                 Map<String, Object> restored = restoredBySource.get(row.sourceKey());
@@ -723,26 +639,14 @@ public class CostQueryService {
         } else {
             data.put("costComposition", null);
         }
-        List<Map<String, Object>> missingItems = new ArrayList<>();
-        for (String code : missing) {
-            missingItems.add(CostModels.missing(code));
-        }
+        List<String> missingList = new ArrayList<>(missing);
         if (run == null) {
-            missingItems.add(CostModels.missing(CODE_COST_RUN_MISSING_TEXT));
+            missingList.add(CODE_COST_RUN_MISSING_TEXT);
         } else if (items.isEmpty()) {
             // 有运行但没有本单的成本项：不是「成本为零」，而是这单还没发生可核算的领料或能源归属。
-            // 光说「没有成本明细」不回答「缺什么」：未确认金额的、未排产的、已排产未生产的、
-            // 已生产未归属的，读者下一步要去做的事完全不同，这里按本单的事实说清楚。
-            missingItems.add(orderCostNotCovered(order));
+            missingList.add("ORDER_COST_NOT_COVERED");
         }
-        boolean notCoveredNotice = missingItems.stream()
-                .anyMatch(item -> "ORDER_COST_NOT_COVERED".equals(item.get("code")));
-        if (!missingItems.isEmpty() && !order.amountConfirmed() && !notCoveredNotice) {
-            // 金额未确认也会让毛利出不来；只要这一单确实被某道门拦住，就让读者看到它。
-            // 未生成成本项时，ORDER_COST_NOT_COVERED 的说明里已经先说了金额未确认，不再重复第二条。
-            missingItems.add(CostModels.missing("AMOUNT_UNCONFIRMED"));
-        }
-        data.put("missingItems", missingItems);
+        data.put("missingItems", missingList.stream().map(CostModels::missing).toList());
         data.put("recalculationPending", totalCost == null);
         // 估算毛利与列表同一套判定，不在这里重新推一遍门禁：抽屉把它当主角显示，
         // 若这里自己算一个数，就可能与列表给出不一致的结论（列表说不可展示、抽屉却给出金额）。
@@ -757,15 +661,6 @@ public class CostQueryService {
         data.put("profitDisplayable", pnl.get("profitDisplayable"));
         data.put("profitBlockedReason", pnl.get("profitBlockedReason"));
         data.put("calculationScope", "MATERIAL_AND_ENERGY_ONLY");
-        // 详情页「去生产记录补登」定位：最早一条未完成计划任务的日期与车间；没有计划时为 null。
-        // orderFacts 在只测成本项拼装的单测里可能未打桩（mock 返回 null），这里不能因此报错。
-        CostRepository.OrderFacts pendingFacts = repo.orderFacts(orderId);
-        data.put("firstPendingProductionDate",
-                pendingFacts == null || pendingFacts.firstPendingDate() == null
-                        ? null : pendingFacts.firstPendingDate().toString());
-        data.put("firstPendingWorkshopId",
-                pendingFacts == null || pendingFacts.firstPendingWorkshop() == null
-                        ? null : String.valueOf(pendingFacts.firstPendingWorkshop()));
         data.put("version", order.version());
         return data;
     }

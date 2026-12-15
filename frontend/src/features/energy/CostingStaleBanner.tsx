@@ -22,17 +22,13 @@ import './energy.css';
  * 所以这里明确说一句「不影响已核算的成本」，把这个问题当场答掉。</p>
  */
 
-/** 不同类变化的计数单位：价格按次、库存流水与归属按条。 */
+/** 不同类事实的计数单位：流水按条、调价按次。 */
 const UNIT: Record<string, string> = {
-  PRODUCTION_RECORD: '条',
-  ORDER_DELIVERY: '条',
-  STOCK_ADJUSTMENT: '条',
-  OPENING_STOCK: '条',
-  STOCK_OTHER: '条',
+  STOCK_MOVEMENT: '条',
   METER_READING: '条',
   ENERGY_PRICE: '次',
   FINISHED_ALLOCATION: '条',
-  MATERIAL_PRICE: '次',
+  MATERIAL_PRICE: '条',
 };
 
 /** `2026-12-08T16:47:41.256+08:00` → `12-08 16:47`；只到分钟，秒对判断账龄没有意义。 */
@@ -41,42 +37,10 @@ function momentOf(value: string | null): string {
   return value.slice(5, 16).replace('T', ' ');
 }
 
-/**
- * 说明行的口气：按业务动作写一句「为什么改了就要重算」。
- *
- * <p>不用后端 {@code cause} 的原句（「订单已交付出库，交付出库按新成本重算后，订单盈亏才不是旧数。」
- * 念起来绕口），一条变化给一句短话；多条时用「；」连起来，悬停仍能看后端原句。</p>
- */
-const NOTE: Record<string, string> = {
-  ORDER_DELIVERY: '交付后需重算，订单盈亏才会同步更新。',
-  PRODUCTION_RECORD: '生产记录有变动，需重算才能计入最新成本。',
-  STOCK_ADJUSTMENT: '库存有手工调整，需重算才能反映最新数量与成本。',
-  OPENING_STOCK: '期初库存有登记，需重算才能把期初成本计入。',
-  STOCK_OTHER: '库存流水有变动，需重算才能计入最新成本。',
-  METER_READING: '人工抄表改变了能源用量，需重算才能更新能源费用与分摊。',
-  ENERGY_PRICE: '能源价格有调整，需重算才能按新价更新能源成本。',
-  FINISHED_ALLOCATION: '订单归属有变更，需重算才能更新订单盈亏。',
-};
-
 function describe(change: CostStalenessChange): string {
   const unit = UNIT[change.kind] ?? '条';
-  const tail = change.latestAt ? `（最晚 ${momentOf(change.latestAt)}）` : '';
+  const tail = change.latestAt ? `，最晚 ${momentOf(change.latestAt)}` : '';
   return `${change.label} ${change.count} ${unit}${tail}`;
-}
-
-function noteOf(change: CostStalenessChange): string {
-  if (change.kind === 'ENERGY_PRICE') {
-    const label = change.label ?? '';
-    if (label.startsWith('电')) return '电价有调整，需重算才能按新价更新能源成本。';
-    if (label.startsWith('水')) return '水价有调整，需重算才能按新价更新能源费用。';
-    if (label.startsWith('燃气')) return '燃气价有调整，需重算才能按新价更新能源成本。';
-  }
-  return NOTE[change.kind] ?? change.cause ?? '';
-}
-
-/** 把多条变化并成一句「新增变化：…」。 */
-function describeChanges(changes: CostStalenessChange[]): string {
-  return changes.map(describe).join('、');
 }
 
 /**
@@ -161,8 +125,8 @@ export function CostingStaleBanner({reload}: {reload?: () => void} = {}) {
       });
       const receipt = result.data;
       setDone(receipt.status === 'COMPLETED'
-        ? `已重算，核算记录 #${receipt.costRunId} 已是最新。`
-        : `核算记录 #${receipt.costRunId} 已登记，仍有成本项待补齐。`);
+        ? `已重算，核算运行 #${receipt.costRunId} 已是最新。`
+        : `核算运行 #${receipt.costRunId} 已登记，仍有成本依据待补齐。`);
       setOpen(false);
       setWhy('');
       load();
@@ -191,50 +155,44 @@ export function CostingStaleBanner({reload}: {reload?: () => void} = {}) {
   // 账是新的，但确实改过材料价：这不是「待办」，而是一次澄清，说明为什么不用重算。
   if (!data.stale) {
     if (data.ignored.length === 0) return null;
-    // 主语已经是「材料单价」，逐项只报次数和时刻，不再重复一遍物料名。
+    // 主语已经是「材料单价」，逐项只报条数和时刻，不再重复一遍物料名。
     const changed = data.ignored.map(change => {
-      const unit = UNIT[change.kind] ?? '次';
-      const tail = change.latestAt ? `（最晚录入 ${momentOf(change.latestAt)}）` : '';
+      const unit = UNIT[change.kind] ?? '条';
+      const tail = change.latestAt ? `（最晚 ${momentOf(change.latestAt)}）` : '';
       return `${change.count} ${unit}${tail}`;
     }).join('、');
     return (
       <div className="en-notice en-stale-ignored" role="status">
         <span>
-          材料单价调整过 {changed}，不触发重算：材料价不参与成本核算，
-          只用于库存价值页的估值列，该列已按新价重算。
+          材料单价改过 {changed}，不影响已核算的成本——材料价不参与核算，
+          库存价值页的估值列已按新价重算。
         </span>
       </div>
     );
   }
 
-  const hasChanges = data.changes.length > 0;
-  // 提示语固定四行：标题、上次核算时刻、新增变化、一句话说明。说明按业务动作取一句短话
-  // （见 NOTE）：订单交付就是「交付后需重算，订单盈亏才会同步更新。」，后端原句放悬停。
-  const lastRunAt = data.costRunCompletedAt ? momentOf(data.costRunCompletedAt) : '';
-  const note = hasChanges
-    ? [...new Set(data.changes.map(noteOf).filter(Boolean))].join(' ')
-    : (data.costRunId
-      ? '上次核算尚未完成，重新核算后才能得到完整成本。'
-      : '尚未完成过核算，需先核算一次才能得到成本结果。');
-
   return (
     <section className="en-notice en-stale" role="status">
       <div className="en-stale-head">
-        <strong>账本已过期，需重新核算</strong>
+        <strong>账已过期</strong>
+        <span className="en-stale-lede">
+          {data.costRunId
+            ? `第 ${data.costRunId} 次核算完成于 ${momentOf(data.costRunCompletedAt)}`
+            : '还没有完成过核算'}
+          {data.changes.length > 0 ? '，之后新录入的事实还没计入：' : '，需要先算一次。'}
+        </span>
         {!open && (
           <button type="button" className="button button-small" onClick={openForm}>重新核算</button>
         )}
       </div>
 
-      <ul className="en-stale-list">
-        {lastRunAt && <li>上次核算：{lastRunAt}</li>}
-        {hasChanges
-          ? <li title={data.changes.map(change => change.cause ?? '').filter(Boolean).join(' ')}>
-              新增变化：{describeChanges(data.changes)}
-            </li>
-          : <li>新增变化：{data.costRunId ? '上次核算尚未完成' : '尚未完成过核算'}</li>}
-        {note && <li>说明：{note}</li>}
-      </ul>
+      {data.changes.length > 0 && (
+        <ul className="en-stale-list">
+          {data.changes.map(change => (
+            <li key={change.kind}>{describe(change)}</li>
+          ))}
+        </ul>
+      )}
 
       {open && (
         <form className="en-stale-form" onSubmit={recalc}>

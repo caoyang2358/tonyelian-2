@@ -58,30 +58,6 @@ export function groupMissingItems(items: MissingLike[]): MissingGroup[] {
 }
 
 /**
- * 缺项要不要去「生产记录」补：只有产量类缺项才指向生产记录页，能源用量缺的是表计读数，
- * 跳过去也对不上号，不给按钮免得点了没地方补。
- *
- * <p>只用 code 判断，不靠文案关键词——文案会改，code 是接口契约。</p>
- */
-export function recordsTargetOf(missing: {code: string}): boolean {
-  return missing.code === 'DAY_RECORDS_UNCONFIRMED';
-}
-
-/**
- * 一组缺项覆盖的日期里，把「还没过去的日子」挑出来当跳转目标：今天还没结束的产量本来就
- * 不计入区间统计，生产记录页也确认不了；未登记的日子才是要人去补的那几个。
- *
- * <p>没有日期时返回 null（这一组没有可落地的某一天）。</p>
- */
-export function pendingRecordDate(dates: string[], today: string): string | null {
-  if (dates.length === 0) return null;
-  // 今天还没过完：当天产量本就不计入区间统计，生产记录页也确认不了，不给跳转。
-  // 但如果整组都是今天，仍然给出今天——至少让人能去看当天记录。
-  const pending = dates.filter(date => date < today);
-  return pending[0] ?? (dates.includes(today) ? today : null);
-}
-
-/**
  * 日期组的显示文本：单日给完整日期；多日给「2026-11-12 ～ 11-20」，
  * 同年时右端省略年份，省下的横向空间留给文案。
  */

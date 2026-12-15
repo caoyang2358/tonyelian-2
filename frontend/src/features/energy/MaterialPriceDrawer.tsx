@@ -201,13 +201,13 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
             <p className="en-hint">
               价格按<strong>具体物料</strong>维护：一件物料一条价，同类型的不同规格不互相套用。
               每条价只属于它自己那件物料，不借用、不回落；没维护就是「尚未维护」，
-              上表会如实列出。
+              上面这张表会如实列出来。
             </p>
             {missing.length > 0 && (
               <p className="en-hint">
-                还有 {missing.length} 件物料未维护单价：
+                还有 {missing.length} 件物料没有自己的价：
                 {missing.map(price => materialLabel(price.materialName, price.specification)).join('、')}。
-                它们在库存页显示「未维护单价」，不参与估值。
+                它们在库存页按「未维护单价」显示，不参与估值。
               </p>
             )}
           </section>
@@ -274,7 +274,7 @@ export function MaterialPriceDrawer({asOfDate, onClose, onSaved}: {
                 <tbody>
                   {loading && !data && <tr><td className="en-empty" colSpan={6}>读取中…</td></tr>}
                   {data && data.items.length === 0 && (
-                    <tr><td className="en-empty" colSpan={6}>尚未维护物料单价。</td></tr>
+                    <tr><td className="en-empty" colSpan={6}>还没有维护过物料单价。</td></tr>
                   )}
                   {data?.items.map(item => (
                     <tr key={item.priceId} className={item.current ? undefined : 'en-row-gap'}>
