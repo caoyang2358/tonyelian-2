@@ -1,6 +1,7 @@
 package cn.copper.phase2.equipment;
 
 import cn.copper.phase2.common.BusinessException;
+import cn.copper.phase2.common.DataClock;
 import cn.copper.phase2.equipment.EquipmentModels.EquipmentProfile;
 import cn.copper.phase2.equipment.EquipmentModels.TechnicalParameter;
 import cn.copper.phase2.equipment.EquipmentWriteModels.EquipmentWriteRequest;
@@ -8,6 +9,7 @@ import cn.copper.phase2.reference.ReferenceDictionaries;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,6 +33,12 @@ public class EquipmentValidator {
     static final int PARAM_UNIT_MAX = 32;
 
     private static final Set<String> VALUE_TYPES = Set.of("STRING", "DECIMAL", "INTEGER", "BOOLEAN");
+
+    private final DataClock clock;
+
+    public EquipmentValidator(DataClock clock) {
+        this.clock = clock;
+    }
 
     public void validate(EquipmentWriteRequest request, boolean update) {
         Map<String, Object> errors = new LinkedHashMap<>();
@@ -89,6 +97,14 @@ public class EquipmentValidator {
         }
         if (profile.processId() != null && profile.processId().isBlank()) {
             errors.put("profile.processId", "工序 ID 不能是空字符串，未知请传 null。");
+        }
+        // 投用日期只能是过去或今天。写在未来等于宣告「设备尚未投用」：寿命按投用日+年限推算，
+        // 期限与质保天数都会跟着失真，而页面上看不出这是录入笔误。
+        // 质保到期日本来就可以在未来，购置日期不在本规则内，故不在此一并限制。
+        LocalDate today = clock.today();
+        if (profile.commissionedOn() != null && profile.commissionedOn().isAfter(today)) {
+            errors.put("profile.commissionedOn",
+                    "投用日期不能晚于今天（" + today + "），否则设备会被当成尚未投用。");
         }
         validateParameters(profile.technicalParameters(), errors);
     }

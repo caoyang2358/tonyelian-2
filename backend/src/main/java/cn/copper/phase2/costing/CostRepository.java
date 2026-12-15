@@ -85,8 +85,13 @@ public class CostRepository {
                          OffsetDateTime startedAt, OffsetDateTime completedAt, long version) {
     }
 
-    /** 一类「核算之后新录入的事实」：改了几条、最晚一条是什么时候录的。 */
-    public record StalenessRow(String kind, long count, OffsetDateTime latestAt) {
+    /**
+     * 一类「核算之后新录入的事实」：业务原因类别、细分（目前只有能源种类）、条数、最晚录入时刻。
+     *
+     * <p>类别按业务动作分，不按表名：生产记录、订单交付、库存手工调整等都对应用户能说出口的
+     * 一件事，页面直接用 {@code kind} 取中文原因，不会把「库存流水」这种笼统词当成原因。</p>
+     */
+    public record StalenessRow(String kind, String detail, long count, OffsetDateTime latestAt) {
     }
 
     public record LedgerRow(long stockCostLedgerId, long costRunId, long materialId, Long orderId,
@@ -106,8 +111,9 @@ public class CostRepository {
     }
 
     public record OrderItemRow(long orderCostItemId, long costRunId, long orderId, Long stockCostLedgerId,
-                              Long energyAllocationId, String itemType, String sourceKey,
-                              LocalDate businessDate, BigDecimal amountYuan, String missingItems) {
+                              Long energyAllocationId, Long allocationWorkshopId, String itemType,
+                              String sourceKey, LocalDate businessDate, BigDecimal amountYuan,
+                              String missingItems) {
     }
 
     /** 成品直接归属的有效份额；{@code effectiveTon} 已扣除释放回公共的部分。 */
@@ -154,6 +160,7 @@ public class CostRepository {
     private static final RowMapper<OrderItemRow> ORDER_ITEM = (rs, rowNum) -> new OrderItemRow(
             rs.getLong("order_cost_item_id"), rs.getLong("cost_run_id"), rs.getLong("order_id"),
             nullableLong(rs, "stock_cost_ledger_id"), nullableLong(rs, "energy_allocation_id"),
+            nullableLong(rs, "allocation_workshop_id"),
             rs.getString("item_type"), rs.getString("source_key"),
             rs.getDate("business_date").toLocalDate(), rs.getBigDecimal("amount_yuan"),
             rs.getString("missing_items"));
@@ -215,8 +222,8 @@ public class CostRepository {
             return List.of();
         }
         StringBuilder sql = new StringBuilder("""
-                SELECT output_id, material_id, task_id, production_group_key, actual_date,
-                       qualified_quantity_ton, record_type, movement_id, input_references
+                SELECT output_id, material_id, task_id, production_group_key, production_group_id,
+                       actual_date, qualified_quantity_ton, record_type, movement_id, input_references
                   FROM p2_output_record WHERE movement_id IN (
                 """);
         List<Object> args = new ArrayList<>(movementIds);
@@ -225,10 +232,15 @@ public class CostRepository {
         return jdbc.query(sql.toString(), (rs, rowNum) -> {
             Long taskId = nullableLong(rs, "task_id");
             String group = rs.getString("production_group_key");
+            Long groupId = nullableLong(rs, "production_group_id");
             LocalDate date = rs.getDate("actual_date").toLocalDate();
+            // 计划外记录只写 production_group_id（V5 归集组），旧列 production_group_key 为空；
+            // 统一折算成同一把组键，才能和同组的投料对上「一次投料、多次产出」的分摊范围。
             String groupKey = group != null && !group.isBlank()
                     ? "G:" + group
-                    : "T:" + (taskId == null ? "N" : taskId) + ":" + date;
+                    : groupId != null
+                        ? "G:ID:" + groupId
+                        : "T:" + (taskId == null ? "N" : taskId) + ":" + date;
             return new OutputRow(rs.getLong("output_id"), rs.getLong("material_id"), taskId, groupKey,
                     date, rs.getBigDecimal("qualified_quantity_ton"), rs.getString("record_type"),
                     rs.getLong("movement_id"), rodRefs(rs.getString("input_references")));
@@ -240,7 +252,8 @@ public class CostRepository {
             return List.of();
         }
         StringBuilder sql = new StringBuilder("""
-                SELECT task_id, production_group_key, actual_date, material_amount_yuan
+                SELECT task_id, production_group_key, production_group_id, actual_date,
+                       material_amount_yuan
                   FROM p2_plate_input WHERE
                 """);
         List<Object> args = new ArrayList<>();
@@ -254,7 +267,7 @@ public class CostRepository {
         }
         if (!groupKeys.isEmpty()) {
             List<String> keys = groupKeys.stream()
-                    .filter(key -> key.startsWith("G:"))
+                    .filter(key -> key.startsWith("G:") && !key.startsWith("G:ID:"))
                     .map(key -> key.substring(2))
                     .toList();
             if (!keys.isEmpty()) {
@@ -264,6 +277,17 @@ public class CostRepository {
                 clauses.add(in.toString());
                 args.addAll(keys);
             }
+            List<Long> groupIds = groupKeys.stream()
+                    .filter(key -> key.startsWith("G:ID:"))
+                    .map(key -> Long.parseLong(key.substring(5)))
+                    .toList();
+            if (!groupIds.isEmpty()) {
+                StringBuilder in = new StringBuilder("production_group_id IN (");
+                appendPlaceholders(in, groupIds.size());
+                in.append(")");
+                clauses.add(in.toString());
+                args.addAll(groupIds);
+            }
         }
         if (clauses.isEmpty()) {
             return List.of();
@@ -272,10 +296,13 @@ public class CostRepository {
         return jdbc.query(sql.toString(), (rs, rowNum) -> {
             Long taskId = nullableLong(rs, "task_id");
             String group = rs.getString("production_group_key");
+            Long groupId = nullableLong(rs, "production_group_id");
             LocalDate date = rs.getDate("actual_date").toLocalDate();
             String groupKey = group != null && !group.isBlank()
                     ? "G:" + group
-                    : "T:" + (taskId == null ? "N" : taskId) + ":" + date;
+                    : groupId != null
+                        ? "G:ID:" + groupId
+                        : "T:" + (taskId == null ? "N" : taskId) + ":" + date;
             return new PlateInputRow(taskId, groupKey, date, rs.getBigDecimal("material_amount_yuan"));
         }, args.toArray());
     }
@@ -442,44 +469,75 @@ public class CostRepository {
     }
 
     /**
-     * 账龄：最近一次核算之后，又录入了哪些会改变成本的事实。
+     * 账龄：最近一次核算之后，又发生了哪些会改变成本的数据变化。
      *
      * <p>判据是<b>录入时刻</b>（{@code recorded_at}），不是业务日期。重算覆盖的是「核算完成那一刻
      * 之前已录入的事实」，之后再录的必然不在账上——补录一笔上周的流水同样要重算，所以按业务日期
      * 比会漏掉它。</p>
      *
+     * <p><b>按业务动作分类，不按表名</b>：{@code p2_stock_movement} 里的行来自生产记录、订单交付、
+     * 手工库存调整和期初登记，笼统算成「库存流水」用户看不出是哪件事触发的。因此按 {@code source_type}
+     * 拆成 {@code PRODUCTION_RECORD / ORDER_DELIVERY / STOCK_ADJUSTMENT / OPENING_STOCK}，
+     * 认不出的来源归 {@code STOCK_OTHER}，不漏也不冒充。能源价再按 {@code energy_type} 拆开，
+     * 页面才能直说「电价调整」而不是「能源价格」；材料价仍归 {@code MATERIAL_PRICE}，由调用方
+     * 归到「不影响账」。</p>
+     *
      * <p>抄表排除 {@code SIMULATED}：演示用的模拟读数由启动补缺口逻辑持续写入，
      * 不排除就会让「账已过期」永久成立，提示当场失效。模拟读数也不是人改出来的事实。</p>
      *
-     * <p>材料价一并计数、但由调用方归类为「不影响账」：材料价不参与核算，只乘估值列。
-     * 统计出来是为了能明确告诉用户「改了价，但账不用重算」，而不是让他自己去猜。</p>
-     *
-     * <p><b>订单归属单独计一类</b>（2026-12-09）：{@code p2_finished_allocation} 由订单与计划侧
-     * （公共池交付）和生产记录侧（直产归属）写入，一行归属决定一笔成本落到哪张订单上。
-     * 它多数时候与库存流水同时产生、会被流水那一行带出来；但订单取消释放、交付拆分这些
-     * 只改归属行不补流水的动作也会出现——那时若只数流水，账龄条会沉默，
-     * 订单盈亏里就有一笔按旧归属算出来的钱。</p>
+     * <p><b>订单归属单独计一类</b>（2026-12-09）：{@code p2_finished_allocation} 决定一笔成本落到
+     * 哪张订单上，取消释放、交付拆分这些只改归属行不补流水的动作若只数流水会被漏掉。</p>
      */
     public List<StalenessRow> staleness(Timestamp since) {
         return jdbc.query("""
-                SELECT 'STOCK_MOVEMENT' AS kind, COUNT(*) AS cnt, MAX(recorded_at) AS latest
-                  FROM p2_stock_movement WHERE recorded_at > ?
+                SELECT 'PRODUCTION_RECORD' AS kind, NULL AS detail, COUNT(*) AS cnt, MAX(recorded_at) AS latest
+                  FROM p2_stock_movement
+                 WHERE recorded_at > ?
+                   AND source_type IN ('PLATE_INPUT', 'PLATE_INPUT_CORRECTION', 'ROD_HANDOVER',
+                       'ROD_HANDOVER_CORRECTION', 'ROD_OUTPUT', 'WIRE_OUTPUT', 'QUALIFIED_OUTPUT',
+                       'REJECT_RETURN', 'REJECT_CORRECTION', 'OUTPUT_CORRECTION')
                 UNION ALL
-                SELECT 'METER_READING', COUNT(*), MAX(recorded_at)
-                  FROM p2_meter_reading WHERE recorded_at > ? AND reading_source <> 'SIMULATED'
+                SELECT 'ORDER_DELIVERY', NULL, COUNT(*), MAX(recorded_at)
+                  FROM p2_stock_movement
+                 WHERE recorded_at > ? AND source_type = 'ORDER_DELIVERY'
                 UNION ALL
-                SELECT 'ENERGY_PRICE', COUNT(*), MAX(recorded_at)
-                  FROM p2_energy_price WHERE recorded_at > ?
+                SELECT 'STOCK_ADJUSTMENT', NULL, COUNT(*), MAX(recorded_at)
+                  FROM p2_stock_movement
+                 WHERE recorded_at > ? AND source_type = 'MANUAL_STOCK'
                 UNION ALL
-                SELECT 'FINISHED_ALLOCATION', COUNT(*), MAX(recorded_at)
-                  FROM p2_finished_allocation WHERE recorded_at > ?
+                SELECT 'OPENING_STOCK', NULL, COUNT(*), MAX(recorded_at)
+                  FROM p2_stock_movement
+                 WHERE recorded_at > ? AND source_type IN ('DEV_SEED', 'SEED')
                 UNION ALL
-                SELECT 'MATERIAL_PRICE', COUNT(*), MAX(recorded_at)
-                  FROM p2_material_price WHERE recorded_at > ?
+                SELECT 'STOCK_OTHER', NULL, COUNT(*), MAX(recorded_at)
+                  FROM p2_stock_movement
+                 WHERE recorded_at > ?
+                   AND (source_type IS NULL OR source_type NOT IN (
+                       'PLATE_INPUT', 'PLATE_INPUT_CORRECTION', 'ROD_HANDOVER',
+                       'ROD_HANDOVER_CORRECTION', 'ROD_OUTPUT', 'WIRE_OUTPUT', 'QUALIFIED_OUTPUT',
+                       'REJECT_RETURN', 'REJECT_CORRECTION', 'OUTPUT_CORRECTION', 'ORDER_DELIVERY',
+                       'MANUAL_STOCK', 'DEV_SEED', 'SEED'))
+                UNION ALL
+                SELECT 'METER_READING', NULL, COUNT(*), MAX(recorded_at)
+                  FROM p2_meter_reading
+                 WHERE recorded_at > ? AND reading_source <> 'SIMULATED'
+                UNION ALL
+                SELECT 'ENERGY_PRICE', energy_type, COUNT(*), MAX(recorded_at)
+                  FROM p2_energy_price
+                 WHERE recorded_at > ?
+                 GROUP BY energy_type
+                UNION ALL
+                SELECT 'FINISHED_ALLOCATION', NULL, COUNT(*), MAX(recorded_at)
+                  FROM p2_finished_allocation
+                 WHERE recorded_at > ?
+                UNION ALL
+                SELECT 'MATERIAL_PRICE', NULL, COUNT(*), MAX(recorded_at)
+                  FROM p2_material_price
+                 WHERE recorded_at > ?
                 """,
-                (rs, rowNum) -> new StalenessRow(rs.getString("kind"), rs.getLong("cnt"),
-                        offset(rs.getTimestamp("latest"))),
-                since, since, since, since, since);
+                (rs, rowNum) -> new StalenessRow(rs.getString("kind"), rs.getString("detail"),
+                        rs.getLong("cnt"), offset(rs.getTimestamp("latest"))),
+                since, since, since, since, since, since, since, since, since);
     }
 
     /**
@@ -747,11 +805,68 @@ public class CostRepository {
 
     public List<OrderItemRow> orderItems(long costRunId, long orderId) {
         return jdbc.query("""
-                SELECT order_cost_item_id, cost_run_id, order_id, stock_cost_ledger_id,
-                       energy_allocation_id, item_type, source_key, business_date, amount_yuan, missing_items
-                  FROM p2_order_cost_item WHERE cost_run_id = ? AND order_id = ?
-                 ORDER BY business_date, order_cost_item_id
+                SELECT i.order_cost_item_id, i.cost_run_id, i.order_id, i.stock_cost_ledger_id,
+                       i.energy_allocation_id, a.workshop_id AS allocation_workshop_id,
+                       i.item_type, i.source_key, i.business_date, i.amount_yuan, i.missing_items
+                  FROM p2_order_cost_item i
+                  LEFT JOIN p2_energy_allocation a
+                    ON a.energy_allocation_id = i.energy_allocation_id
+                 WHERE i.cost_run_id = ? AND i.order_id = ?
+                 ORDER BY i.business_date, i.order_cost_item_id
                 """, ORDER_ITEM, costRunId, orderId);
+    }
+
+    /**
+     * 订单成本「未生成明细」之前的一层事实：这一单有没有被排产、排产了有没有实际产出、
+     * 产出后有没有归属回来。详情页据此说清缺的是哪一环，而不是一句「没有成本明细」。
+     *
+     * @return 计划任务数（未取消）、已完成的计划任务数、本单的成品归属与交付数
+     */
+    public OrderFacts orderFacts(long orderId) {
+        long plannedTasks = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT t.task_id) FROM p2_task_order a
+                  JOIN p2_plan_task t ON t.task_id = a.task_id
+                  JOIN p2_plan p ON p.plan_id = t.plan_id
+                 WHERE a.order_id = ? AND p.status = 'ACTIVE'
+                   AND t.superseded_by_plan_id IS NULL AND t.status NOT IN ('CANCELLED')
+                """, Long.class, orderId);
+        long completedTasks = jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT t.task_id) FROM p2_task_order a
+                  JOIN p2_plan_task t ON t.task_id = a.task_id
+                  JOIN p2_plan p ON p.plan_id = t.plan_id
+                 WHERE a.order_id = ? AND p.status = 'ACTIVE'
+                   AND t.superseded_by_plan_id IS NULL AND t.status = 'COMPLETED'
+                """, Long.class, orderId);
+        long allocations = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM p2_finished_allocation
+                 WHERE order_id = ? AND allocated_quantity_ton > released_quantity_ton
+                """, Long.class, orderId);
+        long deliveries = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM p2_delivery WHERE order_id = ?
+                """, Long.class, orderId);
+        // 最早一条未完成计划任务的生产日期与车间：详情页「去生产记录补登」要落在具体某一天。
+        // 用 queryForList 取第一行：计划任务可能一条都没有，这时也不能抛异常。
+        List<Map<String, Object>> pendingRows = jdbc.queryForList("""
+                SELECT t.production_date AS production_date, t.workshop_id AS workshop_id
+                  FROM p2_task_order a
+                  JOIN p2_plan_task t ON t.task_id = a.task_id
+                  JOIN p2_plan p ON p.plan_id = t.plan_id
+                 WHERE a.order_id = ? AND p.status = 'ACTIVE'
+                   AND t.superseded_by_plan_id IS NULL AND t.status NOT IN ('CANCELLED', 'COMPLETED')
+                 ORDER BY t.production_date, t.task_id
+                 LIMIT 1
+                """, orderId);
+        Object dateValue = pendingRows.isEmpty() ? null : pendingRows.get(0).get("production_date");
+        Object workshopValue = pendingRows.isEmpty() ? null : pendingRows.get(0).get("workshop_id");
+        LocalDate firstPendingDate = dateValue instanceof java.sql.Date d ? d.toLocalDate() : null;
+        Long firstPendingWorkshop = workshopValue == null ? null : ((Number) workshopValue).longValue();
+        return new OrderFacts(plannedTasks, completedTasks, allocations, deliveries,
+                firstPendingDate, firstPendingWorkshop);
+    }
+
+    /** @see #orderFacts(long) */
+    public record OrderFacts(long plannedTasks, long completedTasks, long allocations, long deliveries,
+                             LocalDate firstPendingDate, Long firstPendingWorkshop) {
     }
 
     public List<OrderRow> orders(Long orderId, String accountingState, int limit, int offset) {

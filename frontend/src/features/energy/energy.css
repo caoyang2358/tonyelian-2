@@ -309,15 +309,18 @@ main[data-system="2"] .en-notice.en-stale {
 /* 按钮靠右：它是这一条的出口，不该夹在正文中间被当成一个词。 */
 .en-stale-head > .button { margin-left: auto; align-self: center; }
 
-.en-stale-lede { font-size: 12.5px; }
-
+/* 固定四行提示（标题 / 上次核算 / 新增变化 / 说明），不再用列表圆点：
+   每行自己带「上次核算：」这类前缀，左边再挂一个项目符号只会多一层噪声。 */
 .en-stale-list {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   margin: 0;
-  padding-left: 18px;
+  padding: 0;
   font-size: 12px;
+  list-style: none;
 }
+
+.en-stale-list li { line-height: 1.6; }
 
 .en-stale-form {
   display: grid;
@@ -698,6 +701,27 @@ main[data-system="2"] .en-notice.en-stale-ignored {
   letter-spacing: .01em;
 }
 
+/* 日期与「去补某天」同一行：日期给出是哪天，链接指出去哪儿补。 */
+.en-gap-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 产量卡上的「去生产记录补登」入口：与卡面文字同字号，不抢数字的注意力。 */
+.en-quantity-jump { margin: 6px 0 0; font-size: 12px; line-height: 1.5; }
+
+/* 区间总量标题下的一句：哪些天产量没登记、去哪儿补。紧跟区块标题，不占卡片空间。 */
+.en-total-hint {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: -4px 0 12px;
+  font-size: 12.5px;
+}
+
 .en-row-gap td { background: #fdfaf3; }
 .en-row-gap .en-gap-list { margin: 0; }
 
@@ -863,6 +887,28 @@ main[data-system="2"] .en-notice.en-stale-ignored {
 .en-sheet-meta { margin: 3px 0 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .en-sheet-body { padding: 15px 22px 24px; }
+
+/* 订单盈亏抽屉的状态行：三段并排，标签左、值右，段间用细竖线隔开。 */
+.en-order-status {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin: 0 0 12px;
+  padding: 9px 0;
+  border-top: 1px solid #e6ece3;
+  border-bottom: 1px solid #e6ece3;
+}
+
+.en-order-status > div {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.en-order-status > div + div { border-left: 1px solid #e6ece3; }
+.en-order-status dt { margin: 0; color: #8d9a93; flex: none; }
+.en-order-status dd { margin: 0; color: #2f423a; min-width: 0; overflow-wrap: anywhere; }
 
 /* 金额区：一个数是这张单的主角，字号和留白都先给它。 */
 .en-summary {
@@ -1049,6 +1095,7 @@ main[data-system="2"] .en-notice.en-stale-ignored {
 .en-sheet-row-title::after { content: '：'; color: #9aa79f; font-weight: 400; }
 
 .en-sheet-row-text { min-width: 0; color: #5a6a61; font-size: 12.5px; line-height: 1.6; }
+
 
 .en-table-statement { font-size: 12.5px; }
 .en-table-statement th { padding: 8px; background: #f8faf7; color: #8d9a93; font-size: 11px; font-weight: 500; }

@@ -39,9 +39,9 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
 export const COST_ITEM_LABELS: Record<string, string> = {
   ROD_ISSUE: '领用铜杆成本',
   WORKSHOP_ENERGY: '车间能源',
-  // 与上一行同一句法（动作 + 成本）。不用「现货库存成本」：这批铜丝是成品库存，
-  // 不是现货交易，且「现货」会让人以为可以按市价重估，实际是账面成本带入。
-  PUBLIC_FINISHED: '带入成品成本',
+  // 2026-12-15 改叫「成品成本（含材料与加工）」：原先的「带入成品成本」是内部动作口吻，
+  // 业务要看的是这笔钱是什么——成品账面成本，已含材料与加工，不是一笔额外的费。
+  PUBLIC_FINISHED: '成品成本（含材料与加工）',
 };
 
 export const PRODUCTION_RESULT_LABELS: Record<string, string> = {
@@ -75,12 +75,12 @@ export const ACCOUNTING_STATE_LABELS: Record<string, string> = {
 
 /** 估算毛利为何不可展示。后端给的是码，这里只负责翻译，不改判定。 */
 export const PROFIT_BLOCKED_LABELS: Record<string, string> = {
-  CANCELLED: '订单已取消，保留历史实际，不计列估算毛利',
-  COST_RUN_MISSING: '尚未核算：无可用核算运行',
+  CANCELLED: '订单已取消，不计算估算毛利',
+  COST_RUN_MISSING: '尚未核算',
   AMOUNT_UNCONFIRMED: '约定金额未确认',
-  COST_INCOMPLETE: '必要成本仍缺项',
-  PRODUCTION_NOT_COMPLETED: '生产尚未结束',
-  UNKNOWN: '暂不可展示',
+  COST_INCOMPLETE: '成本项待补齐',
+  PRODUCTION_NOT_COMPLETED: '待生产完成',
+  UNKNOWN: '当前暂不计算估算毛利',
 };
 
 /** 成本运行状态。NOT_RUN 是「没跑过」，不是「跑失败」。 */
@@ -223,7 +223,8 @@ const WORKSHOP_SHORT: Record<string, string> = {'1': '车间一', '2': '车间�
 export function sourceKeyText(sourceKey: string): string {
   const energy = /^ENERGY:(\d+):(\d{4}-\d{2}-\d{2}):([A-Z_]+)$/.exec(sourceKey);
   if (energy) {
-    return `${WORKSHOP_SHORT[energy[1]] ?? `车间 ${energy[1]}`} · ${energy[2]} · ${ENERGY_SHORT[energy[3]] ?? energy[3]}`;
+    // 日期已在左侧「日期」列写过，来源里不再重复一遍。
+    return `${WORKSHOP_SHORT[energy[1]] ?? `车间 ${energy[1]}`} · ${ENERGY_SHORT[energy[3]] ?? energy[3]}`;
   }
   const rodIssue = /^ROD_ISSUE:(\d+)$/.exec(sourceKey);
   if (rodIssue) return `领杆流水 #${rodIssue[1]}`;

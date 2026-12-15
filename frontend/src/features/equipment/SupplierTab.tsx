@@ -157,7 +157,7 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
     {busy && <div className="eq-loading">正在读取供应商…</div>}
 
     {!busy && rows !== null && (rows.length === 0
-      ? <p className="eq-param-empty">该设备尚未关联供应商。备件与维保来源可在此登记。</p>
+      ? <p className="eq-param-empty">该设备暂未关联供应商。请点击右上角「关联供应商」进行添加。解除关联仅取消本设备的绑定关系，不会删除供应商资料。</p>
       : <ul className="eq-supplier-list">
         {rows.map(row => <li key={row.supplierId} className="eq-supplier-item">
           <div className="eq-supplier-main">
@@ -173,7 +173,7 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
           </div>
         </li>)}
       </ul>)}
-    <p className="eq-form-hint">供应商资料由设备管理共用；解绑只断开与本设备的关系，不删除供应商记录。</p>
+    <p className="eq-form-hint">供应商资料由设备管理共用；解绑仅取消与本设备的关联，不删除供应商资料。</p>
 
     {draft && <div className="eq-overlay" role="presentation"
                  onMouseDown={event => { if (event.target === event.currentTarget && !saving) setDraft(null); }}>

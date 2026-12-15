@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
-import type { EnergyAllocationShare, EnergyWorkshopDayAllocation } from '../../lib/api';
+import type { EnergyAllocationShare, EnergyDaySource, EnergyWorkshopDayAllocation } from '../../lib/api';
 import { formatPrice } from './energyPriceFormat';
 import {
   moneyText, pendingTodo, quantityText, reconciliationGap, ruleNote, scopeLabel,
@@ -51,12 +51,14 @@ function shortenDate(iso: string | null | undefined): string | null {
   return hit ? `${hit[2]}-${hit[3]}` : null;
 }
 
-export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}: {
+export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords, onOpenOrder}: {
   workshopId: string;
   actualDate: string;
   onClose: () => void;
   /** 跳到「生产记录」并带上同一车间与实际日；不传就不显示入口，不做一个点了没反应的按钮。 */
   onOpenRecords?: (target: {workshopId: string; actualDate: string}) => void;
+  /** 点分摊到订单的订单号时，跳到订单盈亏并打开该单的测算依据。 */
+  onOpenOrder?: (orderId: string) => void;
 }) {
   const [data, setData] = useState<EnergyWorkshopDayAllocation | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,13 +95,23 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
   const gapRows = data?.reconciliation.filter(row => reconciliationGap([row])) ?? [];
   const amount = moneyText(data?.totalAmountYuan);
   const todo = pendingTodo(data?.missingItems.map(item => item.code) ?? []);
+  // 没有待办但当期还没分摊到成本（分摊为空、状态不是已分摊）：底部卡片写「当前核算尚未生成分摊行…」，
+  // 不写「本期无待处理事项」——那会和下方「核算尚未生成分摊行」的提示自相矛盾。
+  // 只有状态已分摊且无缺项时才真的无事可做。
+  const awaitingAllocation = !todo && shares.length === 0 && data?.status !== 'ALLOCATED';
   // 待办卡片只放一条主事项，其余缺项原样列在下面：合并成「数据不完整」等于把处置办法也吞掉了。
   const restTodos = (data?.missingItems ?? []).filter(item => item.code !== todo?.code);
   // 连「已确认到多少」都拿不到时，表格三行只会是「— / 无读数 / 未定价」，占半屏却零信息，退化成一话。
   // 只要有一项给得出已确认量，就得留表：那一格「已知 xxx」和单价是别处看不到的依据，
   // 换成一句话只会把「读数不齐」说成「没有读数」。
+  const allSources = data?.sources ?? [];
+  // 完整但读数为 0 的能源（如铜丝车间的煤气总表常年走 0）不进表，也不在每份份额里重复。
+  const isZeroComplete = (source: EnergyDaySource) => source.completeness === 'COMPLETE'
+    && source.consumption != null && Number(source.consumption) === 0;
+  const visibleSources = allSources.filter(source => !isZeroComplete(source));
+  const zeroOnly = allSources.length > 0 && visibleSources.length === 0;
   const hasReading = data
-    ? data.sources.some(source => quantityText(source.consumption) !== null
+    ? allSources.some(source => quantityText(source.consumption) !== null
         || quantityText(source.knownConsumption) !== null)
     : false;
 
@@ -129,13 +141,14 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                 <p className="en-summary-label">当期能源费用合计</p>
                 <p className={`en-summary-amount${amount ? '' : ' en-summary-amount-na'}`}>
                   {/* 币种符号与小一号的数字分开：¥ 跟数字同高会把整块读成「¥」开头的一串字。 */}
-                  {amount ? <><span className="en-cur">¥</span>{amount.slice(1)}</> : '暂不可用'}
+                  {amount ? <><span className="en-cur">¥</span>{amount.slice(1)}</> : '当前暂不计算'}
                 </p>
 
                 {/* 金额之下只留一句结论：为什么卡住、钱暂时记在哪。
                     原来金额旁还有一句「当日读数未齐」，与这句说的不是同一件事，且这天主因是缺称重，
                     两句并排会让人以为缺的是读数，故只保留这一句。 */}
                 <p className="en-summary-line">
+                  当前状态：{state.label}。原因：
                   {settlementHeadline(data.status, data.allocationBasis, amount != null)}
                 </p>
 
@@ -155,13 +168,17 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
               </section>
 
               <section className="en-sheet-section">
-                {hasReading ? (
+                {zeroOnly ? (
+                  <p className="en-sheet-row">
+                    <span className="en-sheet-row-title">能源消耗明细</span>
+                    <span className="en-sheet-row-text">{zeroSourcesText(allSources)}</span>
+                  </p>
+                ) : hasReading ? (
                   <details className="en-sheet-details">
                     <summary>
                       <span className="en-sheet-summary-title">能源消耗明细</span>
-                      <span className="en-sheet-summary-aside">
-                        {data.sources.length} 项{amount ? ` · 合计 ${amount}` : ''}
-                      </span>
+                      {/* 当期合计已在摘要大字里给过，这里不再抄一遍同一个数。 */}
+                      <span className="en-sheet-summary-aside">{visibleSources.length} 项</span>
                     </summary>
                     <div className="en-table-wrap">
                       <table className="en-table en-table-statement">
@@ -175,7 +192,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                           </tr>
                         </thead>
                         <tbody>
-                          {data.sources.map(source => {
+                          {visibleSources.map(source => {
                             const consumption = quantityText(source.consumption);
                             const price = source.price;
                             const priceNote = price
@@ -280,37 +297,49 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
                           </tr>
                         </thead>
                         <tbody>
-                          {shares.map(share => (
-                            <tr key={`${share.targetType}-${share.targetKey ?? share.orderId ?? 'PUBLIC'}`}>
-                              <td>
-                                {share.targetType === 'PUBLIC'
-                                  ? '尚未分到订单'
-                                  : share.targetType === 'ROD_STOCK'
-                                    ? <>入库单 #{share.targetKey}</>
-                                    : <>{share.orderNo ?? `订单 ${share.orderId}`}</>}
-                              </td>
-                              <td className="en-mono">
-                                {share.qualifiedQuantityTon
-                                  ? `${quantityText(share.qualifiedQuantityTon)} 吨`
-                                  : <span className="en-muted">—</span>}
-                              </td>
-                              <td className="en-mono">{percent(share.ratio)}</td>
-                              <td className="en-mono">
-                                {share.energies.every(item => item.allocatedConsumption === null)
-                                  ? <span className="en-muted">—</span>
-                                  : share.energies.filter(item => item.allocatedConsumption !== null).map(item => (
-                                    <span key={item.energyType} className="en-share-line">
-                                      {ENERGY_LABELS[item.energyType] ?? item.energyType}
-                                      {' '}{quantityText(item.allocatedConsumption)}
-                                      <span className="en-unit">{item.unit}</span>
-                                    </span>
-                                  ))}
-                              </td>
-                              <td className="en-mono en-col-money">
-                                {moneyText(share.amountYuan) ?? <span className="en-muted">—</span>}
-                              </td>
-                            </tr>
-                          ))}
+                          {shares.map(share => {
+                            // 分到 0 的能源（如铜丝车间的煤气）不逐份重复，只列真正有消耗的项。
+                            const lines = share.energies.filter(item =>
+                              (item.allocatedConsumption != null && Number(item.allocatedConsumption) > 0)
+                              || (item.amountYuan != null && Number(item.amountYuan) > 0));
+                            return (
+                              <tr key={`${share.targetType}-${share.targetKey ?? share.orderId ?? 'PUBLIC'}`}>
+                                <td>
+                                  {share.targetType === 'PUBLIC'
+                                    ? '尚未分到订单'
+                                    : share.targetType === 'ROD_STOCK'
+                                      ? <>入库单 #{share.targetKey}</>
+                                      : share.orderId && onOpenOrder
+                                        ? <button type="button" className="en-link"
+                                                  title="查看该订单的成本与费用"
+                                                  onClick={() => onOpenOrder(share.orderId as string)}>
+                                            {share.orderNo ?? `订单 ${share.orderId}`}
+                                          </button>
+                                        : <>{share.orderNo ?? `订单 ${share.orderId}`}</>}
+                                </td>
+                                <td className="en-mono">
+                                  {share.qualifiedQuantityTon
+                                    ? `${quantityText(share.qualifiedQuantityTon)} 吨`
+                                    : <span className="en-muted">—</span>}
+                                </td>
+                                <td className="en-mono">{percent(share.ratio)}</td>
+                                <td className="en-mono">
+                                  {lines.length === 0
+                                    ? <span className="en-muted">—</span>
+                                    : lines.map(item => (
+                                      <span key={item.energyType} className="en-share-line">
+                                        {ENERGY_LABELS[item.energyType] ?? item.energyType}
+                                        {' '}{quantityText(item.allocatedConsumption)}
+                                        <span className="en-unit">{item.unit}</span>
+                                      </span>
+                                    ))}
+                                </td>
+                                <td className="en-mono en-col-money">
+                                  {moneyText(share.amountYuan) ?? <span className="en-muted">—</span>}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -391,8 +420,13 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
 
               <section className={`en-todo${todo ? '' : ' en-todo-clear'}`}>
                 <p className="en-todo-head">
-                  <span className="en-todo-kicker">待处理</span>
-                  <span className="en-todo-title">{todo?.title ?? '本期无待处理事项'}</span>
+                  {todo && <span className="en-todo-kicker">待处理</span>}
+                  <span className="en-todo-title">
+                    {todo?.title
+                      ?? (awaitingAllocation
+                        ? '当前核算尚未生成分摊行，请确认当天生产记录后重新执行核算。'
+                        : '本期无待处理事项')}
+                  </span>
                 </p>
                 {/* 没有待办时不写「均已齐备」这类总结句：结论句已经说过费用按什么口径结清了。 */}
                 {todo && <p className="en-todo-detail">{todo.detail}</p>}
@@ -420,6 +454,17 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords}
 }
 
 /**
+ * 三类能源都完整且读数为 0 时，用一句话顶掉三行占位——
+ * 表格三行只会重复「0.000 / 完整 / ¥0.00」，没有任何可核的信息。
+ */
+function zeroSourcesText(sources: EnergyDaySource[]): string {
+  const names = sources
+    .map(source => source.energyTypeName ?? ENERGY_LABELS[source.energyType] ?? source.energyType)
+    .join('、');
+  return `${names}当天读数无变化，用量均为 0，未产生能源费用。`;
+}
+
+/**
  * 连已确认量都没有时，用一句话顶掉整张表。
  *
  * <p>三行「无读数 / 未定价 / —」占掉半个屏，读完什么都没得到；但缺的是读数还是单价必须说清，
@@ -432,10 +477,10 @@ function unpricedSourcesText(data: EnergyWorkshopDayAllocation): string {
   if (!names) return '当天没有任何能源计量。';
   const noReading = data.sources.every(source => quantityText(source.consumption) === null);
   const noPrice = data.sources.every(source => !source.price);
-  if (noReading && noPrice) return `${names}没有读数，也没有生效单价，费用无法计算。`;
-  if (noReading) return `${names}没有读数，费用无法计算。`;
-  if (noPrice) return `${names}缺生效单价，费用无法计算。`;
-  return `${names}用量已采到，费用尚未结算。`;
+  if (noReading && noPrice) return `${names}无读数且无生效单价，当前暂不计算费用。`;
+  if (noReading) return `${names}暂无读数，当前暂不计算费用。`;
+  if (noPrice) return `${names}缺生效单价，当前暂不计算费用。`;
+  return `${names}用量已采到，费用待后续结算。`;
 }
 
 /**
@@ -446,7 +491,7 @@ function unpricedSourcesText(data: EnergyWorkshopDayAllocation): string {
  */
 function noShareText(data: EnergyWorkshopDayAllocation): string {
   if (data.status !== 'NO_OUTPUT_CONFIRMED' && data.denominator.quantityTon) {
-    return '产量已登记，尚未归属到订单';
+    return '产量已登记，待归属到订单';
   }
   return '本期没有分摊记录';
 }

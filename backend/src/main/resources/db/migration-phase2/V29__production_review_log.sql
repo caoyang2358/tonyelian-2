@@ -8,8 +8,11 @@
 -- 2) changed_ton 记录与上一次核定的差额：第一次等于核定值，之后等于增减量，
 --    正好能看出重新核对把库存推动了多少。
 -- 3) 只追加不更新，核对历史不可篡改。
+--
+-- 幂等：建表用 IF NOT EXISTS；回填用 ON DUPLICATE KEY 吃掉
+-- (workshop_id, actual_date, sequence_no) 的唯一键冲突，重放不会插重复、也不会失败。
 
-CREATE TABLE p2_production_review_log (
+CREATE TABLE IF NOT EXISTS p2_production_review_log (
     review_log_id BIGINT NOT NULL AUTO_INCREMENT,
     workshop_id BIGINT NOT NULL,
     actual_date DATE NOT NULL,
@@ -47,4 +50,5 @@ SELECT s.workshop_id, s.actual_date, 1, s.confirmed_source_revision, 0,
                    AND o.review_state = 'CONFIRMED'), 0),
        s.confirmed_by, s.confirmed_at
 FROM p2_production_day_status s
-WHERE s.confirmed_source_revision IS NOT NULL AND s.confirmed_by IS NOT NULL;
+WHERE s.confirmed_source_revision IS NOT NULL AND s.confirmed_by IS NOT NULL
+ON DUPLICATE KEY UPDATE review_log_id = review_log_id;
