@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './lib/api';
 import type { Health, Overview } from './lib/api';
 import { useResource } from './lib/useResource';
@@ -39,22 +39,37 @@ function ConnectionDetails({live, ready, overview, retry}: {live: Resource<Healt
 
 export default function App() {
   const [page, setPage] = useState<Page>('equipment');
-  const [refreshToken, setRefreshToken] = useState(0);
   const overview = useResource(api.overview), live = useResource(api.live), ready = useResource(api.ready);
   const [equipmentTarget, setEquipmentTarget] = useState<string | null>(null);
+  const [recordsTarget, setRecordsTarget] = useState<{workshopId: string; actualDate: string} | null>(null);
   const navigate = (destination: Page) => {
     setEquipmentTarget(null);
+    setRecordsTarget(null);
     setPage(destination);
+  };
+  /** 统计页产量缺登记时，带同一车间同一实际日落到生产记录的「实际记录」页签。 */
+  const openRecords = (target: {workshopId: string; actualDate: string}) => {
+    setEquipmentTarget(null);
+    setRecordsTarget(target);
+    setPage('production');
   };
   const backToEquipment = () => navigate('equipment');
   const openEquipment = (equipmentId: string) => {
     setEquipmentTarget(equipmentId);
+    setRecordsTarget(null);
     setPage('equipment');
   };
   const active = navigation.find(item => item.id === page)!;
   const PageComponent = page === 'equipment' || page === 'network' || page === 'operations' ? null : pageComponents[page];
   useEffect(() => { document.title = `${active.label} · 铜冶炼二期`; }, [active.label]);
-  const retry = () => { live.reload(); ready.reload(); overview.reload(); setRefreshToken(value => value + 1); };
+  const retry = () => { live.reload(); ready.reload(); overview.reload(); };
+  // 从别的页面回到设备管理时，档案/测点/车间统计可能已被其他模块改动，进页面即对齐一次。
+  // 首次挂载不重复取数（overview 自己已经在加载）。
+  const firstRender = useRef(true);
+  useEffect(() => {
+    if (firstRender.current) { firstRender.current = false; return; }
+    if (page === 'equipment') overview.reload();
+  }, [page, overview.reload]);
   // 调试信息（数据库连接状态等）默认隐藏，加 ?debug=1 才显示——功能保留，不向普通用户展示。
   const debugMode = new URLSearchParams(window.location.search).has('debug');
   return <>
@@ -86,9 +101,11 @@ export default function App() {
         </header>
         <main data-system={active.system} id="main-content" tabIndex={-1}>
           {active.system === 2 && <PageHeading title={active.label} context="系统二 · 生产协同" description={active.description}/>}
-          {page === 'equipment' ? <EquipmentPage initialEquipmentId={equipmentTarget} overview={overview.data} refreshToken={refreshToken} onRefresh={retry}/> :
+          {page === 'equipment' ? <EquipmentPage initialEquipmentId={equipmentTarget} overview={overview.data} onStatsRefresh={overview.reload} /> :
             page === 'network' ? <NetworkPage openEquipment={openEquipment}/> :
             page === 'operations' ? <MaintenancePage/> :
+            page === 'production' ? <ProductionPage target={recordsTarget} onConsumeTarget={() => setRecordsTarget(null)}/> :
+            page === 'statistics' ? <EnergyStatisticsPage item={{...active, id: page}} back={backToEquipment} onOpenRecords={openRecords}/> :
             PageComponent && <PageComponent item={{...active, id: page}} back={backToEquipment}/>}
           {debugMode && <ConnectionDetails live={live} ready={ready} overview={overview} retry={retry}/>}
         </main>

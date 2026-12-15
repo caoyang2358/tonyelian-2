@@ -83,4 +83,46 @@ class EquipmentRepositoryTest {
         assertEquals(20, args.get(0));
         assertEquals(40L, args.get(1));
     }
+
+    @Test
+    void keywordIsSplitOnWhitespaceAndEveryTokenMustMatchNameOrCode() {
+        // 全角空格也要当分隔符：中文输入法下很容易打出全角空格
+        assertEquals(List.of("牵引", "机"), EquipmentRepository.keywordTokens("  牵引\u3000机  "));
+        assertEquals(List.of("拉丝"), EquipmentRepository.keywordTokens(" 拉丝 "));
+        assertEquals(List.of(), EquipmentRepository.keywordTokens("   "));
+        assertEquals(List.of(), EquipmentRepository.keywordTokens(null));
+
+        List<Object> args = new ArrayList<>();
+        String sql = EquipmentRepository.searchSql(new EquipmentQuery(
+                "牵引\u3000机", null, null, null, null, null, null), args);
+
+        assertEquals(4, args.size());
+        assertEquals("%牵引%", args.get(0));
+        assertEquals("%牵引%", args.get(1));
+        assertEquals("%机%", args.get(2));
+        assertEquals("%机%", args.get(3));
+        assertTrue(sql.contains("(e.equipment_code LIKE ? OR e.equipment_name LIKE ?)"));
+        assertFalse(sql.contains("%%"), "空词不能退化成「匹配全部」");
+    }
+
+    @Test
+    void keywordWildcardsAreMatchedAsPlainText() {
+        // 用户输入的 % _ \ 按字面处理，否则一个 % 就把全部设备搜出来
+        List<Object> args = new ArrayList<>();
+        EquipmentRepository.searchSql(new EquipmentQuery(
+                "100%_A\\B", null, null, null, null, null, null), args);
+
+        assertEquals("%100\\%\\_A\\\\B%", args.get(0));
+        assertEquals("%100\\%\\_A\\\\B%", args.get(1));
+    }
+
+    @Test
+    void blankKeywordAddsNoCondition() {
+        List<Object> args = new ArrayList<>();
+        String sql = EquipmentRepository.searchSql(new EquipmentQuery(
+                "   ", null, null, null, null, null, null), args);
+
+        assertFalse(sql.contains("LIKE ?"));
+        assertEquals(0, args.size());
+    }
 }

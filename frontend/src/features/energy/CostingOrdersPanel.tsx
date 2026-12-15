@@ -34,13 +34,24 @@ const ACCOUNTING_OPTIONS = [
   {code: 'INCOMPLETE', label: '存在缺失项'},
 ];
 
-export function CostingOrdersPanel() {
+export function CostingOrdersPanel({initialOrderId, onConsumeInitialOrder, onOpenDay}: {
+  /** 从总量统计的分摊明细点订单号跳过来时要直接打开的订单。 */
+  initialOrderId?: string | null;
+  onConsumeInitialOrder?: () => void;
+  /** 抽屉里点「能源分摊 #N」跳到当日结算单，带上分摊所属车间与业务日期。 */
+  onOpenDay?: (workshopId: string, actualDate: string) => void;
+} = {}) {
   const [accountingState, setAccountingState] = useState('');
   const [page, setPage] = useState(1);
   const [data, setData] = useState<CostOrderPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
+  const [detailOrderId, setDetailOrderId] = useState<string | null>(initialOrderId ?? null);
+
+  // 初始订单只消费一次，重挂载时不会再次自动弹出。
+  useEffect(() => {
+    if (initialOrderId) onConsumeInitialOrder?.();
+  }, []);
 
   const controller = useRef<AbortController | null>(null);
 
@@ -195,7 +206,8 @@ export function CostingOrdersPanel() {
       )}
 
       {detailOrderId && (
-        <OrderCostDrawer orderId={detailOrderId} onClose={() => setDetailOrderId(null)} />
+        <OrderCostDrawer orderId={detailOrderId} onClose={() => setDetailOrderId(null)}
+                         onOpenDay={onOpenDay} />
       )}
     </div>
   );
@@ -282,7 +294,11 @@ function hasComposition(value: CostComposition): boolean {
   };
 }
 
-function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => void}) {
+function OrderCostDrawer({orderId, onClose, onOpenDay}: {
+  orderId: string;
+  onClose: () => void;
+  onOpenDay?: (workshopId: string, actualDate: string) => void;
+}) {
   const [data, setData] = useState<CostOrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -319,6 +335,13 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
     ? labelOf(PROFIT_BLOCKED_LABELS, data.profitBlockedReason) : null;
   const sameAmount = data != null && data.amount.contractAmountYuan != null
     && data.amount.contractAmountYuan === data.amount.agreedAmountYuan;
+  // 金额为 0 的计费项（如铜丝车间常年不用的煤气）没有可读信息，不逐条列出也不计入笔数。
+  const shownCostItems = data
+    ? data.costItems.filter(line => !(line.amountYuan != null && Number(line.amountYuan) === 0))
+    : [];
+  // 摘要句已经写出「结算金额 − 成本合计」时，金额格再把同一个数抄一遍是重复；
+  // 只有摘要句没给这些数（不可出毛利 / 合同与约定不同）时才补信息格。
+  const showFacts = data != null && (!data.profitDisplayable || !sameAmount);
 
   // 构成几行相加与成本合计的差额：后端把「拆不出来源」的钱留在合计里、不硬摊到某一行，
   // 所以这个差可能不为 0。它必须被说出来——否则读者只看到几行加不平，会以为算错了。
@@ -385,42 +408,43 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                       : '暂不出估算毛利。')}
                 </p>
 
-                <dl className="en-summary-facts">
-                  {/* 合同金额与约定金额经常相等（约定金额就是合同金额），相等时只留一行：
-                      同一个数写两遍，读者还得先判断哪行是准的。只在下文说清用的是哪一个。 */}
-                  <div>
-                    <dt>{sameAmount ? '结算金额' : '合同金额'}</dt>
-                    <dd>{money(sameAmount ? data.amount.agreedAmountYuan : data.amount.contractAmountYuan)}</dd>
-                  </div>
-                  {!sameAmount && (
-                    <div>
-                      <dt>约定金额</dt>
-                      <dd>
-                        {money(data.amount.agreedAmountYuan)}
-                        {data.amount.confirmed
-                          ? <span className="en-scope-tag">已确认</span>
-                          : <span className="en-scope-tag en-scope-tag-warn">未确认</span>}
-                      </dd>
-                    </div>
-                  )}
-                  <div>
-                    <dt>成本合计</dt>
-                    <dd>
-                      {data.cost.totalCostAmountYuan != null
-                        ? money(data.cost.totalCostAmountYuan)
-                        : <span className="en-missing">待补充</span>}
-                    </dd>
-                  </div>
-                  {/* 原先还有一格「采用：约定金额」，回答的是「结算金额取的是哪个数」。
-                      但上格已经写过金额、有约定金额时也写了「已确认」，这一格只是把同一件事
-                      换个说法；没有约定金额时它又变成「合同金额（未填约定金额）」这种半句话。
-                      取哪个数取决于有没有约定金额，这本身就是显而易见的，撤掉。 */}
-                  {/* 「其中车间一能源」已撤（2026-12-03 评审）：它要说的是一件反直觉的事——
-                      车间一的电水气不在本单的「车间能源」里，而是摊进了铜杆、随材料成本进来。
-                      但「其中」指向不明（读者以为是成本合计里的 ¥228 单列）、铜杆已清零
-                      （说「含在铜杆成本内」让人去找铜杆）、且金额只是可追溯部分需加限定，
-                      三层解释没地方放。数据仍在接口 restoredCost 里，需要时按 K04 查。 */}
-                </dl>
+                {showFacts && (
+                  <dl className="en-summary-facts">
+                    {!sameAmount && (
+                      <div>
+                        <dt>合同金额</dt>
+                        <dd>{money(data.amount.contractAmountYuan)}</dd>
+                      </div>
+                    )}
+                    {!sameAmount && (
+                      <div>
+                        <dt>约定金额</dt>
+                        <dd>
+                          {money(data.amount.agreedAmountYuan)}
+                          {data.amount.confirmed
+                            ? <span className="en-scope-tag">已确认</span>
+                            : <span className="en-scope-tag en-scope-tag-warn">未确认</span>}
+                        </dd>
+                      </div>
+                    )}
+                    {sameAmount && !data.profitDisplayable && (
+                      <div>
+                        <dt>结算金额</dt>
+                        <dd>{money(data.amount.contractAmountYuan)}</dd>
+                      </div>
+                    )}
+                    {!data.profitDisplayable && (
+                      <div>
+                        <dt>成本合计</dt>
+                        <dd>
+                          {data.cost.totalCostAmountYuan != null
+                            ? money(data.cost.totalCostAmountYuan)
+                            : <span className="en-missing">待补充</span>}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
               </section>
 
               {/* 成本构成：与上面「成本合计」是同一笔钱的两个视角。合计回答多少，
@@ -472,7 +496,7 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                   {/* 脚注只留读者要用的计价口径。「每行都是加数」「能源不从材料成本里倒挤」
                       是这条规则当初出错的补丁说明，业务读者不需要，压成一行。 */}
                   <p className="en-sheet-foot">
-                    自产按投入材料与能源计价，外购只按采购价、不含生产能耗；人工、折旧、租金未计入。
+                    自产按投入材料与能源计价，外购只按采购价、不含生产能耗。
                   </p>
                 </section>
               )}
@@ -495,8 +519,13 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                   <p className="en-sheet-row">
                     <span className="en-sheet-row-title">成本明细</span>
                     <span className="en-sheet-row-text">
-                      本单没有可核算的领料或能源归属，因此没有成本明细。这不代表成本为零。
+                      本单还没有可核算的成本项（没有领料或能源归属）。具体缺什么见下方「缺失项」，不代表成本为零。
                     </span>
+                  </p>
+                ) : shownCostItems.length === 0 ? (
+                  <p className="en-sheet-row">
+                    <span className="en-sheet-row-title">成本明细</span>
+                    <span className="en-sheet-row-text">本单计费项金额均为 0，无实际成本。</span>
                   </p>
                 ) : (
                   // 明细默认收起：业务员要的是上面那个数；要追账的人点一下再展开。
@@ -504,7 +533,7 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                     <summary>
                       <span className="en-sheet-summary-title">成本明细</span>
                       <span className="en-sheet-summary-aside">
-                        {data.costItems.length} 笔
+                        {shownCostItems.length} 笔
                       </span>
                     </summary>
                     <div className="en-table-wrap">
@@ -516,7 +545,9 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                           </tr>
                         </thead>
                         <tbody>
-                          {data.costItems.map(line => <CostItemRow key={line.orderCostItemId} line={line} />)}
+                          {shownCostItems.map(line => (
+                            <CostItemRow key={line.orderCostItemId} line={line} onOpenDay={onOpenDay} />
+                          ))}
                         </tbody>
                       </table>
                     </div>
@@ -533,6 +564,7 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
                   <MissingList items={data.missingItems} />
                 </section>
               )}
+
             </>
           )}
         </div>
@@ -544,11 +576,14 @@ function OrderCostDrawer({orderId, onClose}: {orderId: string; onClose: () => vo
 /** 依据格的悬停说明：把「成本流水 / 能源分摊」的全称补出来，行内只留编号。 */
 function refTitle(line: CostOrderCostItem): string | undefined {
   if (line.stockCostLedgerId) return `库存成本记录 #${line.stockCostLedgerId}（成本流水抽屉可查这笔钱怎么算出来）`;
-  if (line.energyAllocationId) return `能源分摊记录 #${line.energyAllocationId}（见总量统计当日结算单）`;
+  if (line.energyAllocationId) return `能源分摊记录 #${line.energyAllocationId}（点击查看当日结算单）`;
   return undefined;
 }
 
-function CostItemRow({line}: {line: CostOrderCostItem}) {
+function CostItemRow({line, onOpenDay}: {
+  line: CostOrderCostItem;
+  onOpenDay?: (workshopId: string, actualDate: string) => void;
+}) {
   return (
     <tr className={line.missingItems.length > 0 ? 'en-row-gap' : undefined}>
       <td>{labelOf(COST_ITEM_LABELS, line.itemType)}</td>
@@ -563,7 +598,15 @@ function CostItemRow({line}: {line: CostOrderCostItem}) {
           还挤得别的格子没地方。只留编号；想知道是哪种记录，悬停看全称。 */}
       <td className="en-cost-ref" title={refTitle(line)}>
         {line.stockCostLedgerId && <span>成本流水 #{line.stockCostLedgerId}</span>}
-        {line.energyAllocationId && <span>能源分摊 #{line.energyAllocationId}</span>}
+        {line.energyAllocationId && (
+          line.allocationWorkshopId && onOpenDay
+            ? <button type="button" className="en-link"
+                      title={`${refTitle(line) ?? ''}；查看当日能源分摊明细`}
+                      onClick={() => onOpenDay(line.allocationWorkshopId as string, line.businessDate)}>
+                能源分摊 #{line.energyAllocationId}
+              </button>
+            : <span>能源分摊 #{line.energyAllocationId}</span>
+        )}
         {!line.stockCostLedgerId && !line.energyAllocationId && <span className="en-muted">无</span>}
       </td>
     </tr>
