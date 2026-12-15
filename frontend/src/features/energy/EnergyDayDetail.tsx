@@ -95,6 +95,10 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords,
   const gapRows = data?.reconciliation.filter(row => reconciliationGap([row])) ?? [];
   const amount = moneyText(data?.totalAmountYuan);
   const todo = pendingTodo(data?.missingItems.map(item => item.code) ?? []);
+  // 没有待办但当期还没分摊到成本（分摊为空、状态不是已分摊）：底部卡片写「当前核算尚未生成分摊行…」，
+  // 不写「本期无待处理事项」——那会和下方「核算尚未生成分摊行」的提示自相矛盾。
+  // 只有状态已分摊且无缺项时才真的无事可做。
+  const awaitingAllocation = !todo && shares.length === 0 && data?.status !== 'ALLOCATED';
   // 待办卡片只放一条主事项，其余缺项原样列在下面：合并成「数据不完整」等于把处置办法也吞掉了。
   const restTodos = (data?.missingItems ?? []).filter(item => item.code !== todo?.code);
   // 连「已确认到多少」都拿不到时，表格三行只会是「— / 无读数 / 未定价」，占半屏却零信息，退化成一话。
@@ -144,6 +148,7 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords,
                     原来金额旁还有一句「当日读数未齐」，与这句说的不是同一件事，且这天主因是缺称重，
                     两句并排会让人以为缺的是读数，故只保留这一句。 */}
                 <p className="en-summary-line">
+                  当前状态：{state.label}。原因：
                   {settlementHeadline(data.status, data.allocationBasis, amount != null)}
                 </p>
 
@@ -415,8 +420,13 @@ export function EnergyDayDetail({workshopId, actualDate, onClose, onOpenRecords,
 
               <section className={`en-todo${todo ? '' : ' en-todo-clear'}`}>
                 <p className="en-todo-head">
-                  <span className="en-todo-kicker">待处理</span>
-                  <span className="en-todo-title">{todo?.title ?? '本期无待处理事项'}</span>
+                  {todo && <span className="en-todo-kicker">待处理</span>}
+                  <span className="en-todo-title">
+                    {todo?.title
+                      ?? (awaitingAllocation
+                        ? '当前核算尚未生成分摊行，请确认当天生产记录后重新执行核算。'
+                        : '本期无待处理事项')}
+                  </span>
                 </p>
                 {/* 没有待办时不写「均已齐备」这类总结句：结论句已经说过费用按什么口径结清了。 */}
                 {todo && <p className="en-todo-detail">{todo.detail}</p>}
