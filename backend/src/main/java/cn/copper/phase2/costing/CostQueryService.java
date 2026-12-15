@@ -757,6 +757,15 @@ public class CostQueryService {
         data.put("profitDisplayable", pnl.get("profitDisplayable"));
         data.put("profitBlockedReason", pnl.get("profitBlockedReason"));
         data.put("calculationScope", "MATERIAL_AND_ENERGY_ONLY");
+        // 详情页「去生产记录补登」定位：最早一条未完成计划任务的日期与车间；没有计划时为 null。
+        // orderFacts 在只测成本项拼装的单测里可能未打桩（mock 返回 null），这里不能因此报错。
+        CostRepository.OrderFacts pendingFacts = repo.orderFacts(orderId);
+        data.put("firstPendingProductionDate",
+                pendingFacts == null || pendingFacts.firstPendingDate() == null
+                        ? null : pendingFacts.firstPendingDate().toString());
+        data.put("firstPendingWorkshopId",
+                pendingFacts == null || pendingFacts.firstPendingWorkshop() == null
+                        ? null : String.valueOf(pendingFacts.firstPendingWorkshop()));
         data.put("version", order.version());
         return data;
     }

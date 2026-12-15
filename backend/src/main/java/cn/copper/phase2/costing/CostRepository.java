@@ -844,11 +844,29 @@ public class CostRepository {
         long deliveries = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM p2_delivery WHERE order_id = ?
                 """, Long.class, orderId);
-        return new OrderFacts(plannedTasks, completedTasks, allocations, deliveries);
+        // 最早一条未完成计划任务的生产日期与车间：详情页「去生产记录补登」要落在具体某一天。
+        // 用 queryForList 取第一行：计划任务可能一条都没有，这时也不能抛异常。
+        List<Map<String, Object>> pendingRows = jdbc.queryForList("""
+                SELECT t.production_date AS production_date, t.workshop_id AS workshop_id
+                  FROM p2_task_order a
+                  JOIN p2_plan_task t ON t.task_id = a.task_id
+                  JOIN p2_plan p ON p.plan_id = t.plan_id
+                 WHERE a.order_id = ? AND p.status = 'ACTIVE'
+                   AND t.superseded_by_plan_id IS NULL AND t.status NOT IN ('CANCELLED', 'COMPLETED')
+                 ORDER BY t.production_date, t.task_id
+                 LIMIT 1
+                """, orderId);
+        Object dateValue = pendingRows.isEmpty() ? null : pendingRows.get(0).get("production_date");
+        Object workshopValue = pendingRows.isEmpty() ? null : pendingRows.get(0).get("workshop_id");
+        LocalDate firstPendingDate = dateValue instanceof java.sql.Date d ? d.toLocalDate() : null;
+        Long firstPendingWorkshop = workshopValue == null ? null : ((Number) workshopValue).longValue();
+        return new OrderFacts(plannedTasks, completedTasks, allocations, deliveries,
+                firstPendingDate, firstPendingWorkshop);
     }
 
     /** @see #orderFacts(long) */
-    public record OrderFacts(long plannedTasks, long completedTasks, long allocations, long deliveries) {
+    public record OrderFacts(long plannedTasks, long completedTasks, long allocations, long deliveries,
+                             LocalDate firstPendingDate, Long firstPendingWorkshop) {
     }
 
     public List<OrderRow> orders(Long orderId, String accountingState, int limit, int offset) {

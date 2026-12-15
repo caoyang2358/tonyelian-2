@@ -2044,6 +2044,9 @@ export interface CostOrderDetail {  orderId: string;
     applicableAmountYuan: string | null;
   };
   cost: {knownCostAmountYuan: string | null; totalCostAmountYuan: string | null; costRunId: string | null};
+  /** 最早一条未完成计划任务的生产日期与车间，供「去生产记录补登」定位；没有计划时为 null。 */
+  firstPendingProductionDate: string | null;
+  firstPendingWorkshopId: string | null;
   costItems: CostOrderCostItem[];
   /**
    * 整单「其中：车间一能源」。与 costItems 同级，不进 cost 合计、也不进 missingItems：
@@ -2643,6 +2646,9 @@ export function mapCostOrderDetail(value: unknown): CostOrderDetail {
       totalCostAmountYuan: nullableStr(cost.totalCostAmountYuan, '完整成本'),
       costRunId: cost.costRunId == null ? null : id(cost.costRunId, '核算运行ID'),
     },
+    firstPendingProductionDate: nullableStr(data.firstPendingProductionDate, '最早未完成计划日期'),
+    firstPendingWorkshopId: data.firstPendingWorkshopId == null
+      ? null : id(data.firstPendingWorkshopId, '最早未完成计划车间'),
     costItems: data.costItems.map((entry: unknown) => {
       const row = record(entry, '订单计费项');
       return {
