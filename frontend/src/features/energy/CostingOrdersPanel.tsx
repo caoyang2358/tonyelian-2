@@ -4,9 +4,9 @@ import type {
   CostComposition, CostOrderCostItem, CostOrderDetail, CostOrderItem, CostOrderPage, CostMissingItem,
 } from '../../lib/api';
 import {
-  ACCOUNTING_STATE_LABELS, COST_ITEM_LABELS, DELIVERY_RESULT_LABELS,
+  ACCOUNTING_STATE_LABELS, COST_ITEM_LABELS, COST_MISSING_LABELS, DELIVERY_RESULT_LABELS,
   PRODUCTION_RESULT_LABELS, PROFIT_BLOCKED_LABELS,
-  labelOf, missingText, money, profitText, profitTone, sourceKeyText, ton,
+  labelOf, money, profitText, profitTone, sourceKeyText, ton,
 } from './costingFormat';
 import './costing.css';
 import './energy.css';
@@ -363,6 +363,26 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
     ? Number(data.cost.totalCostAmountYuan) - Number(data.costComposition.totalYuan ?? 0)
     : 0;
 
+  // 估算毛利暂不可计算时，用一句短话把卡在哪说清：金额 / 成本各缺什么。
+  // 后端 blockedReason 是长句（「约定金额未确认」…），这里只拼关键因子，不照搬。
+  const profitReasonPieces: string[] = [];
+  if (data) {
+    if (data.profitBlockedReason === 'AMOUNT_UNCONFIRMED') profitReasonPieces.push('约定金额未确认');
+    if (data.profitBlockedReason === 'COST_INCOMPLETE'
+      || data.costItems.length === 0
+      || data.cost.totalCostAmountYuan == null) {
+      profitReasonPieces.push('成本项待补齐');
+    }
+  }
+  const profitReason = profitReasonPieces.join('，');
+
+  // 缺失项区用短名 + 一句结论，不再把后端长句原样铺在底部（「约定金额尚未确认」那里
+  // 会重复解释一遍）。短名表里没有的 code 回退用后端 message 的首句。
+  const missingBrief = (item: CostMissingItem): string =>
+    item.code === 'ORDER_COST_NOT_COVERED'
+      ? (data?.profitBlockedReason === 'AMOUNT_UNCONFIRMED' ? '约定金额尚未确认' : '尚未生成成本项')
+      : (COST_MISSING_LABELS[item.code] ?? (item.message?.split('。')[0] ?? item.message ?? ''));
+
   return (
     <div className="en-drawer-mask" onClick={onClose} role="presentation">
       <aside className="en-drawer en-sheet en-order-sheet" onClick={event => event.stopPropagation()}
@@ -406,12 +426,6 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
               {data.cancelled && (
                 <p className="en-notice">订单已取消：已发生的成本照常保留，但不再计算估算毛利。</p>
               )}
-              {data.recalculationPending && (
-                <p className="en-notice">
-                  成本依据不全，下面只是目前能归集的部分。补齐后重新核算，才能给出估算毛利。
-                </p>
-              )}
-
               {/* 主角是估算毛利：一个数占满视觉重量，下面一句结论说清它是拿哪两个数减出来的。
                   金额与成本不再各占一节——它们是这句话的两个操作数，拆成两块读者得自己拼。 */}
               <section className="en-summary">
@@ -425,7 +439,8 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                       : '暂不可用')
                     : (data.profitBlockedReason === 'PRODUCTION_NOT_COMPLETED'
                       ? '待生产完成后计算'
-                      : '暂不可用')}
+                      : (data.profitBlockedReason === 'COST_INCOMPLETE' ? '待成本补齐'
+                        : (profitReason ? '暂不可计算' : '暂不可用')))}
                 </p>
 
                 <p className="en-summary-line">
@@ -438,7 +453,11 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                         {'。人工、折旧、租金未计入，不是净利润。'}</>
                     : (data.profitBlockedReason === 'PRODUCTION_NOT_COMPLETED'
                       ? '该订单尚未生产结束，暂不计算估算毛利。'
-                      : (blockedReason ? `暂不出估算毛利：${blockedReason}。` : '暂不出估算毛利。'))}
+                      : (data.profitBlockedReason === 'COST_INCOMPLETE'
+                        ? '成本项尚未补齐，暂不可计算估算毛利。'
+                        : (profitReason
+                          ? `原因：${profitReason}`
+                          : (blockedReason ? `暂不可计算：${blockedReason}。` : '暂不可计算。'))))}
                 </p>
 
                 {showFacts && (
@@ -551,7 +570,7 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                   <p className="en-sheet-row">
                     <span className="en-sheet-row-title">成本明细</span>
                     <span className="en-sheet-row-text">
-                      本单还没有可核算的成本项（没有领料或能源归属）。具体缺什么见下方「缺失项」，不代表成本为零。
+                      当前无可核算成本项。已排产但尚未形成产出、领料或能源归属。
                     </span>
                   </p>
                 ) : shownCostItems.length === 0 ? (
@@ -591,9 +610,11 @@ function OrderCostDrawer({orderId, onClose, onOpenDay}: {
                 <section className="en-sheet-section">
                   <p className="en-sheet-row">
                     <span className="en-sheet-row-title">缺失项</span>
-                    <span className="en-sheet-row-text">共 {data.missingItems.length} 条，补齐后需重新核算。</span>
+                    <span className="en-sheet-row-text">
+                      缺失 {data.missingItems.length} 项：{data.missingItems.map(missingBrief).join('；')}；
+                      确认并补齐成本后重新核算。
+                    </span>
                   </p>
-                  <MissingList items={data.missingItems} />
                 </section>
               )}
 
@@ -645,14 +666,3 @@ function CostItemRow({line, onOpenDay}: {
   );
 }
 
-function MissingList({items}: {items: CostMissingItem[]}) {
-  return (
-    <ul className="en-gap-list en-cost-missing">
-      {items.map((item, index) => (
-        <li key={`${item.code}-${index}`}>
-          <span title={item.code}>{missingText(item.code, item.message)}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
