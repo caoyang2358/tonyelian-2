@@ -24,14 +24,18 @@ const RECORD_QUICK_RANGES: {key: string; label: string; from: (today: string) =>
   {key: 'last30', label: '近 30 天', from: date => shiftDate(date, -29), to: date => date},
 ];
 
-export function RecordsTab() {
-  const [actualFrom, setActualFrom] = useState(defaultFrom);
-  const [actualTo, setActualTo] = useState(defaultTo);
-  const [workshopId, setWorkshopId] = useState('');
+export function RecordsTab({initialTarget}: {
+  /** 从统计页「去生产记录补登」带进来的车间与日期：直接筛到那一天并打开核对面板。 */
+  initialTarget?: {workshopId: string; actualDate: string} | null;
+} = {}) {
+  const [actualFrom, setActualFrom] = useState(() => initialTarget?.actualDate ?? defaultFrom());
+  const [actualTo, setActualTo] = useState(() => initialTarget?.actualDate ?? defaultTo());
+  const [workshopId, setWorkshopId] = useState(initialTarget?.workshopId ?? '');
+  // 带目标进页面时核对面板直接打开；日期筛选已对齐到那一天，再切日期会让人多一步。
+  const [dayCheckOpen, setDayCheckOpen] = useState(initialTarget != null);
   const [recordType, setRecordType] = useState('');
   const [source, setSource] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [dayCheckOpen, setDayCheckOpen] = useState(false);
   const [feedback, setFeedback] = useState<SaveFeedback | null>(null);
   const [page, setPage] = useState(1);
   const pageSize = 20;

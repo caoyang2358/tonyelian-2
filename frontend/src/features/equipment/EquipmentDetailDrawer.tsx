@@ -7,6 +7,7 @@ import { ContractTab } from './ContractTab';
 import { AttachmentTab } from './AttachmentTab';
 import { SensorsTab } from './SensorsTab';
 import { FIELD_LABELS, isPlaceholderPerson } from './fieldLabels';
+import { dueClass, dueHint } from './maintenanceDue';
 import './equipment.css';
 
 /** 与新增/编辑弹窗共用同一个记住的操作人，避免两处显示不一致。 */
@@ -99,7 +100,28 @@ function ProfileTab({detail, options}: {detail: EquipmentDetail; options: Refere
         <Field label="预计使用年限" value={profile.expectedLifeYears == null ? null : `${profile.expectedLifeYears} 年`} unknown={profile.expectedLifeYears == null} />
         <Field label="购置日期" value={profile.purchasedOn} unknown={!profile.purchasedOn} />
         <Field label="投用日期" value={profile.commissionedOn} unknown={!profile.commissionedOn} />
-        <Field label="质保到期日" value={profile.warrantyExpiresOn} unknown={!profile.warrantyExpiresOn} />
+        <div className="eq-field">
+          <dt>质保到期日</dt>
+          <dd className={profile.warrantyExpiresOn ? undefined : 'eq-unknown'}>
+            <span className="eq-due-cell">
+              <span className="eq-due-date">{profile.warrantyExpiresOn ?? '期限未填'}</span>
+              {profile.warrantyExpiresOn && <span className={`eq-due-hint ${dueClass(detail.warrantyExpiryState)}`}>
+                {dueHint(detail.warrantyRemainingDays)}
+              </span>}
+            </span>
+          </dd>
+        </div>
+        <div className="eq-field">
+          <dt>维保到期</dt>
+          <dd className={detail.maintenanceDueDate ? undefined : 'eq-unknown'}>
+            <span className="eq-due-cell">
+              <span className="eq-due-date">{detail.maintenanceDueDate ?? '期限未填'}</span>
+              {detail.maintenanceDueDate && <span className={`eq-due-hint ${dueClass(detail.maintenanceExpiryState)}`}>
+                {dueHint(detail.maintenanceRemainingDays)}
+              </span>}
+            </span>
+          </dd>
+        </div>
         <Field label="所属工序" value={processName} unknown={!processName} />
       </dl>
     </section>
@@ -202,9 +224,11 @@ export interface DrawerProps {
   onEdit: (detail: EquipmentDetail) => void;
   /** 删除成功后通知列表：关闭抽屉、刷新数据并提示结果。 */
   onDeleted: (detail: EquipmentDetail) => void;
+  /** 测点增删会改变页首「关联测点」统计，留给外层同步 overview。 */
+  onSensorsChanged?: () => void;
 }
 
-export function EquipmentDetailDrawer({inline = false, equipmentId, options, refreshToken, onClose, onEdit, onDeleted}: DrawerProps) {
+export function EquipmentDetailDrawer({inline = false, equipmentId, options, refreshToken, onClose, onEdit, onDeleted, onSensorsChanged}: DrawerProps) {
   const [detail, setDetail] = useState<EquipmentDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -321,7 +345,7 @@ export function EquipmentDetailDrawer({inline = false, equipmentId, options, ref
         {!loading && !error && detail && (tab === 'profile'
           ? <ProfileTab detail={detail} options={options} />
           : tab === 'sensors'
-            ? <SensorsTab equipmentId={equipmentId} refreshToken={refreshToken} />
+            ? <SensorsTab equipmentId={equipmentId} refreshToken={refreshToken} onChanged={onSensorsChanged} />
             : tab === 'suppliers'
               ? <SupplierTab equipmentId={equipmentId} refreshToken={refreshToken} />
               : tab === 'contracts'

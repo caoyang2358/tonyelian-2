@@ -138,8 +138,25 @@ class CostQueryServiceTest {
 
     private static CostRepository.OrderItemRow item(long id, String type, String sourceKey,
                                                     String amount, String missingItems) {
-        return new CostRepository.OrderItemRow(id, RUN_ID, ORDER_ID, null, null, type, sourceKey,
+        return new CostRepository.OrderItemRow(id, RUN_ID, ORDER_ID, null, null, null, type, sourceKey,
                 LocalDate.of(2026, 11, 19), amount == null ? null : new BigDecimal(amount), missingItems);
+    }
+
+    @Test
+    @DisplayName("订单能源成本项带上分摊所属车间，供页面从依据跳到当日结算单")
+    @SuppressWarnings("unchecked")
+    void energyItemCarriesAllocationWorkshop() {
+        CostQueryService service = detailService("{}", List.of(
+                new CostRepository.OrderItemRow(1L, RUN_ID, ORDER_ID, null, 383L, 2L,
+                        CostModels.ITEM_WORKSHOP_ENERGY, "ENERGY:2:2026-11-19:ELECTRICITY",
+                        LocalDate.of(2026, 11, 19), new BigDecimal("240.00"), "[]")));
+
+        Map<String, Object> detail = service.orderDetail(ORDER_ID);
+        List<Map<String, Object>> items = (List<Map<String, Object>>) detail.get("costItems");
+
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).get("energyAllocationId")).isEqualTo(383L);
+        assertThat(items.get(0).get("allocationWorkshopId")).isEqualTo(2L);
     }
 
     private static final String ORIGIN_SNAPSHOT = """
@@ -186,6 +203,87 @@ class CostQueryServiceTest {
         // 拆不出来源的那 1,000 留在成本合计里，构成只列能拆开的——差额由页面说出来，不倒挤。
         assertThat(composition.get("totalYuan")).isEqualTo("189680.00");
         assertThat(cost.get("totalCostAmountYuan")).isEqualTo("190680.00");
+    }
+
+    // ---------------------------------------------------------------- K04 未生成成本明细的原因
+
+    /** 详情里「没有成本项」时，缺失项要说清缺的是哪一环，而不是一句通用话。 */
+    @SuppressWarnings("unchecked")
+    private static String notCoveredMessage(boolean amountConfirmed, long planned, long completed, long allocations) {
+        CostRepository repo = mock(CostRepository.class);
+        CostRepository.RunRow run = new CostRepository.RunRow(RUN_ID, null, "COMPLETED",
+                "MANUAL_RECALCULATION", CostModels.RULE_VERSION, "{}", "{}", "[]",
+                "联调补算", "E03联调", OffsetDateTime.now(), OffsetDateTime.now(),
+                OffsetDateTime.now(), 1L);
+        when(repo.latestPublishedRun()).thenReturn(Optional.of(run));
+        when(repo.order(ORDER_ID)).thenReturn(Optional.of(new CostRepository.OrderRow(
+                ORDER_ID, "DEMO-R-9301", "联调客户", 2L, new BigDecimal("10.000"), DUE,
+                new BigDecimal("1000000.00"), new BigDecimal("1000000.00"), amountConfirmed,
+                "PENDING", "PENDING", "PENDING", null, null, 3L)));
+        when(repo.orderItems(RUN_ID, ORDER_ID)).thenReturn(List.of());
+        when(repo.ordersWithUncoveredDirectOutput(RUN_ID, List.of())).thenReturn(Set.of());
+        when(repo.orderFacts(ORDER_ID)).thenReturn(new CostRepository.OrderFacts(planned, completed, allocations, 0, null, null));
+        DataClock clock = mock(DataClock.class);
+        when(clock.today()).thenReturn(LocalDate.of(2026, 12, 6));
+        Map<String, Object> detail = new CostQueryService(repo, mock(MaterialPriceService.class), clock)
+                .orderDetail(ORDER_ID);
+        List<Map<String, Object>> missing = (List<Map<String, Object>>) detail.get("missingItems");
+        return missing.stream().filter(m -> "ORDER_COST_NOT_COVERED".equals(m.get("code")))
+                .map(m -> String.valueOf(m.get("message"))).findFirst().orElse(null);
+    }
+
+    @Test
+    @DisplayName("未生成成本明细：未排产时说还没安排生产，并指到订单与计划排产")
+    void notCoveredWithoutPlanSaysNotScheduled() {
+        String message = notCoveredMessage(true, 0, 0, 0);
+        assertThat(message).contains("还没有为它安排生产").contains("排产");
+    }
+
+    @Test
+    @DisplayName("未生成成本明细：已排产但没生产完时说生产还没产出")
+    void notCoveredPlannedNotCompletedSaysNotProduced() {
+        String message = notCoveredMessage(true, 2, 0, 0);
+        assertThat(message).contains("已排产").contains("生产还没有产出");
+    }
+
+    @Test
+    @DisplayName("未生成成本明细：生产完成但没归属时指到生产记录完成归属")
+    void notCoveredCompletedWithoutAllocationSaysNotAttributed() {
+        String message = notCoveredMessage(true, 2, 2, 0);
+        assertThat(message).contains("产出已完成").contains("归属");
+    }
+
+    @Test
+    @DisplayName("未生成成本明细：金额未确认时先说金额，且不再追加一条重复的 AMOUNT_UNCONFIRMED")
+    @SuppressWarnings("unchecked")
+    void notCoveredWithUnconfirmedAmountLeadsWithAmount() {
+        String message = notCoveredMessage(false, 0, 0, 0);
+        assertThat(message).contains("约定金额尚未确认");
+    }
+
+    @Test
+    @DisplayName("未生成成本明细且金额未确认：缺失项只有一条，不重复报金额未确认")
+    @SuppressWarnings("unchecked")
+    void notCoveredWithUnconfirmedAmountDoesNotDuplicate() {
+        CostRepository repo = mock(CostRepository.class);
+        CostRepository.RunRow run = new CostRepository.RunRow(RUN_ID, null, "COMPLETED",
+                "MANUAL_RECALCULATION", CostModels.RULE_VERSION, "{}", "{}", "[]",
+                "联调补算", "E03联调", OffsetDateTime.now(), OffsetDateTime.now(),
+                OffsetDateTime.now(), 1L);
+        when(repo.latestPublishedRun()).thenReturn(Optional.of(run));
+        when(repo.order(ORDER_ID)).thenReturn(Optional.of(new CostRepository.OrderRow(
+                ORDER_ID, "DEMO-R-9301", "联调客户", 2L, new BigDecimal("10.000"), DUE,
+                new BigDecimal("1000000.00"), new BigDecimal("1000000.00"), false,
+                "PENDING", "PENDING", "PENDING", null, null, 3L)));
+        when(repo.orderItems(RUN_ID, ORDER_ID)).thenReturn(List.of());
+        when(repo.ordersWithUncoveredDirectOutput(RUN_ID, List.of())).thenReturn(Set.of());
+        when(repo.orderFacts(ORDER_ID)).thenReturn(new CostRepository.OrderFacts(0, 0, 0, 0, null, null));
+        DataClock clock = mock(DataClock.class);
+        when(clock.today()).thenReturn(LocalDate.of(2026, 12, 6));
+        List<Map<String, Object>> missing = (List<Map<String, Object>>) new CostQueryService(repo,
+                mock(MaterialPriceService.class), clock).orderDetail(ORDER_ID).get("missingItems");
+        assertThat(missing).extracting(entry -> entry.get("code"))
+                .containsExactly("ORDER_COST_NOT_COVERED");
     }
 
     // ---------------------------------------------------------------- K08 能源去向

@@ -39,7 +39,13 @@ export interface DeletionBlocker { type: string; count: number; message: string 
 export interface EquipmentDetail {
   id: string; code: string; name: string; workshopId: string; workshopName: string;
   responsiblePerson: string | null; enabled: boolean; profile: EquipmentProfile;
-  version: number; missingFields: string[]; deletion: { allowed: boolean; blockers: DeletionBlocker[] };
+  version: number;
+  /** 维保到期三项与列表「维保到期」列同源：最近一份合同的结束日，无合同时为 null / MISSING_DATA。 */
+  maintenanceDueDate: string | null; maintenanceRemainingDays: number | null;
+  maintenanceExpiryState: string;
+  /** 质保到期剩余天数与状态：取档案里的 warrantyExpiresOn，与期限看板 WARRANTY 行同口径。 */
+  warrantyRemainingDays: number | null; warrantyExpiryState: string;
+  missingFields: string[]; deletion: { allowed: boolean; blockers: DeletionBlocker[] };
 }
 export interface ChangeLogItem {
   id: string; operation: string; before: unknown; after: unknown;
@@ -216,6 +222,11 @@ export function mapEquipmentDetail(value: unknown): EquipmentDetail {
     workshopId: id(d.workshopId, '车间ID'), workshopName: str(d.workshopName, '车间名称'),
     responsiblePerson: optional(d.responsiblePerson, '责任人'), enabled: boolean(d.enabled, '设备启用状态'),
     profile: mapEquipmentProfile(d.profile), version: integer(d.version, '设备版本'),
+    maintenanceDueDate: optional(d.maintenanceDueDate, '维保到期日'),
+    maintenanceRemainingDays: wholeNumber(d.maintenanceRemainingDays, '维保剩余天数'),
+    maintenanceExpiryState: optional(d.maintenanceExpiryState, '维保到期状态') ?? 'MISSING_DATA',
+    warrantyRemainingDays: wholeNumber(d.warrantyRemainingDays, '质保剩余天数'),
+    warrantyExpiryState: optional(d.warrantyExpiryState, '质保到期状态') ?? 'MISSING_DATA',
     missingFields: missing.map((item: unknown) => str(item, '缺失字段名')),
     deletion: {
       allowed: deletion.allowed === true,
@@ -1998,6 +2009,8 @@ export interface CostOrderCostItem {
   amountYuan: string | null;
   stockCostLedgerId: string | null;
   energyAllocationId: string | null;
+  /** 这笔能源分摊所属车间；用于从订单成本项跳回当日能源分摊明细。 */
+  allocationWorkshopId: string | null;
   missingItems: CostMissingItem[];
   /** 这一笔里含多少车间一能源；该项不涉及或拆不出来时为 null。 */
   restored: CostRestoredCost | null;
@@ -2035,6 +2048,9 @@ export interface CostOrderDetail {  orderId: string;
     applicableAmountYuan: string | null;
   };
   cost: {knownCostAmountYuan: string | null; totalCostAmountYuan: string | null; costRunId: string | null};
+  /** 最早一条未完成计划任务的生产日期与车间，供「去生产记录补登」定位；没有计划时为 null。 */
+  firstPendingProductionDate: string | null;
+  firstPendingWorkshopId: string | null;
   costItems: CostOrderCostItem[];
   /**
    * 整单「其中：车间一能源」。与 costItems 同级，不进 cost 合计、也不进 missingItems：
@@ -2145,14 +2161,16 @@ export interface CostRecalcReceipt {
   note: string;
 }
 
-/** 最近一次核算之后新录入的一类会改变成本的事实。 */
+/** 最近一次核算之后新发生的一类会改变成本的数据变化。 */
 export interface CostStalenessChange {
-  /** 事实类别：STOCK_MOVEMENT / METER_READING / ENERGY_PRICE / MATERIAL_PRICE。 */
+  /** 业务原因类别：PRODUCTION_RECORD / ORDER_DELIVERY / ENERGY_PRICE / FINISHED_ALLOCATION 等。 */
   kind: string;
   label: string;
   count: number;
   /** 最晚一条的录入时刻（ISO 字符串）；没有则为 null。 */
   latestAt: string | null;
+  /** 这类变化为什么会触发重算（或为什么不用重算）。 */
+  cause: string | null;
   /** 只有不计入过期的项才有：为什么这类改动不影响已核算的账。 */
   reason: string | null;
 }
@@ -2160,9 +2178,10 @@ export interface CostStalenessChange {
 /**
  * K09 账龄：账上的结果还能不能代表库里的事实。
  *
- * `stale` 只看 `changes`——库存流水、抄表、能源价这三类真正进入核算。
- * `ignored` 是「改过但不影响账」的改动（当前只有材料价），用来正面回答
- * 「改了价要不要重算」，而不是让用户对着一个没反应的页面猜。
+ * `stale` 只看 `changes`——生产记录、订单交付、库存调整、抄表、能源价、订单归属这些
+ * 真正进入核算的数据变化。`ignored` 是「改过但不影响账」的改动（当前只有材料价），
+ * 用来正面回答「改了价要不要重算」，而不是让用户对着一个没反应的页面猜。
+ * 每项都带 `cause`：说清这类变化为什么会导致成本要重算。
  */
 export interface CostStaleness {
   stale: boolean;
@@ -2179,6 +2198,7 @@ function mapStalenessChange(value: unknown, name: string): CostStalenessChange {
     label: str(row.label, '事实名称'),
     count: count(row.count, '条数') ?? 0,
     latestAt: optional(row.latestAt, '最晚录入时刻'),
+    cause: optional(row.cause, '触发原因'),
     reason: optional(row.reason, '不影响账的原因'),
   };
 }
@@ -2630,6 +2650,9 @@ export function mapCostOrderDetail(value: unknown): CostOrderDetail {
       totalCostAmountYuan: nullableStr(cost.totalCostAmountYuan, '完整成本'),
       costRunId: cost.costRunId == null ? null : id(cost.costRunId, '核算运行ID'),
     },
+    firstPendingProductionDate: nullableStr(data.firstPendingProductionDate, '最早未完成计划日期'),
+    firstPendingWorkshopId: data.firstPendingWorkshopId == null
+      ? null : id(data.firstPendingWorkshopId, '最早未完成计划车间'),
     costItems: data.costItems.map((entry: unknown) => {
       const row = record(entry, '订单计费项');
       return {
@@ -2640,6 +2663,8 @@ export function mapCostOrderDetail(value: unknown): CostOrderDetail {
         amountYuan: nullableStr(row.amountYuan, '金额'),
         stockCostLedgerId: row.stockCostLedgerId == null ? null : id(row.stockCostLedgerId, '成本流水ID'),
         energyAllocationId: row.energyAllocationId == null ? null : id(row.energyAllocationId, '能源分摊ID'),
+        allocationWorkshopId: row.allocationWorkshopId == null ? null
+          : id(row.allocationWorkshopId, '分摊车间ID'),
         missingItems: mapCostMissing(row.missingItems),
         restored: row.restored == null ? null : mapRestoredCost(row.restored),
       };
