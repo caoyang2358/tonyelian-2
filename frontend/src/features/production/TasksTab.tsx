@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useState} from 'react';
 import {useResource} from '../../lib/useResource';
+import {businessDate as today} from '../../lib/businessDate';
 import {ApiError} from '../../lib/api';
 import {
   EXECUTION_STATE_LABELS, RECORD_TYPE_LABELS,
@@ -15,7 +16,7 @@ import {
 import {UnplannedPanel} from './UnplannedPanel';
 import {UnplannedTaskPanel, type UnplannedPrefill} from './UnplannedTaskPanel';
 
-const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+export type ProductionTaskTarget = {taskId: string; plannedDate: string; workshopId: string};
 
 /** 快捷区间：按钮点一下就切换，免去每次手填起止日期。入参是本次渲染的「今天」。 */
 const QUICK_RANGES: {key: string; label: string; from: (today: string) => string;
@@ -32,16 +33,16 @@ const WORKSHOPS = [
   {id: '2', label: '车间2 · 铜丝'},
 ];
 
-export function TasksTab() {
+export function TasksTab({initialTarget}: {initialTarget?: ProductionTaskTarget | null} = {}) {
   // 本次渲染的「今天」只取一次：多次调用 today() 在跨零点瞬间可能得到不同日期，
   // 会让默认区间、快捷按钮高亮、日历高亮互相对不上。
   const todayDate = today();
-  const [from, setFrom] = useState(todayDate);
-  const [to, setTo] = useState(() => shiftDate(todayDate, 6));
-  const [workshopId, setWorkshopId] = useState('');
+  const [from, setFrom] = useState(initialTarget?.plannedDate ?? todayDate);
+  const [to, setTo] = useState(() => initialTarget?.plannedDate ?? shiftDate(todayDate, 6));
+  const [workshopId, setWorkshopId] = useState(initialTarget?.workshopId ?? '');
   const [executionState, setExecutionState] = useState('');
   const [taskState, setTaskState] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialTarget?.taskId ?? null);
   // 长区间的日历页码：区间超过一周时按周分页，页码从 1 开始。
   const [weekPage, setWeekPage] = useState(1);
   const [unplannedOpen, setUnplannedOpen] = useState(false);
@@ -395,9 +396,9 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
               releaseReason: values.releaseReason || null,
               releaseConfirmed: Boolean(values.releaseReason),
             })}/>}
-        {openForm === 'WIRE_OUTPUT' && !isRodWorkshop && <FormRow fields={[
+        {openForm === 'WIRE_OUTPUT' && !isRodWorkshop && task.materialId && <FormRow fields={[
           {name: 'materialId', label: '产品', type: 'select', required: true,
-            options: [['3', '直径 2.6mm 铜丝']]},
+            defaultValue: task.materialId, options: [[task.materialId, task.materialName ?? '任务指定铜丝']]},
           {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
           {name: 'qualifiedQuantityTon', label: '本次合格产量（吨）', required: true},
           {name: 'stoppedAt', label: '停机时间', type: 'datetime-local'},
@@ -407,7 +408,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
         ]} hint="按磅单填，可多次累加。登记后为待核对，核对确认才入库；投入与合格量的差额自动回原料库。"
           busy={busy} onSubmit={values => submit('/api/v1/production/wire-outputs', {
             taskIds: [taskId], expectedVersions: {tasks: [{id: taskId, version: task.version}]},
-            materialId: values.materialId, actualDate: values.actualDate,
+            materialId: task.materialId, actualDate: values.actualDate,
             qualifiedQuantityTon: values.qualifiedQuantityTon,
             stoppedAt: toOffset(values.stoppedAt),
             allocations: parseAllocations(values.allocationsText),

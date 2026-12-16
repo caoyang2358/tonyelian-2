@@ -63,7 +63,7 @@ async function request<T>(
 }
 export const knowledgeApi = {
   list: (filter: Record<string, string>, page: number, signal?: AbortSignal, pageSize = 20) =>
-    request<{ items: Article[]; total: number }>(
+    request<{ items: Article[]; total: number; categoryCounts: Record<string, number> }>(
       "?" +
         new URLSearchParams({ ...filter, page: String(page), pageSize: String(pageSize) }),
       "GET",

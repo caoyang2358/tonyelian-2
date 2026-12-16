@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../components/Icon";
 import { CategoryCovers, KnowledgeShelf, categoryIcons } from "./KnowledgeShelf";
-import type { PendingPageProps } from "../../components/PendingPage";
 import { api } from "../../lib/api";
 import type { Equipment, ReferenceOption } from "../../lib/api";
 import {
@@ -103,7 +102,7 @@ const empty = (): KnowledgeCommand => ({
   attachmentIds: [],
   sourceRepairOrderId: null,
 });
-export function KnowledgePage({ back }: PendingPageProps) {
+export function KnowledgePage() {
   const [view, setView] = useState<"list" | "detail" | "editor" | "source">(
     "list",
   );
@@ -135,19 +134,6 @@ export function KnowledgePage({ back }: PendingPageProps) {
     [error, setError] = useState(""),
     [reload, setReload] = useState(0);
   const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
-  useEffect(() => {
-    const controller = new AbortController();
-    setCategoryCounts({});
-    void Promise.allSettled(Object.keys(categories).map(async category => {
-      const {total} = await knowledgeApi.list({category}, 1, controller.signal, 1);
-      return [category, total] as const;
-    })).then(results => {
-      if (!controller.signal.aborted) setCategoryCounts(Object.fromEntries(
-        results.flatMap(result => result.status === "fulfilled" ? [result.value] : [])
-      ));
-    });
-    return () => controller.abort();
-  }, [reload]);
   const [equipment, setEquipment] = useState<Equipment[]>([]),
     [types, setTypes] = useState<ReferenceOption[]>([]),
     [referenceError, setReferenceError] = useState("");
@@ -201,6 +187,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
         if (c.signal.aborted) return;
         setItems(r.items);
         setTotal(r.total);
+        setCategoryCounts(r.categoryCounts ?? {});
       })
       .catch((e) => {
         if (!c.signal.aborted) setError(e.message || "读取失败");
@@ -256,6 +243,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
     };
   }, [choosing, orderPage, filter.equipmentId, reload]);
   function change(key: keyof typeof filter, value: string) {
+    if (key !== "category" && value !== filter[key]) setCategoryCounts({});
     setFilter({ ...filter, [key]: value });
     setPage(1);
   }
@@ -375,7 +363,9 @@ export function KnowledgePage({ back }: PendingPageProps) {
     >
       <header className="knowledge-header">
         <div>
-          <div className="eyebrow">设备知识与运维经验</div>
+          {view === "detail" && article
+            ? <span className={`knowledge-badge knowledge-badge-${article.category.toLowerCase()}`}><Icon name={categoryIcons[article.category] ?? "knowledge"} size={13} />{categories[article.category]}</span>
+            : <div className="eyebrow">设备知识与运维经验</div>}
           <h1 id="knowledge-view-title" tabIndex={-1}>
             {view === "list"
               ? "运维知识库"
@@ -385,7 +375,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
                   : "新增知识"
                 : view === "source"
                   ? "整理维修案例"
-                  : "知识详情"}
+                  : article?.title ?? (detailLoading ? "正在打开文章…" : "无法打开文章")}
           </h1>
           <p>
             {view === "list"
@@ -394,15 +384,12 @@ export function KnowledgePage({ back }: PendingPageProps) {
                 ? "完善适用范围、正文与排查步骤，核对后保存。"
                 : view === "source"
                   ? "选择已验收工单，人工整理为可复用的维修知识。"
-                  : "查看知识正文、人工步骤和引用资料。"}
+                  : article ? `适用设备：${eqLabel(article.equipmentId, article.equipmentType)}` : null}
           </p>
         </div>
         <div className="knowledge-actions">
           {view === "list" ? (
             <>
-              <button className="button" onClick={back}>
-                <Icon name="arrow" size={14} /><span>返回设备</span>
-              </button>
               <button
                 className="button"
                 onClick={() => {
@@ -447,7 +434,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
               change("keyword", filter.keyword);
             }}>
               <Icon name="search" size={18}/>
-              <input type="search" aria-label="搜索知识" placeholder="输入知识标题、故障现象或关键词" value={filter.keyword} onChange={e => change("keyword", e.target.value)}/>
+              <input type="search" aria-label="搜索知识" placeholder="输入设备名称、编号或故障关键词" value={filter.keyword} onChange={e => change("keyword", e.target.value)}/>
               <button className="button button-primary" type="submit">检索</button>
             </form>
             <label><span>适用设备</span>
@@ -491,7 +478,7 @@ export function KnowledgePage({ back }: PendingPageProps) {
                   </p>
                 </div>
               ) : (
-                <KnowledgeShelf total={total} items={items} scope={eqLabel} onRead={read} />
+                <KnowledgeShelf items={items} scope={eqLabel} onRead={read} />
               )}
               <div className="table-footer knowledge-pagination">
                 <button
@@ -512,7 +499,6 @@ export function KnowledgePage({ back }: PendingPageProps) {
           )}
         </>
       )}
-      {view === "detail" && detailLoading && <p role="status">正在打开文章…</p>}
       {view === "detail" && detailError && (
         <p role="alert">
           {detailError}
@@ -527,36 +513,28 @@ export function KnowledgePage({ back }: PendingPageProps) {
       )}
       {view === "detail" && article && (
         <article>
-          <div className="knowledge-detail-heading">
-            <span className={`knowledge-badge knowledge-badge-${article.category.toLowerCase()}`}><Icon name={categoryIcons[article.category] ?? "knowledge"} size={13} />{categories[article.category]}</span>
-            <h3>{article.title}</h3>
-            <p>适用于：{eqLabel(article.equipmentId, article.equipmentType)}</p>
-          </div>
           <dl className="knowledge-business-fields">
-            <div><dt>知识类型</dt><dd>{categories[article.category]}</dd></div>
-            <div><dt>适用设备或范围</dt><dd>{eqLabel(article.equipmentId, article.equipmentType)}</dd></div>
-            {categoryFields[article.category]?.faultLabel && <div className="wide"><dt>{categoryFields[article.category].faultLabel}</dt><dd>{article.faultPhenomenon ?? "未填写"}</dd></div>}
+            {article.faultPhenomenon && categoryFields[article.category]?.faultLabel && <div className="wide"><dt>{categoryFields[article.category].faultLabel}</dt><dd>{article.faultPhenomenon}</dd></div>}
             <div><dt>最近维护时间</dt><dd>{new Date(article.updatedAt).toLocaleString("zh-CN", { hour12: false })}</dd></div>
-            <div><dt>引用资料</dt><dd>{article.attachmentIds.length ? `${article.attachmentIds.length} 份` : "无"}</dd></div>
           </dl>
           <section className="knowledge-content-section">
-            <h4>{categoryFields[article.category]?.contentLabel ?? "知识详情"}</h4>
+            <h2>{categoryFields[article.category]?.contentLabel ?? "文章正文"}</h2>
             {article.content ? <div className="knowledge-rich-content" dangerouslySetInnerHTML={{ __html: safeKnowledgeHtml(article.content) }} /> : <p className="knowledge-empty">暂无正文内容</p>}
           </section>
-          {!!article.steps.length && <section className="knowledge-content-section">
-            <h4>{categoryFields[article.category]?.stepsLabel ?? "执行步骤"}</h4>
+          {!!article.steps.length && categoryFields[article.category]?.stepsLabel && <section className="knowledge-content-section">
+            <h2>{categoryFields[article.category].stepsLabel}</h2>
             <ol className="knowledge-steps">
               {article.steps.map((s, i) => <li key={i} style={{ whiteSpace: "pre-wrap" }}>{s}</li>)}
             </ol>
           </section>}
+          {!!article.attachmentIds.length && <section className="knowledge-content-section">
+          <h2>引用资料</h2>
           <ul>
             {article.attachmentIds.map((id) => (
               <Attachment key={id} id={id} />
             ))}
           </ul>
-          {!article.attachmentIds.length && (
-            <p>无附件，可直接阅读正文与步骤。</p>
-          )}
+          </section>}
           {article.sourceRepairOrderId && (
             <button
               onClick={() => {

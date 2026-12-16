@@ -10,6 +10,7 @@ import type { Page } from './components/Icon';
 import { EquipmentPage } from './features/equipment/EquipmentPage';
 import { MaintenancePage } from './features/maintenance/MaintenancePage';
 import { ProductionPage } from './features/production/ProductionPage';
+import type { ProductionTaskTarget } from './features/production/TasksTab';
 import { KnowledgePage } from './features/knowledge/KnowledgePage';
 import { NetworkPage } from './features/network/NetworkPage';
 import { EnergyStatisticsPage } from './features/energy/EnergyStatisticsPage';
@@ -25,12 +26,6 @@ const navigation: {id: Page; label: string; system: 1 | 2; description: string; 
   {id: 'statistics', label: '生产与能源统计', system: 2, description: '生产总量、能源消耗与订单核算', features: ['分车间生产与能源总量', '能源价格与日期适用', '订单成本及估算盈亏']},
 ];
 
-const pageComponents = {
-  knowledge: KnowledgePage,
-  planning: PlanningPage,
-  production: ProductionPage,
-  statistics: EnergyStatisticsPage,
-};
 
 function ConnectionDetails({live, ready, overview, retry}: {live: Resource<Health>; ready: Resource<Health>; overview: Resource<Overview>; retry: () => void}) {
   const counts = overview.data?.counts;
@@ -42,9 +37,11 @@ export default function App() {
   const overview = useResource(api.overview), live = useResource(api.live), ready = useResource(api.ready);
   const [equipmentTarget, setEquipmentTarget] = useState<string | null>(null);
   const [recordsTarget, setRecordsTarget] = useState<{workshopId: string; actualDate: string} | null>(null);
+  const [taskTarget, setTaskTarget] = useState<ProductionTaskTarget | null>(null);
   const navigate = (destination: Page) => {
     setEquipmentTarget(null);
     setRecordsTarget(null);
+    setTaskTarget(null);
     setPage(destination);
   };
   /** 统计页产量缺登记时，带同一车间同一实际日落到生产记录的「实际记录」页签。 */
@@ -60,7 +57,6 @@ export default function App() {
     setPage('equipment');
   };
   const active = navigation.find(item => item.id === page)!;
-  const PageComponent = page === 'equipment' || page === 'network' || page === 'operations' ? null : pageComponents[page];
   useEffect(() => { document.title = `${active.label} · 铜冶炼二期`; }, [active.label]);
   const retry = () => { live.reload(); ready.reload(); overview.reload(); };
   // 从别的页面回到设备管理时，档案/测点/车间统计可能已被其他模块改动，进页面即对齐一次。
@@ -104,9 +100,12 @@ export default function App() {
           {page === 'equipment' ? <EquipmentPage initialEquipmentId={equipmentTarget} overview={overview.data} onStatsRefresh={overview.reload} /> :
             page === 'network' ? <NetworkPage openEquipment={openEquipment}/> :
             page === 'operations' ? <MaintenancePage/> :
-            page === 'production' ? <ProductionPage target={recordsTarget} onConsumeTarget={() => setRecordsTarget(null)}/> :
+            page === 'production' ? <ProductionPage target={recordsTarget} taskTarget={taskTarget} onConsumeTarget={() => {setRecordsTarget(null); setTaskTarget(null);}}/> :
             page === 'statistics' ? <EnergyStatisticsPage item={{...active, id: page}} back={backToEquipment} onOpenRecords={openRecords}/> :
-            PageComponent && <PageComponent item={{...active, id: page}} back={backToEquipment}/>}
+            page === 'planning' ? <PlanningPage item={{...active, id: page}} onOpenTask={task => {
+              setTaskTarget({taskId: task.taskId, plannedDate: task.productionDate, workshopId: task.workshopId});
+              setPage('production');
+            }}/> : <KnowledgePage/>}
           {debugMode && <ConnectionDetails live={live} ready={ready} overview={overview} retry={retry}/>}
         </main>
       </div>

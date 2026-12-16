@@ -5,7 +5,7 @@ import {Dialog} from './Dialog';
 
 import {ProductSelect} from './ProductSelect';
 
-const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+import {businessDate as today} from '../../lib/businessDate';
 
 /**
  * 计划外生产补录：每次登记一条独立记录，供没有计划任务的实际生产补录使用。

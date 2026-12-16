@@ -9,7 +9,7 @@ import {MATERIAL_LABELS, SaveFeedback, errorFeedback, workshopName} from './shar
 import {Dialog} from './Dialog';
 import {clampDateRange, normalizeRange, shiftDate} from './calendarUtils';
 
-const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+import {businessDate as today} from '../../lib/businessDate';
 
 /** 默认区间与任务页一致：开始 = 今天，结束 = 今天 + 7 天（「未来 7 天」口径），保证开始不晚于结束。 */
 const defaultFrom = today;
