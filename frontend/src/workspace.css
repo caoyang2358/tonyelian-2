@@ -37,7 +37,7 @@ main[data-system="1"] .page-heading p, .knowledge-header p { font-size:13px; col
 main[data-system="1"] :is(.eq-tab,.ops-tab)[aria-selected=true] { color:var(--brand); border-color:var(--brand); }
 button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline-color:#739fc5; }
 
-.asset-summary,.asset-directory,.asset-profile,.asset-view-controls + .table-region,.knowledge-filter-panel,.kb-result-stats,.network-workshop {
+.asset-summary,.asset-directory,.asset-profile,.asset-view-controls + .table-region,.knowledge-filter-panel,.network-workshop {
   background:white; border:1px solid var(--line); border-radius:8px; box-shadow:0 3px 12px #17314d05;
 }
 .asset-summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 18px; margin-bottom:14px; }
@@ -99,12 +99,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .kb-cover-name svg { display:none; }
 .knowledge-page .kb-workbench { grid-template-columns:minmax(0,1fr) minmax(255px,28%); margin:18px 0; gap:18px; }
 .kb-results,.kb-preview { min-width:0; }
-.kb-result-stats { display:flex; align-items:center; padding:16px; color:var(--ink); }
-.kb-result-stats>svg { color:var(--brand); background:var(--soft-blue); border-radius:9px; box-sizing:content-box; padding:10px; margin-right:10px; }
-.kb-result-stats div { flex:1; border-left:1px solid var(--line); padding-left:12px; }
-.kb-result-stats strong,.kb-card-meta time { display:block; }
-.kb-result-stats small,.kb-results-title small { color:var(--muted); font-size:12px; font-weight:400; }
-.kb-result-stats strong { font-size:22px; }
+.kb-card-meta time { display:block; }
+.kb-results-title small { color:var(--muted); font-size:12px; font-weight:400; }
 .kb-results-title { font-size:16px; margin:16px 0 8px; display:flex; justify-content:space-between; align-items:center; }
 .kb-cards { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .kb-card[data-current=true] { box-shadow:inset 0 3px var(--brand); border-color:#7fa6cc; }
@@ -391,9 +387,6 @@ main[data-system="2"] .en-ok { color:#285f91; }
   .knowledge-page .kb-catalog { margin-inline:12px; display:block; }
   .kb-section-heading { justify-content:flex-start; margin-bottom:5px; }
   .kb-cards { grid-template-columns:1fr; }
-  .kb-result-stats { padding:10px; }
-  .kb-result-stats>svg { display:none; }
-  .kb-result-stats div { padding-left:5px; }
   .network-workshop .network-map-toolbar { padding:10px; }
   .network-diagram { grid-template-columns:1fr; }
   .network-inspector { border-left:none; border-top:1px solid var(--line); }

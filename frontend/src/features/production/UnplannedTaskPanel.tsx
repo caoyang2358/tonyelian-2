@@ -6,7 +6,7 @@ import {Dialog} from './Dialog';
 
 import {ProductSelect} from './ProductSelect';
 
-const today = () => new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
+import {businessDate as today} from '../../lib/businessDate';
 
 /** 从欠产任务一键补产时带过来的预填值。 */
 export interface UnplannedPrefill {

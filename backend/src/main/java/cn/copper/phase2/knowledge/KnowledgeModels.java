@@ -37,5 +37,6 @@ public final class KnowledgeModels {
       OffsetDateTime updatedAt,
       int version) {}
 
-  public record Page(List<Article> items, int page, int pageSize, long total) {}
+  public record Page(List<Article> items, int page, int pageSize, long total,
+                     java.util.Map<String, Long> categoryCounts) {}
 }

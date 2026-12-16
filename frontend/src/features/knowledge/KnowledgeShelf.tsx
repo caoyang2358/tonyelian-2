@@ -30,8 +30,8 @@ export function CategoryCovers({value, counts, onChange}: {counts: Record<string
   </section>;
 }
 
-export function KnowledgeShelf({items, total, scope, onRead}: {
-  items: Article[]; total: number; scope: (id: string | null, type: string | null) => string; onRead: (id: string) => void;
+export function KnowledgeShelf({items, scope, onRead}: {
+  items: Article[]; scope: (id: string | null, type: string | null) => string; onRead: (id: string) => void;
 }) {
   const [selected, setSelected] = useState('');
   const preview = useRef<HTMLElement>(null);
@@ -39,13 +39,6 @@ export function KnowledgeShelf({items, total, scope, onRead}: {
   const date = (value: string) => new Date(value).toLocaleDateString('zh-CN');
   return <div className="kb-workbench">
     <section className="kb-results">
-    <div className="kb-result-stats">
-      <Icon name="knowledge" size={30}/>
-      <div><small>匹配知识</small><strong>{total} <small>篇</small></strong></div>
-      <div><small>本页案例</small><strong>{items.filter(item => item.category === 'REPAIR_CASE').length} <small>篇</small></strong></div>
-      <div><small>本页引用资料</small><strong>{new Set(items.flatMap(item => item.attachmentIds)).size} <small>份</small></strong></div>
-      <div><small>本页关联设备</small><strong>{new Set(items.map(item => item.equipmentId).filter(Boolean)).size} <small>台</small></strong></div>
-    </div>
     <h2 className="kb-results-title">知识列表 <small>按更新时间排序</small></h2>
     <div className="kb-cards" aria-label="知识目录">{items.map(item =>
       <div className="kb-card" key={item.articleId} data-category={item.category} data-current={current.articleId === item.articleId}>

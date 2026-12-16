@@ -3,6 +3,7 @@ import type {FormEvent, ReactNode} from 'react';
 import type {IconName, Page} from '../../components/Icon';
 import {Icon} from '../../components/Icon';
 import {ApiError} from '../../lib/api';
+import {businessDate as localDate} from '../../lib/businessDate';
 import {planningApi} from './planningApi';
 import {OrderProductionProgress} from './OrderProductionProgress';
 import type {Capacity, CapacityDay, Inventory, Material, Movement, OpenPlan, Order, PlanTask} from './planningApi';
@@ -10,15 +11,15 @@ import './planning.css';
 import './planning-plan.css';
 
 type View = 'orders' | 'inventory' | 'capacity' | 'calendar';
-const dayParts = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit'});
-const localDate = (offset = 0) => { const d = new Date(`${dayParts.format(new Date())}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + offset); return d.toISOString().slice(0, 10); };
 const uuid = () => crypto.randomUUID();
 const materialLabel = (m: Material) => m.type === 'COPPER_PLATE' ? '铜板' : m.type === 'COPPER_ROD' ? 'Φ8 铜杆' : `成品铜丝 ${m.specification}`;
 const resultLabel = (value: string) => ({PENDING: '待处理', COMPLETED: '已完成', PARTIAL: '不足量结束', CANCELLED: '已取消', FULL_DELIVERED: '已足额交付', NORMAL_COMPLETED: '生产已结束', SHORTFALL_COMPLETED: '不足量结束', NO_PRODUCTION: '现货交付', INCOMPLETE: '待补成本', PLANNED: '已计划'}[value] || value);
 const movementLabels: Record<string,string> = {OPENING:'期初入库', PLATE_RECEIPT:'铜板到货', PRODUCTION_RECEIPT:'生产入库', PRODUCTION_ISSUE:'生产领料', PURCHASE_RECEIPT:'外购入库', OTHER_RECEIPT:'其他入库', OTHER_ISSUE:'其他出库', DELIVERY:'订单交付', CORRECTION:'库存更正'};
 const orderOpen = (o:Order) => o.deliveryResult === 'PENDING' && o.productionResult !== 'CANCELLED';
 
-export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; label: string}}) {
+export function PlanningPage({item, onOpenTask}: {
+  item: {id: Exclude<Page, 'equipment'>; label: string}; onOpenTask: (task: PlanTask) => void;
+}) {
   const [view, setView] = useState<View>('orders');
   const [materials, setMaterials] = useState<Material[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -119,13 +120,14 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
   };
   const submitPlan = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault(); if (!planOrder) return; const fd = new FormData(e.currentTarget);
+    setPlanActionError('');
     try {
       const result = await planningApi.confirmPlan({requestId: uuid(), orderId: planOrder.orderId, expectedOrderVersion: planOrder.version, manualPlannedRodTon: fd.get('manualPlannedRodTon'), rodStartDate: fd.get('rodStartDate'), wireStartDate: fd.get('wireStartDate'), reason: fd.get('reason'), operatorName: fd.get('operatorName')});
       const warnings = result.data.warnings.length ? ` ${result.data.warnings.join(' ')}` : '';
       setPlanOrder(null); setView('calendar');
       setRange({from: [String(fd.get('rodStartDate')), String(fd.get('wireStartDate') || fd.get('rodStartDate')), result.data.completionDate].sort()[0], to:result.data.completionDate});
       setNotice(`计划 ${result.data.planId} 已生效，共生成 ${result.data.taskIds.length} 项任务，预计 ${result.data.completionDate} 完成。${warnings}`); await load();
-    } catch (x) { setError(x instanceof Error ? x.message : '计划确认失败。'); }
+    } catch (x) { setPlanActionError(x instanceof Error ? x.message : '计划确认失败。'); }
   };
   async function submitPlanCancellation(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -193,7 +195,7 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
   });
   const inventoryRows = inventory.map(i => <tr key={i.materialId}><td><strong>{i.name}</strong><small>{i.code}</small></td><td>{materialLabel({...i, unit: 't', enabled: true} as Material)}</td><td>{i.physicalQuantityTon} t</td><td>{i.orderReservedTon} 吨</td><td>{(Number(i.reservedQuantityTon)-Number(i.orderReservedTon)).toFixed(3)} 吨</td><td><strong className={Number(i.availableQuantityTon) < 0 ? 'negative' : ''}>{i.availableQuantityTon} t</strong></td></tr>);
   const capacityRows = days.map(d => <tr key={`${d.workshopId}-${d.date}`}><td>{d.date}</td><td><strong>{d.workshopName}</strong></td><td>{d.normalCapacityTon} t</td><td>{d.overrideCapacityTon === null ? '—' : `${d.overrideCapacityTon} t`}</td><td>{d.plannedQuantityTon} t</td><td><strong className={Number(d.remainingCapacityTon) < 0 ? 'negative' : ''}>{d.remainingCapacityTon} t</strong></td></tr>);
-  const taskRows = tasks.map(t => <tr key={t.taskId}><td><strong>{t.productionDate}</strong><small>当日第 {t.sequenceNo} 项</small></td><td>{t.workshopName}</td><td>{t.materialName} {t.specification}</td><td>{t.orderNumbers ? <><strong>{t.orderNumbers}</strong><small>{t.customerNames}</small></> : <small>{t.specification === 'Φ8' ? '通用铜杆' : '未关联订单'}</small>}</td><td>{t.plannedQualifiedTon} t</td><td><span className="pl-tag">{resultLabel(t.status)}</span></td></tr>);
+  const taskRows = tasks.map(t => <tr key={t.taskId}><td><strong>{t.productionDate}</strong><small>当日第 {t.sequenceNo} 项</small></td><td>{t.workshopName}</td><td>{t.materialName} {t.specification}</td><td>{t.orderNumbers ? <><strong>{t.orderNumbers}</strong><small>{t.customerNames}</small></> : <small>{t.specification === 'Φ8' ? '通用铜杆' : '未关联订单'}</small>}</td><td>{t.plannedQualifiedTon} t</td><td><span className="pl-tag">{resultLabel(t.status)}</span><div><button type="button" className="pl-link" onClick={() => onOpenTask(t)}>查看生产任务</button></div></td></tr>);
 
   return <section className="pl-shell"><header className="pl-head"><div><span className="section-kicker">{item.label}</span><h2>{{orders: '订单管理', inventory: '物料与库存', capacity: '产能日历', calendar: '生效日计划'}[view]}</h2><p>订单需求、现货余额与两车间日能力使用同一套真实业务数据。</p></div><div className="pl-tabs" role="tablist">{([['orders','订单'],['inventory','库存'],['capacity','产能'],['calendar','日计划']] as [View,string][]).map(([id,label]) => <button key={id} className={view === id ? 'active' : ''} onClick={() => setView(id)} role="tab" aria-selected={view === id}>{label}</button>)}</div></header>
     {error && <div className="pl-alert error"><span>{error}</span><button onClick={() => {setError(''); void load();}}>重试</button></div>}{notice && <div className="pl-alert success"><span>{notice}</span><button onClick={() => setNotice('')}>知道了</button></div>}
@@ -220,7 +222,7 @@ export function PlanningPage({item}: {item: {id: Exclude<Page, 'equipment'>; lab
     </form> : planLookup !== 'ready' || openPlan || planOrder.unfinishedTasks ? <div className="pl-form">
       <p className="pl-form-note">{planLookup === 'loading' ? '正在读取计划…' : planLookup === 'error' ? '计划读取失败，请关闭窗口后重试。' : openPlan ? '计划已生效。尚未登记投料、领料、开停机或产出的计划可以取消。' : '暂未找到可取消的生效计划。'}</p>
       <div className="pl-form-actions"><button type="button" onClick={()=>setPlanOrder(null)}>关闭</button>{openPlan && <button type="button" className="pl-danger" onClick={()=>{setCancelPlanRequestId(uuid());setPlanActionError('');}}>取消生产计划</button>}</div>
-    </div> : <form className="pl-form" onSubmit={submitPlan}><div className="pl-plan-order"><strong>{planOrder.customerName}</strong><span>{planOrder.wireSpecification} · {planOrder.requiredQuantityTon} t · 交期 {planOrder.dueDate}</span></div>{!isRodOrder(planOrder) && <Field label="人工确认本次加工用杆总需求（吨）" name="manualPlannedRodTon" type="number" step="0.001" min="0.001" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? undefined : planOrder.manualPlannedRodTon || undefined} required/>}<Field label="车间1开始日期" name="rodStartDate" type="date" min={localDate()} defaultValue={localDate(1)} required/>{!isRodOrder(planOrder) && <Field label="车间2开始日期" name="wireStartDate" type="date" min={localDate()} defaultValue={localDate(2)} required/>}<Field label="排产原因" name="reason" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? "实际合格量不足，人工确认补产" : "订单首次排产"} required/><Field label="经办人" name="operatorName" required/><p className="pl-form-note">{isRodOrder(planOrder) ? '先锁定可用铜杆现货，短缺部分排入车间一，不经过车间二。' : '拉丝按日接续：可先用现货铜杆，车间一计划产出的铜杆从次日起可供车间二使用。每天按可用铜杆和剩余产能排产，预计超期会提示。'}</p><FormActions cancel={() => setPlanOrder(null)} submit="确认生成正式计划"/></form>}</Modal>}
+    </div> : <form className="pl-form" onSubmit={submitPlan}><div className="pl-plan-order"><strong>{planOrder.customerName}</strong><span>{planOrder.wireSpecification} · {planOrder.requiredQuantityTon} t · 交期 {planOrder.dueDate}</span></div>{!isRodOrder(planOrder) && <Field label="人工确认本次加工用杆总需求（吨）" name="manualPlannedRodTon" type="number" step="0.001" min="0.001" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? undefined : planOrder.manualPlannedRodTon || undefined} required/>}<Field label="车间1开始日期" name="rodStartDate" type="date" min={localDate()} defaultValue={localDate()} required/>{!isRodOrder(planOrder) && <Field label="车间2开始日期" name="wireStartDate" type="date" min={localDate()} defaultValue={localDate(1)} required/>}<Field label="排产原因" name="reason" defaultValue={Number(planOrder.plannedQuantityTon) > 0 ? "实际合格量不足，人工确认补产" : "订单首次排产"} required/><Field label="经办人" name="operatorName" required/>{planActionError && <p className="pl-form-note" role="alert">{planActionError}</p>}<p className="pl-form-note">{isRodOrder(planOrder) ? '先锁定可用铜杆现货，短缺部分排入车间一，不经过车间二。' : '拉丝按日接续：可先用现货铜杆，车间一计划产出的铜杆从次日起可供车间二使用。每天按可用铜杆和剩余产能排产，预计超期会提示。'}</p><FormActions cancel={() => setPlanOrder(null)} submit="确认生成正式计划"/></form>}</Modal>}
     {detail && <Modal wide title={`订单 ${detail.orderNo}`} onClose={() => setDetail(null)}><dl className="pl-detail"><div><dt>客户</dt><dd>{detail.customerName}</dd></div><div><dt>产品规格</dt><dd>{detail.wireSpecification}</dd></div><div><dt>需求数量</dt><dd>{detail.requiredQuantityTon} t</dd></div><div><dt>已备数量</dt><dd>{detail.preparedTon} 吨</dd></div><div><dt>尚缺数量</dt><dd>{detail.productionResult==='CANCELLED' ? '不适用' : detail.shortageTon + ' 吨'}</dd></div><div><dt>已交付数量</dt><dd>{detail.deliveredTon} 吨</dd></div><div><dt>交付日期</dt><dd>{detail.dueDate}</dd></div><div><dt>人工计划用杆总需求</dt><dd>{detail.manualPlannedRodTon ? `${detail.manualPlannedRodTon} t` : '待补充'}</dd></div><div><dt>合同金额</dt><dd>{detail.contractAmountYuan ? `¥ ${detail.contractAmountYuan}` : '待补充'}</dd></div><div><dt>生产结果</dt><dd>{resultLabel(detail.productionResult)}</dd></div><div><dt>交付结果</dt><dd>{resultLabel(detail.deliveryResult)}</dd></div></dl><OrderProductionProgress key={detail.orderId} orderId={detail.orderId}/>
       <section className="pl-order-section"><h4>关联日计划</h4>
         <p>{range.from} 至 {range.to}</p>

@@ -47,9 +47,8 @@ public class PlanningService {
         require(w.requestId(),"requestId","请求编号");require(w.orderId(),"orderId","订单");
         require(w.reason(),"reason","排产原因");require(w.operatorName(),"operatorName","经办人");
         long orderId=id(w.orderId(),"orderId");
-        LocalDate today=LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
-        LocalDate rodStart=date(w.rodStartDate(),"rodStartDate");
-        if(rodStart.isBefore(today))throw BusinessException.invalid("rodStartDate","正式计划不能安排在过去日期。");
+        LocalDate today=LocalDate.now(cn.copper.phase2.production.ProductionTypes.ZONE);
+        LocalDate rodStart=planStart(w.rodStartDate(),"rodStartDate",today);
         return idempotency.execute(w.requestId(),"PLAN_CONFIRM",w,PlanConfirmationResult.class,()->{
             repository.lockCapacities();
             OrderItem order=repository.lockOrder(orderId).orElseThrow(()->BusinessException.notFound("订单不存在。"));
@@ -65,8 +64,7 @@ public class PlanningService {
             BigDecimal freeRod=inventory.available(rodMaterial,balance.physicalTon()).max(BigDecimal.ZERO);
             if(product==rodMaterial) return confirmRodOrder(w,order,orderId,rodWorkshop,rodMaterial,rodStart,shortage,freeRod);
             BigDecimal rodTotal=decimal(w.manualPlannedRodTon(),"manualPlannedRodTon",true,3);
-            LocalDate requestedWireStart=date(w.wireStartDate(),"wireStartDate");
-            if(requestedWireStart.isBefore(today))throw BusinessException.invalid("wireStartDate","正式计划不能安排在过去日期。");
+            LocalDate requestedWireStart=planStart(w.wireStartDate(),"wireStartDate",today);
             BigDecimal wireTotal=shortage;
             BigDecimal stockRod=freeRod.min(rodTotal), netRod=rodTotal.subtract(stockRod);
             List<Scheduled> rodTasks=schedule(rodWorkshop,rodMaterial,rodStart,netRod,null);
@@ -161,6 +159,11 @@ public class PlanningService {
     private static int size(Integer v){if(v==null)return 20;if(v<1||v>100)throw BusinessException.invalid("pageSize","每页条数必须在 1 到 100 之间。");return v;}
     private static long id(String v,String field){try{long id=Long.parseLong(v==null?"":v.trim());if(id<=0)throw new NumberFormatException();return id;}catch(NumberFormatException e){throw BusinessException.invalid(field,"必须是正整数字符串。");}}
     private static Long idOrNull(String v,String f){return v==null||v.isBlank()?null:id(v,f);}
+    static LocalDate planStart(String raw,String field,LocalDate today){
+        LocalDate start=date(raw,field);
+        if(start.isBefore(today))throw BusinessException.invalid(field,"正式计划不能安排在过去日期。");
+        return start;
+    }
     private static LocalDate date(String v,String f){try{return LocalDate.parse(v==null?"":v.trim());}catch(DateTimeParseException e){throw BusinessException.invalid(f,"请使用 YYYY-MM-DD 日期格式。");}}
     private static LocalDate dateOrNull(String v,String f){return v==null||v.isBlank()?null:date(v,f);}
     private static BigDecimal decimal(String v,String f,boolean positive,int scale){BigDecimal d=decimalNullable(v,f,scale);if(d==null||(positive&&d.signum()<=0))throw BusinessException.invalid(f,"必须是大于 0 的数值。");return d;}

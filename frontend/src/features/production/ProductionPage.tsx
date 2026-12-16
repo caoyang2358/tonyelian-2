@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react';
 import {RecordsTab} from './RecordsTab';
-import {TasksTab} from './TasksTab';
+import {TasksTab, type ProductionTaskTarget} from './TasksTab';
 
 const tabs = [
   {id: 'tasks', label: '生产任务', hint: '任务查询与实际登记'},
@@ -9,15 +9,16 @@ const tabs = [
 
 type TabId = (typeof tabs)[number]['id'];
 
-export function ProductionPage({target, onConsumeTarget}: {
+export function ProductionPage({target, taskTarget, onConsumeTarget}: {
   /** 从别的页面带着车间与日期跳进来时，直接落到「实际记录」并把筛选对齐到那一天。 */
   target?: {workshopId: string; actualDate: string} | null;
+  taskTarget?: ProductionTaskTarget | null;
   onConsumeTarget?: () => void;
 } = {}) {
   const [tab, setTab] = useState<TabId>(target ? 'records' : 'tasks');
   // 目标只消费一次：上层状态清掉后，用户自己切页签、翻日期都不会再被拉回去。
   useEffect(() => {
-    if (target) onConsumeTarget?.();
+    if (target || taskTarget) onConsumeTarget?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return <>
@@ -29,7 +30,7 @@ export function ProductionPage({target, onConsumeTarget}: {
           <small>{item.hint}</small>
         </button>)}
     </nav>
-    {tab === 'tasks' && <TasksTab/>}
+    {tab === 'tasks' && <TasksTab initialTarget={taskTarget}/>}
     {tab === 'records' && <RecordsTab initialTarget={target ?? null}/>}
   </>;
 }

@@ -4,6 +4,7 @@ import cn.copper.phase2.costing.CostQueryService;
 import cn.copper.phase2.costing.CostRunService;
 import cn.copper.phase2.production.StockService;
 import cn.copper.phase2.production.ProductionCommandService;
+import cn.copper.phase2.production.ProductionQueryService;
 import cn.copper.phase2.production.DayStatusService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -35,6 +36,7 @@ class LocalPlanningFlowTest {
     @Autowired CostRunService costing;
     @Autowired CostQueryService costQueries;
     @Autowired ProductionCommandService production;
+    @Autowired ProductionQueryService productionQueries;
     @Autowired DayStatusService dayStatus;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlanCancellation cancellation;
@@ -102,16 +104,29 @@ class LocalPlanningFlowTest {
                 null,now.plusDays(1).toString(),null,"测试编制计划","测试员"));
         assertThat(plan.netNewRodTon()).isEqualTo("1.000");
         assertThat(plan.taskIds()).hasSize(1);
-        var task = repository.planTasks(now.plusDays(1),plan.completionDate()).stream()
+        var task = planning.planTasks(now.plusDays(1).toString(),plan.completionDate().toString(),1,100).items().stream()
                 .filter(t -> t.taskId().equals(plan.taskIds().get(0))).findFirst().orElseThrow();
         assertThat(task.materialId()).isEqualTo(materialId);
         assertThat(task.orderNumbers()).isEqualTo(planning.order(order.id()).orderNo());
+        var productionTasks = productionQueries.listTasks(Long.valueOf(task.workshopId()),
+                Long.valueOf(order.id()), task.productionDate().toString(), task.productionDate().toString(),
+                null, null, null, 1, 20);
+        assertThat((java.util.List<?>) productionTasks.get("items")).singleElement().satisfies(item -> {
+            var row = (Map<?, ?>) item;
+            assertThat(row.get("taskId")).isEqualTo(task.taskId());
+            assertThat(row.get("materialId")).isEqualTo(task.materialId());
+            assertThat(row.get("plannedDate")).isEqualTo(task.productionDate().toString());
+            assertThat(row.get("plannedQualifiedTon")).isEqualTo(task.plannedQualifiedTon());
+        });
+        BigDecimal rodBeforeWeighing = stock.readBalance(rodId).physicalTon();
         registerRod(Long.parseLong(task.taskId()),task.version(),now,"0.400");
+        assertThat(stock.readBalance(rodId).physicalTon()).isEqualByComparingTo(rodBeforeWeighing);
         assertThat(planning.order(order.id()).preparedTon()).isEqualTo(requested.subtract(BigDecimal.ONE).toPlainString());
         long workshop=Long.parseLong(task.workshopId());
         var day=dayStatus.dayStatus(workshop,now.toString());
         dayStatus.confirmDay(workshop,now.toString(),Map.of("requestId",key(),"operatorName","测试员",
                 "expectedVersion",day.get("version"),"expectedSourceRevision",day.get("sourceRevision")));
+        assertThat(stock.readBalance(rodId).physicalTon()).isEqualByComparingTo(rodBeforeWeighing.add(new BigDecimal("0.400")));
         assertThat(planning.order(order.id()).allocatedTon()).isEqualTo(requested.subtract(new BigDecimal("0.600")).toPlainString());
         assertThat(planning.order(order.id()).preparedTon()).isEqualTo(requested.subtract(new BigDecimal("0.600")).toPlainString());
         var progress = planning.productionProgress(order.id()).tasks();
