@@ -129,7 +129,7 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
   };
 
   return <>
-    <PageHeading title="设备管理" context="系统一 · 设备资产" description="从设备档案到测点与资料，查阅车间资产底账。" actions={<>
+    <PageHeading title="设备管理" context="设备资产" description="从设备档案到测点与资料，查阅车间资产底账。" actions={<>
       <button type="button" className="button" onClick={() => setDeadlineOpen(true)}><Icon name="clock" size={15}/>期限提醒</button>
       <button type="button" className="button button-primary" onClick={openCreate}><Icon name="plus" size={15}/>新增设备</button>
     </>}/>

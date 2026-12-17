@@ -3,7 +3,8 @@ import { ApiError, api } from '../../lib/api';
 import type {
   SensorDetail, SensorLatestReading, SensorMonitoringStatus, SensorParameterEditable, SensorSummary,
 } from '../../lib/api';
-import { formatReadingValue } from '../../lib/reading';
+import { formatReadingTime, formatReadingValue, formatUnit } from '../../lib/reading';
+import { limitLabels, useLiveSensor } from '../../lib/useLiveSensor';
 import { SensorReadingsDialog } from './SensorReadingsDialog';
 import { SensorFormDialog } from './SensorFormDialog';
 import { ParameterFormDialog } from './ParameterFormDialog';
@@ -33,13 +34,6 @@ function sourceLabel(source: string | null): string {
   if (source === 'DEV_DEMO_METADATA') return '模拟数据';
   if (source === 'PLC' || source === 'OPC_UA' || source === 'MODBUS') return '现场采集';
   return source;
-}
-
-function formatTime(value: string | null): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', {hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
 }
 
 /** 与新增/编辑弹窗共用同一个记住的操作人，避免两处显示不一致。 */
@@ -72,10 +66,6 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
   const [error, setError] = useState<string | null>(null);
 
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SensorDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [readings, setReadings] = useState<Record<string, SensorLatestReading>>({});
   const [reading, setReading] = useState<
     {sensor: SensorSummary; parameterId: string; parameterName: string; unitCode: string | null; decimalPlaces: number} | null
   >(null);
@@ -90,6 +80,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteFields, setDeleteFields] = useState<Record<string, string>>({});
   const [reloadKey, setReloadKey] = useState(0);
+  const {detail, readings, loading: detailLoading, error: detailError} = useLiveSensor(expanded, reloadKey);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -105,42 +96,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
   }, [equipmentId, refreshToken, reloadKey]);
 
   // 切换设备时收起已展开的测点，否则会显示上一台设备的参数。
-  useEffect(() => { setExpanded(null); setDetail(null); setReadings({}); }, [equipmentId]);
-
-  async function loadSensorDetail(sensorId: string) {
-    setDetailLoading(true);
-    setDetailError(null);
-    try {
-      const result = await api.sensorDetail(sensorId);
-      setDetail(result.data);
-      // 参数逐个取最新值。参数数量受测点配置约束（通常个位数），并发请求比串行等待更合适。
-      const pairs = await Promise.all(result.data.parameters.map(async parameter => {
-        try {
-          const latest = await api.sensorLatest(parameter.parameterId);
-          return {id: parameter.parameterId, value: latest.data};
-        } catch {
-          // 单个参数取不到不影响整页，缺值状态由"待采集"兜住。
-          return {id: parameter.parameterId, value: null};
-        }
-      }));
-      const merged: Record<string, SensorLatestReading> = {};
-      for (const pair of pairs) {
-        if (pair.value) merged[pair.id] = pair.value;
-      }
-      setReadings(merged);
-    } catch (failure: unknown) {
-      setDetailError(failure instanceof ApiError ? failure.message : '测点详情读取失败。');
-    } finally {
-      setDetailLoading(false);
-    }
-  }
-
-  async function toggle(sensor: SensorSummary) {
-    if (expanded === sensor.sensorId) { setExpanded(null); setDetail(null); return; }
-    setExpanded(sensor.sensorId);
-    setDetail(null);
-    await loadSensorDetail(sensor.sensorId);
-  }
+  useEffect(() => { setExpanded(null); }, [equipmentId]);
 
   const busy = loading && rows === null;
 
@@ -173,7 +129,6 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
         setDeleteTarget(null);
         // 行已经不存在了，展开状态与详情缓存都要一起清掉。
         setExpanded(null);
-        setDetail(null);
         setReloadKey(key => key + 1);
         onChanged?.();
       })
@@ -209,7 +164,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
       : <ul className="eq-supplier-list">
         {rows.map(sensor => <li key={sensor.sensorId} className="eq-sensor-item">
           <button type="button" className="eq-sensor-head" aria-expanded={expanded === sensor.sensorId}
-                  onClick={() => void toggle(sensor)}>
+                  onClick={() => setExpanded(expanded === sensor.sensorId ? null : sensor.sensorId)}>
             <span className="eq-sensor-id">
               <strong><span className="eq-id-tag">测点编号</span>{sensor.sensorCode}</strong>
               <small>{sensor.name} · {sensor.sensorType ?? '类型未填'}</small>
@@ -257,12 +212,13 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
                     return <li key={parameter.parameterId} className="eq-sensor-param">
                       <span className="eq-sensor-param-name">
                         <strong><span className="eq-id-tag">参数编码</span>{parameter.parameterCode}</strong>
-                        <small>{parameter.name} · {parameter.dataType}{parameter.unitCode ? ` · ${parameter.unitCode}` : ' · 单位未配'}</small>
+                        <small>{parameter.name} · {formatUnit(parameter.unitCode) || '单位未配'}</small>
                       </span>
                       <span className="eq-sensor-value">
                         <b>{readingText(latest, parameter.decimalPlaces)}</b>
                         <small>
-                          {latest ? `${STATUS_LABEL[latest.monitoringStatus]} · ${formatTime(latest.collectTime)}` : '读数未取到'}
+                          {latest ? [STATUS_LABEL[latest.monitoringStatus], limitLabels[latest.limitStatus ?? ''],
+                            formatReadingTime(latest.collectTime)].filter(Boolean).join(' · ') : '读数未取到'}
                         </small>
                       </span>
                       <span className="eq-sensor-param-actions">
@@ -300,7 +256,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
       sensor={form.sensor}
       equipmentId={equipmentId}
       onClose={() => setForm(null)}
-      onSaved={() => { setForm(null); setExpanded(null); setDetail(null); setReloadKey(key => key + 1); onChanged?.(); }} />}
+      onSaved={() => { setForm(null); setExpanded(null); setReloadKey(key => key + 1); onChanged?.(); }} />}
 
     {parameterForm && <ParameterFormDialog
       sensorId={parameterForm.sensor.sensorId}
@@ -308,12 +264,10 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
       parameter={parameterForm.parameter}
       onClose={() => setParameterForm(null)}
       onSaved={result => {
-        const sensorId = parameterForm.sensor.sensorId;
         setParameterForm(null);
         // 改没改规则、有没有结束事件，由服务端的生效说明来讲，前端不复述自己的猜测。
         setParameterNotice(result?.effectNote ?? null);
         setReloadKey(key => key + 1);
-        void loadSensorDetail(sensorId);
       }} />}
 
     {deleteTarget && <div className="eq-confirm" role="presentation"

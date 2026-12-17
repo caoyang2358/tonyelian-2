@@ -43,6 +43,7 @@ export default function App() {
     setRecordsTarget(null);
     setTaskTarget(null);
     setPage(destination);
+    window.scrollTo(0, 0);
   };
   /** 统计页产量缺登记时，带同一车间同一实际日落到生产记录的「实际记录」页签。 */
   const openRecords = (target: {workshopId: string; actualDate: string}) => {
@@ -57,7 +58,7 @@ export default function App() {
     setPage('equipment');
   };
   const active = navigation.find(item => item.id === page)!;
-  useEffect(() => { document.title = `${active.label} · 铜冶炼二期`; }, [active.label]);
+  useEffect(() => { document.title = `${active.label} · 欧亚铜业生产管理平台`; }, [active.label]);
   const retry = () => { live.reload(); ready.reload(); overview.reload(); };
   // 从别的页面回到设备管理时，档案/测点/车间统计可能已被其他模块改动，进页面即对齐一次。
   // 首次挂载不重复取数（overview 自己已经在加载）。
@@ -76,10 +77,9 @@ export default function App() {
           <span className="brand-mark" aria-hidden="true"><span/><span/><span/></span>
           <span className="brand-copy">欧亚铜业<small>生产管理平台</small></span>
         </a>
-        <div className="workspace-caption">铜冶炼二期</div>
         <nav aria-label="主导航">{([1, 2] as const).map(system =>
           <div className="navigation-group" key={system}>
-            <p className="navigation-label">系统{system === 1 ? '一' : '二'}<span>{system === 1 ? '设备与运维' : '生产协同'}</span></p>
+            <p className="navigation-label">{system === 1 ? '设备与运维' : '生产协同'}</p>
             <div className="navigation-items">{navigation.filter(item => item.system === system).map(item =>
               <button type="button" key={item.id} title={item.label} aria-label={item.label}
                 className={`navigation-item ${page === item.id ? 'active' : ''}`} aria-current={page === item.id ? 'page' : undefined}
@@ -90,13 +90,8 @@ export default function App() {
         <div className="sidebar-bottom"><div className="sidebar-lines" aria-hidden="true"><i/><i/><i/><i/></div>设备 · 生产 · 能源</div>
       </aside>
       <div className="workspace">
-        <header className="topbar"><div className="breadcrumb"><span>管理工作台</span><span aria-hidden="true">/</span><strong>{active.label}</strong></div>
-          <div className="topbar-right"><span className="initialization-tag">铜冶炼二期</span>
-            {debugMode && <span className="status-pill">{ready.data?.database?.status === 'UP' && !ready.error ? '业务数据正常' : '等待业务数据'}</span>}
-          </div>
-        </header>
         <main data-system={active.system} id="main-content" tabIndex={-1}>
-          {active.system === 2 && <PageHeading title={active.label} context="系统二 · 生产协同" description={active.description}/>}
+          {active.system === 2 && <PageHeading title={active.label} context="生产协同" description={active.description}/>}
           {page === 'equipment' ? <EquipmentPage initialEquipmentId={equipmentTarget} overview={overview.data} onStatsRefresh={overview.reload} /> :
             page === 'network' ? <NetworkPage openEquipment={openEquipment}/> :
             page === 'operations' ? <MaintenancePage/> :

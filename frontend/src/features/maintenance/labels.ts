@@ -46,7 +46,7 @@ export const sourceTypeLabels: Record<string, string> = {
 };
 /** 事件来源：采集判定与人工补录必须一眼区分，否则补录会看起来像自动报警。 */
 export const eventSourceLabels: Record<string, string> = {
-  REALTIME: '自动采集', HISTORY: '历史回放', MANUAL: '人工补录',
+  REALTIME: '自动采集', HISTORY: '历史回放', MANUAL: '人工补录', 'DEMO-LIVE': '模拟采集',
 };
 export const inspectionResultLabels: Record<string, string> = {NORMAL: '正常', ABNORMAL: '异常'};
 export const reviewResultLabels: Record<string, string> = {
@@ -63,18 +63,11 @@ export const parameterCodeLabels: Record<string, string> = {
   temperature: '温度', pressure: '压力', level: '液位', speed: '速度', diameter: '直径', tension: '张力',
   TEMP: '温度', PRESSURE: '压力', LEVEL: '液位', SPEED: '速度', DIAMETER: '直径', TENSION: '张力',
 };
-/** 单位编码 → 常用符号；未收录的保持原样（Pa、N 这类本身就是通用写法）。 */
-const unitLabels: Record<string, string> = {
-  C: '℃', '°C': '℃', PCT: '%', PERCENT: '%', M_PER_MIN: 'm/min', M_PER_SEC: 'm/s', MM: 'mm', M: 'm',
-};
+export { formatUnit } from '../../lib/reading.ts';
 /** 参数展示名：优先用库里的中文参数名，缺失时按编码翻译。 */
 export function parameterText(code: string | null | undefined, name?: string | null): string {
   if (name) return name;
   return label(parameterCodeLabels, code);
-}
-export function formatUnit(code: string | null | undefined): string {
-  if (!code) return '';
-  return unitLabels[code] ?? code;
 }
 /** 流转动作：库里存的是环节编码（CREATE / REVIEW …），页面一律显示业务动作名。 */
 export const actionTypeLabels: Record<string, string> = {

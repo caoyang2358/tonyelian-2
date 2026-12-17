@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  actionTypeLabels, endReasonLabels, formatUnit, parameterText, parameterCodeLabels,
+  actionTypeLabels, endReasonLabels, eventSourceLabels, formatUnit, parameterText, parameterCodeLabels,
 } from '../src/features/maintenance/labels.ts';
 
 // 后端返回的是稳定英文枚举码，页面必须全部翻成中文；
@@ -32,6 +32,12 @@ test('单位编码转常用符号，未收录的保持原样', () => {
   assert.equal(formatUnit('M_PER_MIN'), 'm/min');
   assert.equal(formatUnit('Pa'), 'Pa');
   assert.equal(formatUnit(null), '');
+});
+
+test('模拟采集与实时采集、人工补录使用不同的事件标签', () => {
+  assert.equal(eventSourceLabels['DEMO-LIVE'], '模拟采集');
+  assert.equal(eventSourceLabels.REALTIME, '自动采集');
+  assert.equal(eventSourceLabels.MANUAL, '人工补录');
 });
 
 test('结束原因翻译成业务说法', () => {

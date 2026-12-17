@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { PageResult, SensorHistoryRecord, SensorRuleVersion } from '../../lib/api';
-import { formatReadingValue } from '../../lib/reading';
+import { formatReadingQuality, formatReadingTime as formatTime, formatReadingValue, formatUnit } from '../../lib/reading';
 import { nowIso } from '../../lib/dataClock';
 import './equipment.css';
 
@@ -22,23 +22,19 @@ function toInputValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function formatTime(value: string | null): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', {hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'});
-}
-
 /** 采集来源对用户可读化。DEMO-SEED 是联调脚本写入的固定标识，直接显示会像生产系统代号。 */
 function sourceSystemLabel(source: string | null): string {
   if (!source) return '来源未标';
   if (source === 'DEMO-SEED') return '演示数据（脚本生成）';
+  if (source === 'DEMO-LIVE') return '模拟采集';
   return source;
 }
 
 /** 默认查最近 24 小时：现场最常见的诉求是"刚才那波数据到底有没有"。 */
 function defaultRange(): {from: string; to: string} {
-  const now = new Date(nowIso());
+  // 初始化的服务端时钟是一次性快照。截止不含且选择器精确到分钟，取下一分钟才包含最新采样。
+  const now = new Date(Math.max(Date.now(), Date.parse(nowIso())));
+  now.setMinutes(now.getMinutes() + 1, 0, 0);
   return {from: toInputValue(new Date(now.getTime() - 24 * 3600 * 1000)), to: toInputValue(now)};
 }
 
@@ -118,10 +114,10 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
                 {record.valueText && !record.value
                   ? record.valueText
                   : (formatReadingValue(record.value, decimalPlaces) ?? '—')}
-                <small>{record.sourceUnit ?? unitCode ?? ''}</small>
+                <small>{formatUnit(record.sourceUnit ?? unitCode)}</small>
               </span>
               <span className="eq-sensor-record-meta">
-                {record.qualityCode ?? '质量码未标'} · {sourceSystemLabel(record.sourceSystem)}
+                {formatReadingQuality(record.qualityCode)} · {sourceSystemLabel(record.sourceSystem)}
               </span>
             </li>)}
           </ul>)}
@@ -145,7 +141,7 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
                     : version.rule.triggerMode === 'SUSTAINED' ? `持续 ${version.rule.durationSeconds ?? 0} 秒`
                     : '触发方式未配'}
                 </span>
-                <span>{version.rule.unitCode ?? unitCode ?? '单位未配'}</span>
+                <span>{formatUnit(version.rule.unitCode ?? unitCode) || '单位未配'}</span>
               </div>
               {version.reason && <p className="eq-form-hint">修改原因：{version.reason}</p>}
               {version.affectedEventIds.length > 0 && <p className="eq-form-hint">

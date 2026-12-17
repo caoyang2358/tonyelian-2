@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""演示读数灌入脚本（S1-P09 最新值 / S1-P10 历史读数）。
+"""静态历史样本（S1-P09 最新值 / S1-P10 历史读数），不回放历史报警。
+实时演示请按 scripts/README.md 开启后端 PHASE2_DEMO_READINGS_ENABLED。
 
 只用于本机演示与联调，不属于接口契约的一部分：
 
@@ -20,8 +21,7 @@
 
 数值口径（结项整改）：
   - 按参数的正常/报警阈值（无阈值时按参数类型的合理量程）生成，限制上下限；
-  - 主体在正常范围内做缓慢正弦 + 小幅随机波动，约 3% 的采样点轻微超限，
-    用于演示「异常可触发但不频繁」，不出现违背行业实际的离谱数值；
+  - 主体在正常范围内做缓慢正弦 + 小幅随机波动，少量历史采样点轻微超限；
   - 最新值快照的 limit_status 按生成值是否超限自动判定（也可用 --limit-status 指定）。
 """
 
@@ -311,6 +311,19 @@ def build_rows(count: int, interval_minutes: int, decimals: int,
 
 def seed(config: dict[str, str], args) -> None:
     target = resolve_target(config, args.sensor_code, args.parameter_code)
+    protected = run_sql(f"""
+        SELECT EXISTS (
+            SELECT 1 FROM ods_sensor_data WHERE sensor_code={sql_str(args.sensor_code)}
+             AND parameter_code={sql_str(args.parameter_code)} AND source_system <> '{SEED_SOURCE}'
+        ) OR EXISTS (
+            SELECT 1 FROM ads_parameter_monitor m WHERE m.parameter_id={target['parameter_id']}
+              AND NOT EXISTS (SELECT 1 FROM ods_sensor_data d WHERE d.source_system='{SEED_SOURCE}'
+                 AND d.sensor_code={sql_str(args.sensor_code)} AND d.parameter_code={sql_str(args.parameter_code)}
+                 AND d.collect_time=m.latest_collect_time AND d.value_num=m.latest_value)
+        );
+    """, config, tuple_only=True).strip()
+    if protected == '1':
+        raise SystemExit('此参数已有实时模拟、其他来源读数或未知快照，静态脚本不覆盖。')
     target['_code'] = args.parameter_code
     target['_sensor_code'] = args.sensor_code
     decimals = int(target['places'])
@@ -377,20 +390,24 @@ ON DUPLICATE KEY UPDATE
 def clean(config: dict[str, str], args) -> None:
     target = resolve_target(config, args.sensor_code, args.parameter_code)
     sql = f"""
+DELETE m FROM ads_parameter_monitor m
+ JOIN ods_sensor_data d ON d.collect_time=m.latest_collect_time AND d.value_num=m.latest_value
+ WHERE m.sensor_id = {target['sensor_id']} AND m.parameter_id = {target['parameter_id']}
+   AND d.source_system = '{SEED_SOURCE}'
+   AND d.sensor_code = {sql_str(args.sensor_code)} AND d.parameter_code = {sql_str(args.parameter_code)};
+
 DELETE FROM ods_sensor_data
  WHERE source_system = '{SEED_SOURCE}'
    AND sensor_code = '{args.sensor_code}'
    AND parameter_code = '{args.parameter_code}';
 
-DELETE FROM ads_parameter_monitor
- WHERE sensor_id = {target['sensor_id']} AND parameter_id = {target['parameter_id']};
 """
     if args.dry_run:
         print(sql)
         return
     run_sql(sql, config)
     print(f'已清理 {args.sensor_code} / {args.parameter_code} 的演示读数与最新值快照。')
-    print('测点编码的冻结状态由 ods 记录决定，清理后可以再改编码或删除该测点。')
+    print('仅清理匹配的静态样本。仍有采集历史的测点会保留编码保护。')
 
 
 def main() -> int:

@@ -58,7 +58,7 @@ public class AlertEventAutoTriggerService {
         MANUAL_EVENT_KEPT
     }
 
-    private record ActiveEvent(long eventId, String sourceType, String startedAt) {}
+    private record ActiveEvent(long eventId, String sourceType, String startedAt, boolean simulated) {}
 
     private record Rule(long ruleVersionId, BigDecimal normalLower, BigDecimal normalUpper,
                         BigDecimal alarmLower, BigDecimal alarmUpper, String unitCode,
@@ -72,6 +72,11 @@ public class AlertEventAutoTriggerService {
      * @param observedAt  读数时间（判定时刻）
      */
     public Verdict evaluate(long parameterId, BigDecimal value, LocalDateTime observedAt) {
+        return evaluate(parameterId, value, observedAt, null);
+    }
+
+    /** 模拟读数和实际采集共用判定；只有同一来源的后续读数才能自然恢复对应事件。 */
+    Verdict evaluate(long parameterId, BigDecimal value, LocalDateTime observedAt, Long demoReadingId) {
         Rule rule = currentRule(parameterId);
         if (rule == null || (rule.alarmLower() == null && rule.alarmUpper() == null)) {
             return Verdict.NO_RULE;
@@ -84,24 +89,27 @@ public class AlertEventAutoTriggerService {
             if (active != null) {
                 return Verdict.ALREADY_ACTIVE;
             }
-            return trigger(parameterId, rule, value, observedAt);
+            return trigger(parameterId, rule, value, observedAt, demoReadingId);
         }
 
         // 读数回到报警范围内：只有采集判定产生的事件才按「自然恢复」结束；人工补录的不自动结束。
-        if (active != null && AlertEventStates.SOURCE_REALTIME.equals(active.sourceType())) {
+        if (active != null && AlertEventStates.SOURCE_REALTIME.equals(active.sourceType())
+                && active.simulated() == (demoReadingId != null)) {
             recover(active, value, observedAt);
             return Verdict.RECOVERED;
         }
-        return active != null ? Verdict.MANUAL_EVENT_KEPT : Verdict.NORMAL;
+        if (active == null) return Verdict.NORMAL;
+        return AlertEventStates.SOURCE_MANUAL.equals(active.sourceType())
+                ? Verdict.MANUAL_EVENT_KEPT : Verdict.ALREADY_ACTIVE;
     }
 
     private Rule currentRule(long parameterId) {
         List<Rule> rows = jdbc.query("""
                 SELECT rule_version_id, normal_lower, normal_upper, alarm_lower, alarm_upper,
                        unit_code, trigger_mode
-                  FROM p2_alert_rule_version
-                 WHERE parameter_id = ? AND enabled = 1
-                 ORDER BY rule_version DESC LIMIT 1
+                  FROM (SELECT * FROM p2_alert_rule_version
+                         WHERE parameter_id = ? ORDER BY rule_version DESC LIMIT 1) latest
+                 WHERE enabled = 1
                 """, (rs, row) -> new Rule(
                 rs.getLong("rule_version_id"),
                 rs.getBigDecimal("normal_lower"), rs.getBigDecimal("normal_upper"),
@@ -114,17 +122,18 @@ public class AlertEventAutoTriggerService {
         List<ActiveEvent> rows = jdbc.query("""
                 SELECT event_id,
                        JSON_UNQUOTE(JSON_EXTRACT(source_reference, '$.type')) AS source_type,
-                       DATE_FORMAT(started_at, '%Y-%m-%dT%H:%i:%s') AS started_at
+                       JSON_UNQUOTE(JSON_EXTRACT(source_reference, '$.sourceSystem')) = 'DEMO-LIVE' AS simulated,
+                       DATE_FORMAT(started_at, '%Y-%m-%dT%H:%i:%s.%f') AS started_at
                   FROM p2_alert_event
                  WHERE parameter_id = ? AND ended_at IS NULL
                 """, (rs, row) -> new ActiveEvent(
                 rs.getLong("event_id"),
                 rs.getString("source_type"),
-                rs.getString("started_at")), parameterId);
+                rs.getString("started_at"), rs.getBoolean("simulated")), parameterId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    private Verdict trigger(long parameterId, Rule rule, BigDecimal value, LocalDateTime observedAt) {
+    private Verdict trigger(long parameterId, Rule rule, BigDecimal value, LocalDateTime observedAt, Long demoReadingId) {
         List<long[]> refs = jdbc.query("""
                 SELECT s.sensor_id, s.equipment_id
                   FROM dim_sensor_parameter p
@@ -137,7 +146,8 @@ public class AlertEventAutoTriggerService {
         }
         long sensorId = refs.get(0)[0];
         long equipmentId = refs.get(0)[1];
-        String reference = "{\"type\":\"" + AlertEventStates.SOURCE_REALTIME + "\"}";
+        String reference = demoReadingId == null ? "{\"type\":\"REALTIME\"}"
+                : "{\"type\":\"REALTIME\",\"sourceSystem\":\"DEMO-LIVE\",\"recordId\":\"" + demoReadingId + "\"}";
         try {
             jdbc.update("""
                     INSERT INTO p2_alert_event
