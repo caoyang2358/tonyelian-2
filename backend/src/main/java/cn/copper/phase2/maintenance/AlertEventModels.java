@@ -44,6 +44,7 @@ public final class AlertEventModels {
             String unitCode,
             /** 事件来源：REALTIME / HISTORY 为采集判定，MANUAL 为人工补录。列表用标签区分两者。 */
             String sourceType,
+            String sourceSystem,
             List<String> repairOrderIds,
             /**
              * 该事件派生的工单状态（与 repairOrderIds 同序）。

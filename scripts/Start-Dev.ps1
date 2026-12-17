@@ -9,6 +9,7 @@ $runningFrontend = Get-OwnedProcess 'frontend'
 if ($ExternalDatabase) {
     Import-DevelopmentEnvironment
     # External databases are never initialized, seeded or migrated by this startup script.
+    $env:PHASE2_DEMO_READINGS_ENABLED = 'false'
     $env:PHASE2_RUN_MIGRATIONS = 'false'
 } else {
     & "$PSScriptRoot/Initialize-Database.ps1"

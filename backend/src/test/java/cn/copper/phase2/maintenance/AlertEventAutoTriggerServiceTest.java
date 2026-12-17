@@ -130,6 +130,18 @@ class AlertEventAutoTriggerServiceTest {
         verify(jdbc, never()).update(contains("UPDATE p2_alert_event"), any(Object[].class));
     }
 
+    @Test
+    void simulationCannotRecoverARealAlertAndViceVersa() throws Exception {
+        stubRule("80", "90");
+        stubActiveEvents(List.of(activeEvent(31L, "REALTIME", "2026-12-14T20:00:00")));
+        assertThat(service.evaluate(PARAMETER_ID, BigDecimal.TEN, NOW, 5L))
+                .isEqualTo(AlertEventAutoTriggerService.Verdict.ALREADY_ACTIVE);
+        stubActiveEvents(List.of(record("ActiveEvent", 32L, "REALTIME", "2026-12-14T20:00:00", true)));
+        assertThat(service.evaluate(PARAMETER_ID, BigDecimal.TEN, NOW))
+                .isEqualTo(AlertEventAutoTriggerService.Verdict.ALREADY_ACTIVE);
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
+
     // ---------------------------------------------------------------- 反射造私有 record
 
     private void stubRule(String normalUpper, String alarmUpper) throws Exception {
@@ -150,7 +162,7 @@ class AlertEventAutoTriggerServiceTest {
     }
 
     private Object activeEvent(long eventId, String sourceType, String startedAt) throws Exception {
-        return record("ActiveEvent", eventId, sourceType, startedAt);
+        return record("ActiveEvent", eventId, sourceType, startedAt, false);
     }
 
     private static Object record(String simpleName, Object... args) throws Exception {

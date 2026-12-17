@@ -70,16 +70,18 @@ function durationText(value: unknown): string {
 
 const referenceKeyLabels: Record<string, string> = {
   type: '采集方式', window: '统计窗口', sampleCount: '参与计算采样点数',
+  recordId: '读数编号', sourceSystem: '数据来源',
   operator: '补录人', reason: '补录原因',
 };
 const referenceTypeLabels: Record<string, string> = {
-  REALTIME: '实时采集', HISTORY: '历史回放', MANUAL: '人工补录',
+  REALTIME: '实时采集', HISTORY: '历史回放', MANUAL: '人工补录', 'DEMO-LIVE': '模拟采集',
 };
 
 /** 来源码单独取一次：列表用 sourceType，详情只有 sourceReference，两处要给出同一个结论。 */
 function sourceTypeOf(reference: unknown): string | null {
   if (!reference || typeof reference !== 'object' || Array.isArray(reference)) return null;
-  const type = (reference as Record<string, unknown>).type;
+  const {type, sourceSystem} = reference as Record<string, unknown>;
+  if (sourceSystem === 'DEMO-LIVE') return sourceSystem;
   return typeof type === 'string' ? type : null;
 }
 
@@ -89,7 +91,7 @@ function referenceText(value: unknown): string {
   const parts: string[] = [];
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
     const name = referenceKeyLabels[key] ?? key;
-    const text = key === 'type' ? label(referenceTypeLabels, String(raw), String(raw))
+    const text = key === 'type' || key === 'sourceSystem' ? label(referenceTypeLabels, String(raw), String(raw))
       : key === 'window' ? durationText(raw) : String(raw);
     parts.push(`${name} ${text}`);
   }
@@ -452,7 +454,7 @@ export function AlertsTab({onRepairRequest}: {onRepairRequest?: (handoff: Repair
                       return open ? <span>{label(orderStatusLabels, open)}</span> : null;
                     })()
                   : '未报修'}</span>
-              <span className="alert-card-meta">#{item.eventId} · {label(eventSourceLabels,item.sourceType,'—')}<time>{formatTime(item.startedAt)}</time></span>
+              <span className="alert-card-meta">#{item.eventId} · {label(eventSourceLabels, item.sourceSystem === 'DEMO-LIVE' ? item.sourceSystem : item.sourceType, '—')}<time>{formatTime(item.startedAt)}</time></span>
             </button>)}
           </div>}
       {items && items.length > 0 && <Pager page={page} pageSize={pageSize} total={total} unit="条"

@@ -68,7 +68,7 @@ class AlertEventApiTest {
                 new AlertEventItem("9", "3", "1#结晶牵引机", "11", "TC-001", "21", "TEMP", "熔化温度",
                         TRIGGERED_AT, TRIGGERED_AT, RECOVERED_AT, RECOVERED_AT, "RECOVERED",
                         AlertEventStates.RECOVERED, AlertEventStates.PENDING,
-                        AlertEventStates.REPAIR_WAITING, AlertEventStates.PRIORITY_NORMAL, "82.5", "℃", AlertEventStates.SOURCE_REALTIME,
+                        AlertEventStates.REPAIR_WAITING, AlertEventStates.PRIORITY_NORMAL, "82.5", "℃", AlertEventStates.SOURCE_REALTIME, null,
                         List.of("14"), List.of("IN_REPAIR"), 1)));
 
         mvc.perform(get("/api/v1/alert-events"))

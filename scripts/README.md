@@ -15,9 +15,26 @@
 
 完整前提、数据库连接、首次/重复启动和故障处理见[根说明](../README.md)。脚本支持 Windows PowerShell 5.1 / PowerShell 7；不能直接在 Linux shell 中执行。其他平台可按前后端说明手工启动，并提供独立 MySQL 开发库。
 
-## 新增异常事件
+## 测点实时模拟与自动报警
 
-两条路，优先用页面：
+演示前备份独立开发库。模拟默认关闭。项目已运行时先用 `.\scripts\Stop-Dev.ps1 -KeepDatabase` 停止前后端，再在项目根目录运行以下命令。
+
+```powershell
+$env:PHASE2_DEMO_READINGS_ENABLED = 'true'
+.\scripts\Start-Dev.ps1
+```
+
+1. 在「设备管理 → 1#熔化炉 → 测点」展开温度测点，查看最新读数、历史和规则。设备组网中已放置的测点也能查看相同读数。
+2. 在「运维管理 → 异常事件提醒」查看标有「模拟采集」的事件。详情中的读数编号对应触发时的原始记录。恢复后到「历史异常事件」查看。
+3. 默认每 10 秒采集一次，可用 `PHASE2_DEMO_READINGS_INTERVAL_MS` 调整间隔。每 12 次采集轮换一个有报警阈值的参数，使其连续 4 次超限。读数、最新值和报警判定按参数在同一事务内完成。持续超限期间同一参数最多有一条进行中事件。回到报警范围内只自动结束匹配的模拟事件，保留人工补录、其他来源事件和维修工单。
+
+仅在 development 环境的本机独立库 `copper_phase2_dev` 或集成测试库 `copper_phase2_demo_test` 启用。`-ExternalDatabase` 会关闭模拟。只采集已启用、来源为 `DEV_DEMO_METADATA`、类型和单位受支持的非能源测点，跳过已有其他来源读数的参数。仅在没有任何规则版本时写入初始演示规则，已有规则即使停用也会保留。演示阈值不能作为现场依据。
+
+停止模拟时将开关设为 `'false'` 并重启前后端。运行期间会持续写入 `DEMO-LIVE` 读数。停止后历史仍保留，已有采集记录的测点受编码修改和物理删除限制。`seed_demo_readings.py` 只用于静态历史样本（`DEMO-SEED`），不触发报警，`--clean` 不清理实时模拟。
+
+## 手工补录异常事件
+
+只有需要手工补录或单独测试时才使用以下入口。演示测点自动报警时无需执行补录脚本。
 
 1. **页面**（推荐，用户日常用法）：运维管理 → 异常事件提醒 → 「人工补录事件」。选设备/测点/参数、填超限数值与补录原因即可；来源固定记为「人工补录」，列表有「来源」列区分，详情里能看到补录人与原因。
 2. **脚本**（批量造演示数据或没开前端时）：`Add-AlertEvent.ps1`。
@@ -32,7 +49,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Add-AlertEvent.ps1
 # 该参数已有一条未结束事件时，先按"自动恢复"结束旧的再写新的
 .\scripts\Add-AlertEvent.ps1 -SensorCode TEMP-001 -Value 99.1 -EndPrevious
 
-# 模拟采集判定（列表显示"自动采集"，用于演示自动报警）
+# 直接写入标为 REALTIME 的联调事件，跳过读数采集和阈值判定
 .\scripts\Add-AlertEvent.ps1 -SensorCode TEMP-002 -Value 98.6 -Source REALTIME
 ```
 

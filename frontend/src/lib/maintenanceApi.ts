@@ -68,6 +68,7 @@ export interface AlertEventItem {
   triggerValue: string | null; unitCode: string | null;
   /** 事件来源：REALTIME/HISTORY 为采集判定，MANUAL 为人工补录；列表据此打标签。 */
   sourceType?: string | null;
+  sourceSystem?: string | null;
   repairOrderIds: string[];
   /** 与 repairOrderIds 同序；列表只展示状态（未报修 / 维修中 / 已完成…），单号在详情里看。 */
   repairOrderStatuses?: string[];

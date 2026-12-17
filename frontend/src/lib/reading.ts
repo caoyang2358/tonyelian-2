@@ -14,6 +14,30 @@
 
 const DECIMAL_PATTERN = /^([+-]?)(\d*)(?:\.(\d*))?$/;
 
+const unitLabels: Record<string, string> = {
+  C: '℃', '°C': '℃', PCT: '%', PERCENT: '%', M_PER_MIN: 'm/min', M_PER_SEC: 'm/s', MM: 'mm', M: 'm',
+};
+export function formatUnit(code: string | null | undefined): string {
+  if (!code) return '';
+  return unitLabels[code] ?? code;
+}
+
+// 质量码描述采集是否可靠，读数本身仍可能超过报警阈值。
+const qualityLabels: Record<string, string> = {
+  GOOD: '采集质量良好', BAD: '采集质量异常', UNCERTAIN: '采集质量待核实',
+};
+export function formatReadingQuality(code: string | null | undefined): string {
+  if (!code) return '质量码未标';
+  return qualityLabels[code] ?? code;
+}
+
+export function formatReadingTime(value: string | null): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  return date.toLocaleString('zh-CN', {hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'});
+}
+
 /** 数值型读数按精度补齐小数位；空值与文本型读数不在本函数职责内，原样返回。 */
 export function formatReadingValue(value: string | null | undefined, decimalPlaces: number): string | null {
   if (value == null) return null;

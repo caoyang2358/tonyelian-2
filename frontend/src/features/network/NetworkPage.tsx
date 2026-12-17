@@ -1,6 +1,6 @@
 import { PageHeading } from '../../components/PageHeading';
 import { Icon } from '../../components/Icon';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 
 const processGlyphs: Record<string, string> = {
@@ -13,6 +13,8 @@ const processGlyphs: Record<string, string> = {
 import type { PointerEvent } from 'react';
 import { ApiError, api, fetchApi } from '../../lib/api';
 import type { Equipment, SensorSummary } from '../../lib/api';
+import { limitLabels, useLiveSensor } from '../../lib/useLiveSensor';
+import { formatReadingQuality, formatReadingTime, formatReadingValue, formatUnit } from '../../lib/reading';
 
 type Kind = 'EQUIPMENT' | 'SENSOR';
 interface Node { nodeId: string; kind: Kind; objectId: string; xPercent: string; yPercent: string }
@@ -73,7 +75,7 @@ export function NetworkPage({openEquipment}: {openEquipment: (id: string) => voi
   }, [reload]);
 
   return <section className="network-panel">
-    <PageHeading title="设备组网" context="系统一 · 车间工艺" description="从工艺到设备，再到测点，查看各车间的关联关系。"/>
+    <PageHeading title="设备组网" context="车间工艺" description="从工艺到设备，再到测点，查看各车间的关联关系。"/>
     {loading && <p role="status">正在读取车间资料…</p>}
     {notice && <p className="network-notice" role="status">{notice} <button className="button button-small" type="button" onClick={() => setReload(value => value + 1)}>刷新资料</button></p>}
     {workshops.map(workshop => <section className="network-workshop" key={workshop.id} aria-label={workshop.name}>
@@ -98,7 +100,8 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [selected, setSelected] = useState<Node>();
-  const [details, setDetails] = useState<{lines: string[]; hasReadings: boolean}>({lines: [], hasReadings: false});
+  const [pendingRemoval, setPendingRemoval] = useState<{node: Node; edges: Edge[]}>();
+  const sensorView = useLiveSensor(selected?.kind === 'SENSOR' ? selected.objectId : null);
   const [busy, setBusy] = useState(false);
   const [versionConflict, setVersionConflict] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
@@ -139,26 +142,6 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
     return () => controller.abort();
   }, [selectedEquipmentId, workshopId, refresh]);
 
-  useEffect(() => {
-    setDetails({lines: [], hasReadings: false});
-    if (!selected || selected.kind !== 'SENSOR') return;
-    const controller = new AbortController();
-    const {signal} = controller;
-    const load = async () => {
-      const {data: info} = await api.sensorDetail(selected.objectId, signal);
-      const lines = [info.purpose, info.dataSource].filter((value): value is string => Boolean(value));
-      const parameters = info.parameters;
-      const values = await Promise.allSettled(parameters.map(parameter =>
-        api.sensorLatest(parameter.parameterId, signal)));
-      return {hasReadings: true, lines: [...lines, ...parameters.map((parameter, index) => {
-        const result = values[index];
-        return parameter.name + ' · ' + (result.status === 'fulfilled' ? readingText(result.value.data) : '最新值暂不可用');
-      })]};
-    };
-    void load().then(lines => { if (!signal.aborted) setDetails(lines); })
-      .catch(error => { if (!signal.aborted) setDetails({lines: [message(error)], hasReadings: false}); });
-    return () => controller.abort();
-  }, [selected]);
   const layout = showSaved ? saved : draft ?? saved;
   if (!layout) return <p role="status">{workshopName} · {status || '正在加载布局…'} {status && <button onClick={() => {setStatus(''); setRefresh(value => value + 1);}}>重试</button>}</p>;
   const equipmentById = new Map(equipment.map(row => [row.id, row]));
@@ -225,14 +208,18 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
     }});
     setSensorCandidate('');
   };
-  const removeNode = (node: Node) => {
+  const requestRemoval = (node: Node) => {
     if (!draft) return;
     if (node.kind === 'EQUIPMENT' && !repeatedEquipmentIds.has(node.objectId) && sensorsByNode.has(node.nodeId)) {
       setStatus('请先移除这台设备下的测点标记，再移除设备。');
       return;
     }
     const attachedEdges = draft.edges.filter(edge => edge.fromNodeId === node.nodeId || edge.toNodeId === node.nodeId);
-    if (attachedEdges.length && !window.confirm('移除「' + title(node) + '」会同时移除 ' + attachedEdges.length + ' 条关联连线。确定移除？')) return;
+    if (attachedEdges.length) setPendingRemoval({node, edges: attachedEdges});
+    else removeNode(node, attachedEdges);
+  };
+  const removeNode = (node: Node, attachedEdges: Edge[]) => {
+    if (!draft) return;
     setDraft({...draft, nodes: draft.nodes.filter(item => item.nodeId !== node.nodeId),
       edges: draft.edges.filter(edge => !attachedEdges.includes(edge))});
     if (selected?.nodeId === node.nodeId) setSelected(undefined);
@@ -402,8 +389,15 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
       </>}
       {selected.kind === 'SENSOR' && sensorOwner(selected) &&
         <p>所属设备 {equipmentName(sensorOwner(selected)!.equipmentId)}</p>}
-      {details.lines.map((line, index) => <div key={index}>{line}</div>)}
-      {selected.kind === 'SENSOR' && !details.hasReadings && layout.latestBySensorId?.[selected.objectId]?.map(value =>
+      {sensorView.error && <p role="status">{sensorView.error}</p>}
+      {sensorView.detail && <>
+        <p>{sensorView.detail.purpose}</p>
+        {sensorView.detail.parameters.map(parameter => {
+          const latest = sensorView.readings[parameter.parameterId];
+          return <div key={parameter.parameterId}>{parameter.name} · {latest ? readingText(latest, parameter.decimalPlaces) : '最新值暂不可用'}</div>;
+        })}
+      </>}
+      {selected.kind === 'SENSOR' && !sensorView.detail && layout.latestBySensorId?.[selected.objectId]?.map(value =>
         <div key={value.parameterId}>参数 {value.parameterId} · {readingText(value)}</div>)}
       </>}
       {readingNotice && <p className="network-availability">{readingNotice}</p>}
@@ -428,7 +422,7 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
       <div className="network-node-list">{draft.nodes.map(node => <div key={node.nodeId}>
         <span>{title(node)} <small>{node.kind === 'EQUIPMENT' ? node.xPercent + '%, ' + node.yPercent + '%'
           : parentNode(node) ? '所属 ' + equipmentName(sensorOwner(node)!.equipmentId) : '待归属'}</small></span>
-        <button className="button button-small" type="button" onClick={() => removeNode(node)}>移除</button>
+        <button className="button button-small" type="button" onClick={() => requestRemoval(node)}>移除</button>
       </div>)}</div>
       </div>
       <div className="network-edit-section">
@@ -457,11 +451,59 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
       {saved && saved.version !== draft.version && <p role="status">草稿基于版本 {draft.version}，已保存版本为 {saved.version}。</p>}
       </div>
     </fieldset> : null}
+    {pendingRemoval && <NodeRemovalDialog node={pendingRemoval.node} name={title(pendingRemoval.node)}
+      workshopName={workshopName} equipment={equipmentById.get(pendingRemoval.node.objectId)}
+      edgeCount={pendingRemoval.edges.length} onClose={confirmed => {
+        if (confirmed) removeNode(pendingRemoval.node, pendingRemoval.edges);
+        setPendingRemoval(undefined);
+      }}/>}
   </>;
 }
 
-function readingText(value: Reading) {
-  const reading = value.value ?? value.valueText;
-  return [reading === null ? '待数据' : reading, value.unitCode, value.collectTime, value.qualityStatus, value.limitStatus, value.monitoringStatus, value.dataSource]
+function NodeRemovalDialog({node, name, workshopName, equipment, edgeCount, onClose}: {
+  node: Node; name: string; workshopName: string; equipment?: Equipment;
+  edgeCount: number; onClose: (confirmed: boolean) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  const isEquipment = node.kind === 'EQUIPMENT';
+  useEffect(() => { dialog.current?.showModal(); }, []);
+
+  return <dialog ref={dialog} className="network-removal" aria-labelledby={id} aria-describedby={id + '-details'}
+    onClose={event => onClose(event.currentTarget.returnValue === 'remove')}>
+    <form method="dialog">
+      <h3 id={id}><Icon name="alert" size={21}/>从组网图移除{isEquipment ? '设备' : '测点'}？</h3>
+      <div id={id + '-details'}>
+        <div className="network-selection">
+          <span className="network-selection-symbol">
+            {isEquipment ? <EquipmentGlyph typeCode={equipment?.typeCode} name={equipment?.name} size={34}/>
+              : <Icon name="network" size={26}/>}
+          </span>
+          <div><strong>{name}</strong><small>{workshopName}</small></div>
+        </div>
+        <p>将同时移除 <strong>{edgeCount} 条关联连线</strong>。<br/>
+          保存布局后生效，{isEquipment ? '设备档案' : '测点数据'}不受影响。</p>
+      </div>
+      <footer>
+        <button className="button" value="cancel">取消</button>
+        <button className="button button-primary" value="remove">确认移除</button>
+      </footer>
+      <button className="network-removal-close" aria-label="关闭" value="cancel">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+          strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </form>
+  </dialog>;
+}
+
+const monitorLabels: Record<string, string> = {ONLINE: '在线', STALE: '数据过期', DISABLED: '已停用', UNKNOWN: '暂无数据'};
+
+function readingText(value: Reading, places?: number) {
+  const reading = (places === undefined ? value.value : formatReadingValue(value.value, places)) ?? value.valueText;
+  return [reading === null ? '待数据' : reading + ' ' + formatUnit(value.unitCode),
+    value.collectTime && formatReadingTime(value.collectTime),
+    value.qualityStatus && formatReadingQuality(value.qualityStatus),
+    limitLabels[value.limitStatus ?? ''] ?? value.limitStatus, monitorLabels[value.monitoringStatus] ?? value.monitoringStatus,
+    value.dataSource === 'DEV_DEMO_METADATA' ? '模拟数据' : value.dataSource]
     .filter(Boolean).join(' · ');
 }

@@ -106,6 +106,7 @@ public class AlertEventRepository {
                    %s AS event_state, %s AS handling_state, %s AS repair_state, %s AS priority,
                    e.trigger_value, e.unit_code,
                    JSON_UNQUOTE(JSON_EXTRACT(e.source_reference, '$.type')) AS source_type,
+                   JSON_UNQUOTE(JSON_EXTRACT(e.source_reference, '$.sourceSystem')) AS source_system,
                    (SELECT GROUP_CONCAT(r.repair_order_id ORDER BY r.repair_order_id)
                       FROM p2_repair_order r
                      WHERE r.source_alert_event_id = e.event_id) AS repair_order_ids,
@@ -140,6 +141,7 @@ public class AlertEventRepository {
             rs.getString("trigger_value"),
             rs.getString("unit_code"),
             rs.getString("source_type"),
+            rs.getString("source_system"),
             splitIds(rs.getString("repair_order_ids")),
             splitIds(rs.getString("repair_order_statuses")),
             rs.getInt("version"));

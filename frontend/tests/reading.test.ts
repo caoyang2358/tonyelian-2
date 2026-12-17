@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatReadingValue } from '../src/lib/reading.ts';
+import { formatReadingQuality, formatReadingTime, formatReadingValue } from '../src/lib/reading.ts';
+
+test('采样时间能区分同一分钟内的多条读数', () => {
+  assert.match(formatReadingTime('2026-12-17T13:51:41'), /13:51:41/);
+  assert.match(formatReadingTime('2026-12-17T13:51:51'), /13:51:51/);
+  assert.equal(formatReadingTime(null), '—');
+});
+
+test('采集质量良好时仍允许显示超限报警，未识别的质量码保留原值', () => {
+  assert.equal(formatReadingQuality('GOOD'), '采集质量良好');
+  assert.equal(formatReadingQuality('EXTERNAL'), 'EXTERNAL');
+  assert.equal(formatReadingQuality(null), '质量码未标');
+});
 
 // 读数在库里是 DECIMAL(20,6)，读回一律带 6 位小数。页面按参数精度显示，
 // 所以 0/1/2/3 位都要能正确收拢，且不能因为转 Number 丢掉大数末位。
