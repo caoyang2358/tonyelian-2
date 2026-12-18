@@ -227,6 +227,15 @@ public class ProductionCommandService {
         return openIds.size();
     }
 
+    /** 该任务是否已有过开工/停工片段（含只登记停工时间的片段，不含作废）。 */
+    private boolean hasAnyExecution(long taskId) {
+        Long count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM p2_output_record
+                WHERE task_id = ? AND record_type = 'EXECUTION' AND voided_at IS NULL
+                """, Long.class, taskId);
+        return count != null && count > 0;
+    }
+
     /** 该任务当前是否有"开了工还没停工"的片段；有则返回其开工时间。 */
     private LocalDateTime openExecutionStart(long taskId) {
         return jdbc.query("""
@@ -1883,7 +1892,9 @@ public class ProductionCommandService {
 
         // 停止事实入时间线：该任务有没填停工的片段就全部补全（不止最近一段），
         // 结束即定稿，遗留片段按结束时的停工时间收口，避免「已结束却仍显示进行中」。
-        if (closeAllOpenExecutions(taskId, stoppedAt) == 0) {
+        // 已有完整开工/停工片段时不再补一条只有停工时间的记录，否则会和已有片段重叠成
+        // 「未登记 ~ 结束时间」的重复行；只有从未登记过任何开工/停工片段时才补记结束时间。
+        if (closeAllOpenExecutions(taskId, stoppedAt) == 0 && !hasAnyExecution(taskId)) {
             // 结束表单填的是 reason（差额原因也写这里），原先只取 notes 导致填的原因丢掉，差额无从解释。
             String endReason = str(body, "reason");
             if (endReason == null || endReason.isBlank()) {

@@ -571,6 +571,35 @@ class ProductionFlowIT {
     }
 
     @Test
+    void completingTaskAfterReviewDoesNotAddOverlappingStopOnlyExecution() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        long taskId = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+        // 先登记一段完整的开工→停工片段（已停工，不存在未收口片段）
+        Map<String, Object> exec = baseBody();
+        exec.put("taskId", String.valueOf(taskId));
+        exec.put("expectedVersion", String.valueOf(repo.findTask(taskId).version()));
+        exec.put("actualDate", ROD_DAY.toString());
+        exec.put("startedAt", ROD_DAY + "T08:00:00+08:00");
+        exec.put("stoppedAt", ROD_DAY + "T09:00:00+08:00");
+        commands.recordExecution(exec);
+        plateInput(taskId, ROD_DAY, "1.000");
+        rodOutput(taskId, ROD_DAY, "0.900");
+        confirm(workshop, ROD_DAY);
+        // 核对后再结束任务：不应再补一条「只有停工时间」的重叠记录
+        completeTask(taskId, ROD_DAY, "集成测试结束任务");
+
+        java.util.List<ProductionRepository.ExecutionRow> executions = repo.taskExecutions(taskId);
+        assertEquals(1, executions.size(), "已有一段完整开工/停工记录，结束任务不应再多出一条");
+        assertNotNull(executions.get(0).startedAt());
+        assertNotNull(executions.get(0).stoppedAt());
+        Long stopOnly = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM p2_output_record WHERE task_id = ? AND record_type = 'EXECUTION' "
+                        + "AND started_at IS NULL", Long.class, taskId);
+        assertEquals(0L, stopOnly, "不应出现只有结束时间、没有开工时间的重叠记录");
+    }
+
+    @Test
     void emptyUnplannedTaskCanBeCancelledAndReleasesCapacity() {
         long workshop = workshop("WS-ROD");
         long rod = material("COPPER-ROD-PHI8");
