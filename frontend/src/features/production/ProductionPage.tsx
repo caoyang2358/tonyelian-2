@@ -9,11 +9,13 @@ const tabs = [
 
 type TabId = (typeof tabs)[number]['id'];
 
-export function ProductionPage({target, taskTarget, onConsumeTarget}: {
+export function ProductionPage({target, taskTarget, onConsumeTarget, onOpenPlanning}: {
   /** 从别的页面带着车间与日期跳进来时，直接落到「实际记录」并把筛选对齐到那一天。 */
   target?: {workshopId: string; actualDate: string} | null;
   taskTarget?: ProductionTaskTarget | null;
   onConsumeTarget?: () => void;
+  /** 生产任务页提示“某订单用现货满足”时的跳转入口（订单与计划页）。 */
+  onOpenPlanning?: () => void;
 } = {}) {
   const [tab, setTab] = useState<TabId>(target ? 'records' : 'tasks');
   // 目标只消费一次：上层状态清掉后，用户自己切页签、翻日期都不会再被拉回去。
@@ -30,7 +32,7 @@ export function ProductionPage({target, taskTarget, onConsumeTarget}: {
           <small>{item.hint}</small>
         </button>)}
     </nav>
-    {tab === 'tasks' && <TasksTab initialTarget={taskTarget}/>}
+    {tab === 'tasks' && <TasksTab initialTarget={taskTarget} onOpenPlanning={onOpenPlanning}/>}
     {tab === 'records' && <RecordsTab initialTarget={target ?? null}/>}
   </>;
 }
