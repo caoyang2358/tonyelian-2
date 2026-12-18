@@ -38,7 +38,7 @@ SENSOR_FIELDS = {
 DETAIL_FIELDS = SENSOR_FIELDS | {"purpose", "hasHistory", "version", "parameters"}
 PARAM_FIELDS = {
     "parameterId", "parameterCode", "name", "dataType", "unitCode", "decimalPlaces",
-    "samplingIntervalSeconds", "processId", "enabled", "ruleVersionId", "ruleConfigured",
+    "samplingIntervalSeconds", "enabled", "ruleVersionId", "ruleConfigured",
 }
 LATEST_FIELDS = {
     "parameterId", "sensorId", "sensorCode", "parameterCode", "value", "valueText",

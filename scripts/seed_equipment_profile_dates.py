@@ -40,20 +40,18 @@ DEVICES = {
     8: ("2024-03-18", "2024-07-02", "2026-07-01", 8),   # GAUGE-02 测径仪
 }
 
-# 型号 / 厂家 / 出厂编号 / 工序（取值规则见 docs/数据来源说明.md 第 6 节：
+# 型号 / 厂家 / 出厂编号（取值规则见 docs/数据来源说明.md 第 6 节：
 # 型号按行业通用格式构造；厂家按设备类型分 4 家虚构厂商；出厂编号 = 厂商缩写-年份-流水号）
 PROFILE_EXTRA = {
-    1: ("RTF-45",    "江苏天工电炉科技有限公司", "TG-2023-0145", 1),  # 工序:熔炼
-    2: ("BWL-30",    "江苏天工电炉科技有限公司", "TG-2023-0152", 2),  # 工序:保温精炼
-    3: ("SJY-1200",  "江苏鑫铜装备科技有限公司", "XT-2023-0331", 3),  # 工序:连铸牵引（文档示例）
-    4: ("LGJ-450",   "上海华线机械制造有限公司", "HX-2023-0217", 4),  # 工序:轧制
-    5: ("LT-450",    "上海华线机械制造有限公司", "HX-2024-0083", 5),  # 工序:拉丝
-    6: ("LT-450",    "上海华线机械制造有限公司", "HX-2024-0091", 5),
-    7: ("LT-450",    "上海华线机械制造有限公司", "HX-2024-0096", 5),
-    8: ("CJ-200",    "苏州光测智能装备有限公司", "GC-2024-0058", 6),  # 工序:在线检测
+    1: ("RTF-45",    "江苏天工电炉科技有限公司", "TG-2023-0145"),
+    2: ("BWL-30",    "江苏天工电炉科技有限公司", "TG-2023-0152"),
+    3: ("SJY-1200",  "江苏鑫铜装备科技有限公司", "XT-2023-0331"),
+    4: ("LGJ-450",   "上海华线机械制造有限公司", "HX-2023-0217"),
+    5: ("LT-450",    "上海华线机械制造有限公司", "HX-2024-0083"),
+    6: ("LT-450",    "上海华线机械制造有限公司", "HX-2024-0091"),
+    7: ("LT-450",    "上海华线机械制造有限公司", "HX-2024-0096"),
+    8: ("CJ-200",    "苏州光测智能装备有限公司", "GC-2024-0058"),
 }
-# 工序 ID 按 V17__seed_demo_processes.sql 的插入顺序（1 熔炼 / 2 保温精炼 / 3 连铸牵引 /
-# 4 轧制 / 5 拉丝 / 6 在线检测）；dim_process 已有其他数据时请先核对实际 ID。
 
 DATE_FIELDS = ("commissionedOn", "warrantyExpiresOn")
 LIFE_FIELD = "expectedLifeYears"
@@ -93,7 +91,6 @@ def fill_one(equipment_id: int, dates: tuple, revert: bool) -> str:
         "model": None if revert else extra[0],
         "manufacturer": None if revert else extra[1],
         "factorySerialNo": None if revert else extra[2],
-        "processId": None if revert else str(extra[3]),
     }
     current = {k: profile.get(k) for k in target}
     if current == target:
@@ -112,7 +109,6 @@ def fill_one(equipment_id: int, dates: tuple, revert: bool) -> str:
         "profile": {
             "typeCode": profile["typeCode"],
             "model": target["model"],
-            "processId": target["processId"],
             "installationLocation": profile["installationLocation"],
             "manufacturer": target["manufacturer"],
             "factorySerialNo": target["factorySerialNo"],

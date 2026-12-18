@@ -45,7 +45,6 @@ class EquipmentWriteServiceTest {
               "profile": {
                 "typeCode": "OTHER",
                 "model": null,
-                "processId": null,
                 "installationLocation": null,
                 "manufacturer": null,
                 "factorySerialNo": null,

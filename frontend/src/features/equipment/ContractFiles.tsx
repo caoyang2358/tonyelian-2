@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { AttachmentFileKind, AttachmentItem } from '../../lib/api';
 import {
-  CONTRACT_ACCEPT, MAX_FILE_SIZE_TEXT, acceptOf, formatSize, localFileError, supportHintOf,
+  CONTRACT_ACCEPT, CONTRACT_SUPPORT_HINT, acceptOf, contractKindFor, formatSize, localFileError, supportHintOf,
 } from './attachmentLimits';
 import './equipment.css';
+import {equipmentChanged, useEquipmentResource} from './useEquipmentResource';
 
 /**
  * 维保合同卡片里的"合同文件"区（S1-F03 / F04，ownerType=MAINTENANCE_CONTRACT）。
@@ -39,21 +40,7 @@ function formatTime(value: string | null): string {
   return date.toLocaleString('zh-CN', {hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
 }
 
-/**
- * 合同文件不让用户选类别，按文件本身归类。
- *
- * <p>先看 MIME，再看扩展名兜底：浏览器偶尔不给 MIME（或只给 application/octet-stream），
- * 此时一律归 DOCUMENT，会让 png 扫描件撞上文档白名单被服务端拒收。</p>
- */
-function kindFor(file: File): AttachmentFileKind {
-  if (file.type.startsWith('image/')) return 'IMAGE';
-  return /\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name) ? 'IMAGE' : 'DOCUMENT';
-}
-
 export function ContractFiles({contractId, readOnly = false}: {contractId: string; readOnly?: boolean}) {
-  const [rows, setRows] = useState<AttachmentItem[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -66,18 +53,10 @@ export function ContractFiles({contractId, readOnly = false}: {contractId: strin
   const [replaceError, setReplaceError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    api.attachments({ownerType: 'MAINTENANCE_CONTRACT', ownerId: contractId, pageSize: 100}, controller.signal)
-      .then(result => { setRows(result.data.items); setError(null); })
-      .catch((failure: unknown) => {
-        if (failure instanceof Error && failure.name === 'AbortError') return;
-        setError(failure instanceof ApiError ? failure.message : '合同文件读取失败。');
-      })
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, [contractId, reloadKey]);
+  const {data: rows, loading, error} = useEquipmentResource(['contract-files', contractId, reloadKey],
+    async signal => (await api.attachments({ownerType: 'MAINTENANCE_CONTRACT', ownerId: contractId, pageSize: 100}, signal)).data.items,
+    {identity: ['contract-files', contractId]},
+  );
 
   async function upload(file: File) {
     const invalid = localFileError(file);
@@ -87,9 +66,10 @@ export function ContractFiles({contractId, readOnly = false}: {contractId: strin
     try {
       await api.uploadAttachment(file, {
         requestId: newRequestId(), operatorName: rememberedOperator(),
-        ownerType: 'MAINTENANCE_CONTRACT', ownerId: contractId, fileKind: kindFor(file),
+        ownerType: 'MAINTENANCE_CONTRACT', ownerId: contractId, fileKind: contractKindFor(file),
       });
       setReloadKey(key => key + 1);
+      equipmentChanged();
     } catch (failure: unknown) {
       if (failure instanceof ApiError && Object.keys(failure.fields).length > 0) {
         setFormError(Object.values(failure.fields)[0]);
@@ -131,6 +111,7 @@ export function ContractFiles({contractId, readOnly = false}: {contractId: strin
       });
       setReplacing(null);
       setReloadKey(key => key + 1);
+      equipmentChanged();
     } catch (failure: unknown) {
       if (failure instanceof ApiError && failure.code === 'VERSION_CONFLICT') {
         setReplaceError('这份文件在你操作期间已被他人替换，请关闭后重新打开再试。');
@@ -161,14 +142,15 @@ export function ContractFiles({contractId, readOnly = false}: {contractId: strin
         </>}
       </div>
 
+      <p className="eq-form-hint eq-contract-format-hint">{CONTRACT_SUPPORT_HINT}</p>
+
       {formError && <p className="eq-form-error">{formError}</p>}
-      {error && <div className="eq-notice"><span>!</span><div>{error}</div></div>}
+      {error && <div className="eq-notice"><span>!</span><div>{error} 正在自动重试…</div></div>}
       {busy && <div className="eq-loading">正在读取合同文件…</div>}
 
       {!busy && rows !== null && (rows.length === 0
         ? <p className="eq-contract-empty">
-            尚未上传合同文件。<br />
-            {`支持 PDF、Word、Excel 与图片扫描件，单个不超过 ${MAX_FILE_SIZE_TEXT}。`}
+            尚未上传合同文件。
           </p>
         : <ul className="eq-contract-file-list">
           {rows.map(row => <li key={row.attachmentId} className="eq-contract-file">
@@ -201,11 +183,10 @@ export function ContractFiles({contractId, readOnly = false}: {contractId: strin
               <span>新文件<em>*</em></span>
               <input type="file" accept={acceptOf(replacing.fileKind)}
                      onChange={event => { setReplaceFile(event.target.files?.[0] ?? null); setReplaceError(null); }} />
-              {replaceFile
-                ? <small className="eq-form-hint">{replaceFile.name} · {formatSize(replaceFile.size)}</small>
-                : <small className="eq-form-hint">
-                    {`只能换成同一类别的文件，${supportHintOf([replacing.fileKind])}合同与设备的关联不变，只更新这份文件的内容与版本。`}
-                  </small>}
+              <small className="eq-form-hint">
+                {`只能换成同一类别的文件，${supportHintOf([replacing.fileKind])}`}
+              </small>
+              {replaceFile && <small className="eq-form-hint">{replaceFile.name} · {formatSize(replaceFile.size)}</small>}
             </label>
           </div>
           <div className="eq-form-row is-full">

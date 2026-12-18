@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CONTRACT_ACCEPT, CONTRACT_FORMATS_TEXT, MAX_FILE_SIZE, acceptOf, formatsTextOf, localFileError,
+  CONTRACT_ACCEPT, CONTRACT_FORMATS_TEXT, CONTRACT_SUPPORT_HINT, MAX_FILE_SIZE,
+  acceptOf, contractKindFor, formatsTextOf, localFileError, supportHintOf,
 } from '../src/features/equipment/attachmentLimits.ts';
 
 /**
@@ -57,6 +58,19 @@ test('合同上传放开图片与文档两类，说明同时提到 PDF 与 Word'
   }
   assert.match(CONTRACT_FORMATS_TEXT, /PDF/);
   assert.match(CONTRACT_FORMATS_TEXT, /Word/);
+  assert.equal(CONTRACT_SUPPORT_HINT, supportHintOf(['IMAGE', 'DOCUMENT']));
+  assert.match(CONTRACT_SUPPORT_HINT, /20 MB/);
+});
+
+test('合同分类支持所有列出的扩展名，不依赖浏览器是否给出 MIME', () => {
+  const imageExtensions = new Set(acceptOf('IMAGE').split(','));
+  for (const extension of CONTRACT_ACCEPT.split(',')) {
+    for (const type of ['', 'application/octet-stream']) {
+      assert.equal(contractKindFor({name: `合同${extension.toUpperCase()}`, type}),
+        imageExtensions.has(extension) ? 'IMAGE' : 'DOCUMENT', extension);
+    }
+  }
+  assert.equal(contractKindFor({name: '合同.docx', type: 'image/png'}), 'DOCUMENT');
 });
 
 test('每类都有非空的格式说明，页面不会出现"可传："后面空着', () => {

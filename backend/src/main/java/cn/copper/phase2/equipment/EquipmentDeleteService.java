@@ -10,6 +10,7 @@ import cn.copper.phase2.equipment.EquipmentModels.DeletionBlocker;
 import cn.copper.phase2.equipment.EquipmentRepository.EquipmentRow;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.stereotype.Service;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -68,13 +69,17 @@ public class EquipmentDeleteService {
         List<DeletionBlocker> blockers = references.blockers(equipmentId);
         if (!blockers.isEmpty()) {
             throw BusinessException.relatedData(
-                    "该设备仍有关联业务数据，不能删除；如需停用请改为调整管理状态。", blockers);
+                    "请先按提示处理设备关联；已有业务历史时请保留档案并停用。", blockers);
         }
 
         // 自有扩展先清理，再删共享身份；留痕不动，审计依据得以保留。
         repository.deleteProfile(equipmentId);
-        if (repository.deleteEquipment(equipmentId) == 0) {
-            throw BusinessException.notFound("设备不存在或已被删除。");
+        try {
+            if (repository.deleteEquipment(equipmentId) == 0) {
+                throw BusinessException.notFound("设备不存在或已被删除。");
+            }
+        } catch (DataIntegrityViolationException race) {
+            throw BusinessException.relatedData("设备刚刚产生了新的关联，请重新检查后按提示处理。", List.of());
         }
 
         changeLog.insert(new ChangeLogWrite(OBJECT_TYPE, String.valueOf(equipmentId), "DELETE",
@@ -107,7 +112,7 @@ public class EquipmentDeleteService {
         String operatorName = text(body.get("operatorName"));
         String reason = text(body.get("reason"));
         Long expectedVersion = number(body.get("expectedVersion"));
-        boolean confirmed = body.path("confirmed").asBoolean(false);
+        boolean confirmed = body.path("confirmed").isBoolean() && body.path("confirmed").booleanValue();
 
         if (requestId == null) {
             errors.put("requestId", "请求编号为必填项。");

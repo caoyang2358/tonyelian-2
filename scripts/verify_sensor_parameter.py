@@ -32,7 +32,7 @@ failures = []
 
 PARAMETER_FIELDS = {
     "parameterId", "sensorId", "parameterCode", "name", "dataType", "unitCode",
-    "decimalPlaces", "samplingIntervalSeconds", "processId", "enabled",
+    "decimalPlaces", "samplingIntervalSeconds", "enabled",
     "rule", "ruleVersionId", "version",
 }
 
@@ -130,7 +130,6 @@ def main():
         "unitCode": "Pa",
         "decimalPlaces": 2,
         "samplingIntervalSeconds": 60,
-        "processId": None,
         "enabled": True,
         "rule": rule_body(),
     }
@@ -213,7 +212,6 @@ def main():
         "unitCode": None,
         "decimalPlaces": None,
         "samplingIntervalSeconds": None,
-        "processId": None,
         "enabled": True,
         "rule": None,
     }
@@ -267,7 +265,7 @@ def main():
     status, invalid = call("POST", "/sensors/%s/parameters" % created_sensor, missing)
     check("缺少可空字段返回 400", status == 400, status)
     check("缺字段被逐条列出",
-          {"unitCode", "rule", "decimalPlaces", "processId"} <= field_errors(invalid),
+          {"unitCode", "rule", "decimalPlaces"} <= field_errors(invalid),
           field_errors(invalid))
 
     zero_interval = dict(parameter, requestId=str(uuid.uuid4()), parameterCode="INT-%d" % stamp,

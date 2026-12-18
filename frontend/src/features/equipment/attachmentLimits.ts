@@ -18,7 +18,7 @@ export const MAX_FILE_SIZE_TEXT = '20 MB';
 type Format = {label: string; extensions: string[]};
 
 const IMAGE_FORMAT: Format = {
-  label: '图片（JPG、PNG、WebP、GIF、BMP）',
+  label: '图片（JPG/JPEG、PNG、WebP、GIF、BMP）',
   extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'],
 };
 
@@ -34,7 +34,7 @@ const FORMATS: Record<AttachmentFileKind, Format[]> = {
   PHOTO: [IMAGE_FORMAT],
   MANUAL: [
     {label: 'PDF', extensions: ['pdf']},
-    {label: '图片（JPG、PNG、WebP）', extensions: ['jpg', 'jpeg', 'png', 'webp']},
+    {label: '图片（JPG/JPEG、PNG、WebP）', extensions: ['jpg', 'jpeg', 'png', 'webp']},
   ],
   DOCUMENT: [
     {label: 'PDF', extensions: ['pdf']},
@@ -80,6 +80,15 @@ export function supportHintOf(kinds: AttachmentFileKind[]): string {
  */
 export const CONTRACT_ACCEPT = acceptOfKinds(['IMAGE', 'DOCUMENT']);
 export const CONTRACT_FORMATS_TEXT = textOfKinds(['IMAGE', 'DOCUMENT']);
+export const CONTRACT_SUPPORT_HINT = supportHintOf(['IMAGE', 'DOCUMENT']);
+
+/** 与文件选择器按扩展名归类保持一致，不受操作系统提供的 MIME 差异影响。 */
+export function contractKindFor(file: Pick<File, 'name' | 'type'>): AttachmentFileKind {
+  const extension = file.name.split('.').pop()?.toLowerCase();
+  if (IMAGE_FORMAT.extensions.includes(extension ?? '')) return 'IMAGE';
+  if (FORMATS.DOCUMENT.some(format => format.extensions.includes(extension ?? ''))) return 'DOCUMENT';
+  return file.type.startsWith('image/') ? 'IMAGE' : 'DOCUMENT';
+}
 
 export function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;

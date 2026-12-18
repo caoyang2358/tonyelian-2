@@ -3,7 +3,34 @@ import test from 'node:test';
 import {
   ApiError, api, mapHistoryPage, mapLatestReading, mapParameterDetail, mapParameterPage,
   mapRuleVersionPage, mapSensorDeleteResult, mapSensorDetail, mapSensorPage,
+  mapParameterDeletionCheck, mapParameterDeleteResult,
 } from '../src/lib/api.ts';
+
+test('参数删除检查明确阻塞原因，删除结果不能误认为测点删除', () => {
+  const result = mapParameterDeletionCheck({parameterId:'7',sensorId:'3',parameterCode:'pressure',name:'压力',
+    version:2,allowed:false,blockers:[{type:'COLLECTION_DATA',count:1,message:'已有采集历史，请停用'}]});
+  assert.equal(result.allowed,false);
+  assert.equal(result.blockers[0].type,'COLLECTION_DATA');
+  assert.equal(mapParameterDeleteResult({parameterId:'7',sensorId:'3',deleted:true}).parameterId,'7');
+  assert.throws(() => mapParameterDeleteResult({parameterId:'7',sensorId:'3',deleted:false}));
+});
+
+test('参数删除发送独立参数地址与确认、版本和原因', async () => {
+  const original=globalThis.fetch;
+  const calls: {url:string; options:RequestInit|undefined}[]=[];
+  globalThis.fetch=(async (url:RequestInfo|URL,options?:RequestInit) => {
+    calls.push({url:String(url),options});
+    return new Response(JSON.stringify({code:'OK',message:'成功',timestamp:'2026-12-18T10:00:00+08:00',
+      data:{parameterId:'7',sensorId:'3',deleted:true}}));
+  }) as typeof fetch;
+  try {
+    await api.deleteSensorParameter('7',{requestId:'test-delete',operatorName:'管理员',expectedVersion:2,reason:'误建'});
+    assert.equal(calls[0].url,'/api/v1/sensor-parameters/7');
+    assert.equal(calls[0].options?.method,'DELETE');
+    const body=JSON.parse(String(calls[0].options?.body));
+    assert.equal(body.confirmed,true);assert.equal(body.expectedVersion,2);assert.equal(body.reason,'误建');
+  } finally {globalThis.fetch=original;}
+});
 
 const sensor = {
   sensorId: '1', sensorCode: 'SPEED-001', name: '牵引速度',
@@ -17,7 +44,7 @@ const sensor = {
 const parameter = {
   parameterId: '6', parameterCode: 'speed', name: '牵引速度', dataType: 'DECIMAL',
   unitCode: 'M_PER_MIN', decimalPlaces: 1, samplingIntervalSeconds: null,
-  processId: null, enabled: true, ruleVersionId: null, ruleConfigured: false,
+  enabled: true, ruleVersionId: null, ruleConfigured: false,
   rule: null, version: 0,
 };
 
@@ -225,7 +252,7 @@ test('修改测点带上版本号与原因，地址含测点ID', async () => {
 const parameterDetail = {
   parameterId: '501', sensorId: '12', parameterCode: 'PRESSURE', name: '出口压力',
   dataType: 'DECIMAL', unitCode: 'Pa', decimalPlaces: 2, samplingIntervalSeconds: 60,
-  processId: null, enabled: true,
+  enabled: true,
   rule: {
     normalLower: '0.5', normalUpper: '1.5', alarmLower: '0.1', alarmUpper: '2',
     unitCode: 'Pa', triggerMode: 'SUSTAINED', durationSeconds: 30, enabled: true,
@@ -236,6 +263,30 @@ const parameterDetail = {
 const parameterDetailPayload = {
   code: 'OK', message: '成功', data: parameterDetail, timestamp: '2026-11-04T13:40:00+08:00',
 };
+
+test('只更新基础配置时允许保留未配规则状态', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.rule, null);
+    return new Response(JSON.stringify({...parameterDetailPayload, data: {...parameterDetail, rule: null, ruleVersionId: null,
+      previousRuleVersionId: null, affectedEventIds: [], effectNote: '参数配置已保存，尚未配置告警规则。', version: 2}}));
+  }) as typeof fetch;
+  try {
+    const result = await api.updateSensorParameter('501', {name: '更新名称', unitCode: null, decimalPlaces: 2,
+      samplingIntervalSeconds: null, enabled: true, rule: null},
+    {requestId: 'base-only', operatorName: '管理员', expectedVersion: 1});
+    assert.equal(result.data.rule, null);
+    assert.equal(result.data.ruleVersionId, null);
+  } finally { globalThis.fetch = original; }
+});
+
+test('参数详情不再解析或返回已移除的工序归属字段', () => {
+  const detail = mapParameterDetail({...parameterDetail, processId: 'legacy-process'});
+  assert.equal(Object.hasOwn(detail, 'processId'), false);
+  const page = mapParameterPage({items: [{...parameterDetail, ruleConfigured: true, processId: 'legacy-process'}], page: 1, pageSize: 20, total: 1});
+  assert.equal(Object.hasOwn(page.items[0], 'processId'), false);
+});
 
 test('参数详情解析出规则全文与配置版本', () => {
   const detail = mapParameterDetail(parameterDetail);
@@ -271,7 +322,7 @@ test('新增参数走测点下的参数地址，规则可为 null', async () => 
     const result = await api.createSensorParameter('12', {
       parameterCode: 'PRESSURE', name: '出口压力', dataType: 'DECIMAL',
       unitCode: null, decimalPlaces: 2, samplingIntervalSeconds: null,
-      processId: null, enabled: true, rule: null,
+      enabled: true, rule: null,
     }, {requestId: 'req-p07', operatorName: '设备管理员'});
 
     assert.equal(calls[0].url, '/api/v1/sensors/12/parameters');
@@ -404,7 +455,7 @@ test('配置更新走参数配置地址，带期望版本、规则与请求编�
       data: {
         parameterId: '501', sensorId: '12', parameterCode: 'PRESSURE', name: '出口压力',
         dataType: 'DECIMAL', unitCode: 'Pa', decimalPlaces: 2, samplingIntervalSeconds: 60,
-        processId: null, enabled: true,
+        enabled: true,
         rule: {
           normalLower: '0', normalUpper: '120', alarmLower: '-10', alarmUpper: '150',
           unitCode: 'Pa', triggerMode: 'SUSTAINED', durationSeconds: 30, enabled: true,
@@ -418,7 +469,7 @@ test('配置更新走参数配置地址，带期望版本、规则与请求编�
   try {
     const result = await api.updateSensorParameter('501', {
       name: '出口压力', unitCode: 'Pa', decimalPlaces: 2, samplingIntervalSeconds: 60,
-      processId: null, enabled: true,
+      enabled: true,
       rule: {
         normalLower: '0', normalUpper: '120', alarmLower: '-10', alarmUpper: '150',
         unitCode: 'Pa', triggerMode: 'SUSTAINED', durationSeconds: 30, enabled: true,
@@ -449,7 +500,7 @@ test('判断依据未变时规则版本保持不变，页面据此区分“存�
     data: {
       parameterId: '501', sensorId: '12', parameterCode: 'PRESSURE', name: '出口压力（更正）',
       dataType: 'DECIMAL', unitCode: 'Pa', decimalPlaces: 2, samplingIntervalSeconds: 60,
-      processId: null, enabled: true,
+      enabled: true,
       rule: {
         normalLower: '0', normalUpper: '100', alarmLower: '-10', alarmUpper: '150',
         unitCode: 'Pa', triggerMode: 'SUSTAINED', durationSeconds: 30, enabled: true,
@@ -462,7 +513,7 @@ test('判断依据未变时规则版本保持不变，页面据此区分“存�
   try {
     const result = await api.updateSensorParameter('501', {
       name: '出口压力（更正）', unitCode: 'Pa', decimalPlaces: 2, samplingIntervalSeconds: 60,
-      processId: null, enabled: true,
+      enabled: true,
       rule: {
         normalLower: '0', normalUpper: '100', alarmLower: '-10', alarmUpper: '150',
         unitCode: 'Pa', triggerMode: 'SUSTAINED', durationSeconds: 30, enabled: true,

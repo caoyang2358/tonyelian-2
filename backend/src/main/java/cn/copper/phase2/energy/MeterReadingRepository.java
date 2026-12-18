@@ -3,6 +3,7 @@ package cn.copper.phase2.energy;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.sql.PreparedStatement;
@@ -120,7 +121,8 @@ public class MeterReadingRepository {
         return reading.readingAt().atZone(ZONE).toOffsetDateTime();
     }
 
-    /** 幂等写入：同一块表同一时刻重复导入只更新表码，不会把用量算成两倍。 */
+    /** 幂等写入；同一块表的回填一次提交，避免全年读数逐行提交拖慢首次启动。 */
+    @Transactional
     public int insertAll(List<Reading> rows) {
         if (rows.isEmpty()) return 0;
         int[] affected = jdbc.batchUpdate(INSERT_READING, new BatchPreparedStatementSetter() {

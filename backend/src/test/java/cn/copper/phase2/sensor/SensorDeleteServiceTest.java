@@ -232,15 +232,17 @@ class SensorDeleteServiceTest {
     }
 
     @Test
-    void blocksWhenRulesWereEdited() {
+    void editedRulesWithoutBusinessHistoryCanBeDeletedAndRemainInAudit() {
         givenCleanSensor();
         when(repository.countParametersWithRuleHistory(SENSOR_ID)).thenReturn(1L);
 
-        BusinessException error = assertThrows(BusinessException.class,
-                () -> service().delete(String.valueOf(SENSOR_ID), body()));
-
-        assertEquals("PARAMETER_HISTORY", firstBlocker(error).type());
-        verify(repository, never()).deleteRuleVersions(anyLong());
+        var rules = List.<Map<String, Object>>of(Map.of("rule_version", 1), Map.of("rule_version", 2));
+        when(repository.ruleVersionSnapshots(SENSOR_ID)).thenReturn(rules);
+        assertTrue(service().delete(String.valueOf(SENSOR_ID), body()).deleted());
+        verify(repository).deleteRuleVersions(SENSOR_ID);
+        var audit = ArgumentCaptor.forClass(ChangeLogWrite.class);
+        verify(changeLog).insert(audit.capture());
+        assertEquals(rules, ((Map<?, ?>) audit.getValue().before()).get("ruleVersions"));
     }
 
     @Test

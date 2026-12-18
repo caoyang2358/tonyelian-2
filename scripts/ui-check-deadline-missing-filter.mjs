@@ -35,7 +35,7 @@ const created = await api('POST', '/equipment', {
   code, name: `期限缺资料验收${stamp}`, workshopId: String(reference.workshops[0].id),
   responsiblePerson: null, enabled: true,
   profile: {
-    typeCode: reference.equipmentTypes[0].code, model: null, processId: null, installationLocation: null,
+    typeCode: reference.equipmentTypes[0].code, model: null, installationLocation: null,
     manufacturer: null, factorySerialNo: null, purchasedOn: null, commissionedOn: null,
     expectedLifeYears: null, warrantyExpiresOn: null,
     managementStatus: reference.equipmentManagementStatuses[0].code, technicalParameters: [],

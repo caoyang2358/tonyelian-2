@@ -200,4 +200,38 @@ class MeterReadingGeneratorTest {
                 .map(Reading::cumulative)
                 .orElseThrow(() -> new AssertionError("缺少 " + at + " 的读数"));
     }
+
+    @Test
+    @DisplayName("默认从元旦连续抄表：十月无产出日为零，上一年不补造读数")
+    void defaultStartCoversEarlierNonProductionDaysForEveryEnergy() {
+        List<MeterTarget> targets = List.of(ROD_ELECTRICITY,
+                new MeterTarget(8802L, "WATER", "水总表", BigDecimal.ONE, "WATER", 1L, "WS-ROD", "熔炼"),
+                new MeterTarget(8803L, "GAS", "煤气总表", BigDecimal.ONE, "COAL_GAS", 1L, "WS-ROD", "熔炼"));
+        when(readings.meterTargets()).thenReturn(targets);
+        when(readings.nonSimulatedSensors(anyList())).thenReturn(List.of());
+        when(clock.currentHour()).thenReturn(LocalDateTime.of(2026, 10, 11, 0, 0));
+        var saved = new java.util.HashMap<Long, java.util.NavigableMap<LocalDateTime, Reading>>();
+        when(readings.index(anyList(), any(), any())).thenAnswer(inv -> saved);
+        when(readings.insertAll(anyList())).thenAnswer(inv -> {
+            List<Reading> rows = inv.getArgument(0);
+            for (Reading row : rows) {
+                saved.computeIfAbsent(row.sensorId(), key -> new java.util.TreeMap<>()).put(row.readingAt(), row);
+            }
+            return rows.size();
+        });
+        var generator = new MeterReadingGenerator(readings, outputs, clock, true, "");
+        generator.sync();
+        for (MeterTarget target : targets) {
+            var rows = saved.get(target.sensorId());
+            assertEquals(LocalDateTime.of(2026, 1, 1, 0, 0), rows.firstKey());
+            assertEquals(24 * 283 + 1, rows.size(), "每个整点都要有累计读数");
+            var start = rows.get(LocalDateTime.of(2026, 10, 10, 0, 0));
+            var end = rows.get(LocalDateTime.of(2026, 10, 11, 0, 0));
+            assertEquals(0, end.cumulative().subtract(start.cumulative()).signum());
+            assertTrue(rows.keySet().stream().noneMatch(at -> at.getYear() < 2026));
+            assertTrue(rows.values().stream().allMatch(row -> "SIMULATED".equals(row.readingSource())));
+        }
+        generator.sync();
+        verify(readings, org.mockito.Mockito.times(3)).insertAll(anyList());
+    }
 }

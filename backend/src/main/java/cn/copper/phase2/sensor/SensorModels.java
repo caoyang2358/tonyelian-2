@@ -6,7 +6,7 @@ import java.util.List;
 /**
  * 测点、参数与读数（S1-P01/P02/P03/P04/P06/P07/P09/P10/P11）。
  *
- * <p>本批只读：测点身份来自一期 {@code dim_sensor}，扩展资料来自 {@code p2_sensor_profile}；
+ * <p>测点身份来自一期 {@code dim_sensor}，扩展资料来自 {@code p2_sensor_profile}；
  * 参数来自 {@code dim_sensor_parameter}，配置版本来自 {@code p2_sensor_parameter_profile}；
  * 读数与历史分别只读 {@code ads_parameter_monitor} 与 {@code ods_sensor_data}。
  * 没有任何一张表需要改结构。</p>
@@ -14,7 +14,7 @@ import java.util.List;
  * <p>几个刻意的边界：</p>
  * <ul>
  *   <li>读数只读不写。最新值是快照，历史是采集事实，二期不补、不改、不重建第二份。</li>
- *   <li>监测状态是查询时现算的，不落库。阈值一变，下次查询就是新结论。</li>
+ *   <li>监测状态由启停用与快照更新时间现算；快照中的限值状态保留采集侧结论。</li>
  *   <li>缺读数记为 {@code UNKNOWN}，不等于 {@code STALE}，更不等于设备故障——
  *       文档要求"缺采集值为未知，不直接认定离线或机械故障"。</li>
  * </ul>
@@ -78,8 +78,8 @@ public final class SensorModels {
      *
      * <p>{@code version} 在没有扩展档案行时为 0，与设备档案"首存用版本 0"的口径一致。</p>
      *
-     * <p>{@code deletion} 与 P05 删除接口共用同一份关联检查，页面据此置灰删除入口；
-     * 不做成"点了才知道不行"。与 E02 设备详情同构。</p>
+     * <p>{@code deletion} 与 P05 删除接口共用关联检查；删除弹窗自动复查，
+     * 展示关联原因或确认操作。与 E02 设备详情同构。</p>
      */
     public record SensorDetail(
             String sensorId, String sensorCode, String name,
@@ -116,7 +116,7 @@ public final class SensorModels {
     public record ParameterSummary(
             String parameterId, String parameterCode, String name, String dataType,
             String unitCode, int decimalPlaces, Integer samplingIntervalSeconds,
-            String processId, boolean enabled,
+            boolean enabled,
             String ruleVersionId, boolean ruleConfigured,
             RuleSnapshot rule, long version) {
     }
@@ -184,7 +184,7 @@ public final class SensorModels {
             String requestId, String operatorName, String reason,
             String parameterCode, String name, String dataType,
             String unitCode, Integer decimalPlaces, Integer samplingIntervalSeconds,
-            Long processId, boolean enabled, RuleSnapshot rule) {
+            boolean enabled, RuleSnapshot rule) {
     }
 
     /**
@@ -195,7 +195,7 @@ public final class SensorModels {
      */
     public record ParameterDetail(
             String parameterId, String sensorId, String parameterCode, String name, String dataType,
-            String unitCode, int decimalPlaces, Integer samplingIntervalSeconds, String processId,
+            String unitCode, int decimalPlaces, Integer samplingIntervalSeconds,
             boolean enabled, RuleSnapshot rule, String ruleVersionId, long version) {
     }
 
@@ -204,7 +204,8 @@ public final class SensorModels {
      *
      * <p>不含 {@code parameterCode} 与 {@code dataType}：前者是采集映射的连接键
      * （{@code sensorCode + parameterCode} 对应真实采集），后者决定读数怎么解析，
-     * 都不属于"配置"。契约给出的可维护字段是名称、单位、精度、采样周期、工序、启用和规则。</p>
+     * 都不属于"配置"。可维护字段是名称、单位、精度、采样周期、启用和规则。
+     * {@code rule=null} 表示保留当前规则；从未配置规则时仍保持未配规则。</p>
      *
      * <p>{@code expectedVersion} 必填：并发两人改同一个参数时，后提交者必须收到 409，
      * 而不是把前一个人的配置悄悄覆盖掉。</p>
@@ -212,7 +213,7 @@ public final class SensorModels {
     public record ParameterConfigRequest(
             String requestId, String operatorName, long expectedVersion, String reason,
             String name, String unitCode, Integer decimalPlaces, Integer samplingIntervalSeconds,
-            Long processId, boolean enabled, RuleSnapshot rule) {
+            boolean enabled, RuleSnapshot rule) {
     }
 
     /**
@@ -235,7 +236,7 @@ public final class SensorModels {
     public record ParameterConfigResult(
             String parameterId, String sensorId, String parameterCode,
             String name, String dataType, String unitCode, int decimalPlaces,
-            Integer samplingIntervalSeconds, String processId, boolean enabled,
+            Integer samplingIntervalSeconds, boolean enabled,
             RuleSnapshot rule, long version,
             String previousRuleVersionId, String ruleVersionId,
             List<String> affectedEventIds, String effectNote) {

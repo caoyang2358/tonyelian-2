@@ -30,7 +30,6 @@ class EquipmentWritePayloadTest {
               "profile": {
                 "typeCode": "OTHER",
                 "model": null,
-                "processId": null,
                 "installationLocation": null,
                 "manufacturer": null,
                 "factorySerialNo": null,

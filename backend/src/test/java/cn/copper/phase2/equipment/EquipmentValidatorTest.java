@@ -26,7 +26,7 @@ class EquipmentValidatorTest {
     private static final DataClock CLOCK = new DataClock("2099-01-01T00:00");
 
     private static EquipmentWriteRequest request(LocalDate commissionedOn) {
-        EquipmentProfile profile = new EquipmentProfile("DRAWING_MACHINE", null, null, null, null, null,
+        EquipmentProfile profile = new EquipmentProfile("DRAWING_MACHINE", null, null, null, null,
                 LocalDate.of(2024, 3, 1), commissionedOn, 15, null, "IN_USE", List.of());
         return new EquipmentWriteRequest("a1b2c3d4-0000-4000-8000-000000000001", "设备管理员",
                 null, null, "EQUIP-2099", "示例设备", "1", null, true, profile);

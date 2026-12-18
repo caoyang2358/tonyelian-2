@@ -6,6 +6,7 @@ import cn.copper.phase2.common.ChangeLogRepository;
 import cn.copper.phase2.common.ErrorCode;
 import cn.copper.phase2.common.IdempotencyService;
 import cn.copper.phase2.sensor.SensorModels.ParameterDetail;
+import cn.copper.phase2.sensor.SensorModels.ParameterWriteRequest;
 import cn.copper.phase2.sensor.SensorModels.RuleSnapshot;
 import cn.copper.phase2.sensor.SensorRepository.CurrentRule;
 import cn.copper.phase2.sensor.SensorRepository.ParameterRow;
@@ -77,7 +78,7 @@ class SensorParameterWriteServiceTest {
 
     private static ParameterDetail detail(RuleSnapshot rule) {
         return new ParameterDetail(String.valueOf(PARAMETER_ID), String.valueOf(SENSOR_ID),
-                "PRESSURE", "压力", "DECIMAL", "kPa", 2, 60, null, true, rule,
+                "PRESSURE", "压力", "DECIMAL", "kPa", 2, 60, true, rule,
                 rule == null ? null : String.valueOf(RULE_VERSION_ID), 1);
     }
 
@@ -86,7 +87,7 @@ class SensorParameterWriteServiceTest {
                 {"requestId":"aa110000-0000-4000-8000-0000000000c1","operatorName":"设备管理员",
                  "reason":"补录参数","parameterCode":"%s","name":"压力","dataType":"%s",
                  "unitCode":"kPa","decimalPlaces":2,"samplingIntervalSeconds":60,
-                 "processId":null,"enabled":true,"rule":%s}
+                 "enabled":true,"rule":%s}
                 """.formatted(code, dataType, rule));
     }
 
@@ -120,6 +121,21 @@ class SensorParameterWriteServiceTest {
 
         verify(repository, never()).insertRuleVersion(anyLong(), any(), any(), anyString());
         verify(repository).insertParameterProfile(PARAMETER_ID, 1L);
+    }
+
+    @Test
+    void createPreservesNoFixedSamplingCycle() throws Exception {
+        givenSensor();
+        var request = (com.fasterxml.jackson.databind.node.ObjectNode) body("PRESSURE", "DECIMAL", "null");
+        request.putNull("samplingIntervalSeconds");
+
+        service().create("11", request);
+
+        var saved = ArgumentCaptor.forClass(ParameterWriteRequest.class);
+        verify(repository).insertParameter(eq(SENSOR_ID), saved.capture(), anyInt());
+        assertNull(saved.getValue().samplingIntervalSeconds());
+        assertNull(saved.getValue().rule());
+        verify(repository, never()).insertRuleVersion(anyLong(), any(), any(), anyString());
     }
 
     @Test
@@ -262,7 +278,7 @@ class SensorParameterWriteServiceTest {
                 {"requestId":"aa110000-0000-4000-8000-0000000000c3","operatorName":"设备管理员",
                  "reason":null,"parameterCode":"PRESSURE","name":"压力","dataType":"DECIMAL",
                  "unitCode":null,"decimalPlaces":null,"samplingIntervalSeconds":0,
-                 "processId":null,"enabled":true,"rule":null}
+                 "enabled":true,"rule":null}
                 """);
 
         BusinessException error = assertThrows(BusinessException.class,
@@ -288,7 +304,7 @@ class SensorParameterWriteServiceTest {
     private void givenParameter(long version, RuleSnapshot rule) {
         when(repository.lockParameter(PARAMETER_ID)).thenReturn(Optional.of(new ParameterRow(
                 PARAMETER_ID, SENSOR_ID, "TEMP-011", "PRESSURE", "压力", "DECIMAL",
-                "kPa", 2, 60, null, true, version)));
+                "kPa", 2, 60, true, version)));
         when(repository.currentRule(PARAMETER_ID)).thenReturn(rule == null
                 ? Optional.empty()
                 : Optional.of(new CurrentRule(RULE_VERSION_ID, 1L, rule)));
@@ -303,7 +319,7 @@ class SensorParameterWriteServiceTest {
         return JSON.readTree("""
                 {"requestId":"aa110000-0000-4000-8000-0000000000d1","operatorName":"设备管理员",
                  "expectedVersion":%d,"reason":"调整阈值","name":"%s","unitCode":"%s",
-                 "decimalPlaces":2,"samplingIntervalSeconds":60,"processId":null,
+                 "decimalPlaces":2,"samplingIntervalSeconds":60,
                  "enabled":true,"rule":%s}
                 """.formatted(expectedVersion, name, unitCode, rule));
     }
@@ -434,15 +450,34 @@ class SensorParameterWriteServiceTest {
     }
 
     @Test
-    void ruleCannotBeDroppedThroughConfigurationUpdate() throws Exception {
+    void nullRulePreservesExistingRuleWhileOnlyUpdatingBaseConfiguration() throws Exception {
         givenParameter(1, CURRENT_RULE);
+        var result = service().updateConfiguration("501", configBody(1, "压力新名称", "kPa", "null"));
+        assertEquals(CURRENT_RULE, result.rule());
+        assertEquals(String.valueOf(RULE_VERSION_ID), result.ruleVersionId());
+        verify(repository).updateParameterConfig(eq(PARAMETER_ID), any());
+        verify(repository, never()).insertRuleVersion(anyLong(), anyLong(), any(), any(), any(), anyString(), any());
+        verify(alertEvents, never()).terminateOnRuleChange(anyLong(), anyLong(), any());
+    }
 
-        BusinessException error = assertThrows(BusinessException.class,
-                () -> service().updateConfiguration("501", configBody(1, "压力", "kPa", "null")));
+    @Test
+    void nullRuleOnUnconfiguredParameterDoesNotCreateAnEmptyRule() throws Exception {
+        givenParameter(1, null);
+        var result = service().updateConfiguration("501", configBody(1, "压力新名称", "kPa", "null"));
+        assertNull(result.rule());
+        assertNull(result.ruleVersionId());
+        assertEquals(2, result.version());
+        assertTrue(result.effectNote().contains("尚未配置告警规则"));
+        verify(repository, never()).insertRuleVersion(anyLong(), anyLong(), any(), any(), any(), anyString(), any());
+    }
 
-        // 规则快照只能追加、不能覆盖，接受 null 会让页面显示一份实际已不生效的规则。
-        assertTrue(fields(error).containsKey("rule"));
-        verify(repository, never()).updateParameterConfig(anyLong(), any());
+    @Test
+    void baseUnitChangePreservesThresholdsAndVersionsTheirNewUnit() throws Exception {
+        givenParameter(1, CURRENT_RULE);
+        var result = service().updateConfiguration("501", configBody(1, "压力", "Pa", "null"));
+        assertEquals("Pa", result.rule().unitCode());
+        assertEquals(CURRENT_RULE.alarmUpper(), result.rule().alarmUpper());
+        assertEquals(String.valueOf(RULE_VERSION_ID + 1), result.ruleVersionId());
     }
 
     @Test

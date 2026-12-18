@@ -55,6 +55,49 @@ class AttachmentStorageTest {
         assertEquals("application/pdf", facts.mediaType());
     }
 
+    @Test
+    void browserMediaTypeAliasesAreNormalizedForUploadAndReplacement() {
+        String[][] cases = {
+                {"photo.JPG", "image/pjpeg", "image/jpeg", "IMAGE"},
+                {"photo.jpeg", "image/jpg", "image/jpeg", "IMAGE"},
+                {"photo.png", "IMAGE/X-PNG; charset=UTF-8", "image/png", "MANUAL"},
+                {"photo.bmp", "image/x-ms-bmp", "image/bmp", "IMAGE"},
+                {"photo.bmp", "image/x-bmp", "image/bmp", "IMAGE"},
+                {"manual.pdf", "application/x-pdf", "application/pdf", "MANUAL"},
+                {"table.csv", "application/vnd.ms-excel", "text/csv", "DOCUMENT"},
+                {"table.csv", "text/plain; charset=UTF-8", "text/csv", "DOCUMENT"},
+                {"table.csv", "application/csv", "text/csv", "DOCUMENT"},
+                {"table.csv", "text/x-csv", "text/csv", "DOCUMENT"},
+                {"table.csv", "text/comma-separated-values", "text/csv", "DOCUMENT"},
+                {"note.txt", "application/x-text", "text/plain", "DOCUMENT"},
+                {"contract.doc", "application/vnd.ms-word", "application/msword", "DOCUMENT"},
+                {"contract.doc", "application/x-msword", "application/msword", "DOCUMENT"},
+                {"table.xls", "application/msexcel", "application/vnd.ms-excel", "DOCUMENT"},
+                {"table.xls", "application/x-msexcel", "application/vnd.ms-excel", "DOCUMENT"},
+                {"contract.docx", "application/zip",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "DOCUMENT"},
+                {"table.xlsx", "application/x-zip-compressed",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "DOCUMENT"}
+        };
+        for (String[] entry : cases) {
+            var file = new MockMultipartFile("file", entry[0], entry[1], new byte[]{1, 2, 3});
+            assertEquals(entry[2], storage(1024).inspect(file, entry[3]).mediaType(), entry[0]);
+            var replacement = storage(1024).inspectAnyKind(file);
+            AttachmentStorage.assertAllowedType(entry[3], replacement.mediaType(), replacement.originalName());
+            assertEquals(entry[2], replacement.mediaType(), entry[0]);
+        }
+    }
+
+    @Test
+    void mimeCompatibilityDoesNotOverrideUnrelatedOrExecutableTypes() {
+        for (String type : List.of("text/html", "application/x-msdownload", "application/zip")) {
+            var file = new MockMultipartFile("file", "photo.bmp", type, new byte[]{1});
+            assertThrows(BusinessException.class, () -> storage(1024).inspect(file, "IMAGE"), type);
+        }
+        var archive = new MockMultipartFile("file", "archive.zip", "application/zip", new byte[]{1});
+        assertThrows(BusinessException.class, () -> storage(1024).inspect(archive, "DOCUMENT"));
+    }
+
     /** Content-Type 带 charset 时只取主类型，否则 "text/plain;charset=UTF-8" 永远匹配不上白名单。 */
     @Test
     void charsetParameterIsStripped() {

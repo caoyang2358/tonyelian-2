@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
-import { ApiError, api } from '../../lib/api';
+import { api } from '../../lib/api';
 import type {
   SensorDetail, SensorLatestReading, SensorMonitoringStatus, SensorParameterEditable, SensorSummary,
 } from '../../lib/api';
 import { formatReadingTime, formatReadingValue, formatUnit } from '../../lib/reading';
-import { limitLabels, useLiveSensor } from '../../lib/useLiveSensor';
+import { limitLabels } from '../../lib/useLiveSensor';
+import {useEquipmentSensor} from './useEquipmentSensor';
 import { SensorReadingsDialog } from './SensorReadingsDialog';
 import { SensorFormDialog } from './SensorFormDialog';
 import { ParameterFormDialog } from './ParameterFormDialog';
+import { ParameterRuleDialog } from './ParameterRuleDialog';
+import {useEquipmentResource} from './useEquipmentResource';
+import {SensorDeleteDialog} from './SensorDeleteDialog';
 import './equipment.css';
 
 /**
@@ -21,30 +25,27 @@ import './equipment.css';
  */
 
 const STATUS_LABEL: Record<SensorMonitoringStatus, string> = {
-  ONLINE: '在线', STALE: '数据过期', UNKNOWN: '暂无数据', DISABLED: '已停用',
+  ONLINE: '采集正常', STALE: '数据过期', UNKNOWN: '待接入数据', DISABLED: '已停用',
 };
 
 const STATUS_CLASS: Record<SensorMonitoringStatus, string> = {
   ONLINE: 'eq-badge', STALE: 'eq-badge is-warn', UNKNOWN: 'eq-badge is-muted', DISABLED: 'eq-badge is-muted',
 };
 
-/** 一期用代码表示来源，页面上给个可读说法；认不出来的原样显示，不猜。 */
+/** 来源只是对接登记，不将档案种子标为正在模拟采集。 */
 function sourceLabel(source: string | null): string {
-  if (!source) return '来源未填';
-  if (source === 'DEV_DEMO_METADATA') return '模拟数据';
-  if (source === 'PLC' || source === 'OPC_UA' || source === 'MODBUS') return '现场采集';
+  if (!source) return '未登记采集来源';
+  if (source === 'DEV_DEMO_METADATA') return '演示测点';
+  if (source === 'DEV_DEMO_ENERGY') return '能源演示表计';
+  if (source === 'PLC' || source === 'OPC_UA' || source === 'MODBUS') return `现场采集 · ${source}`;
   return source;
 }
 
-/** 与新增/编辑弹窗共用同一个记住的操作人，避免两处显示不一致。 */
-function rememberedOperator(): string {
-  try { return window.localStorage.getItem('eq-operator-name')?.trim() || '设备管理员'; }
-  catch { return '设备管理员'; }
-}
-
-function newRequestId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+function configurationHint(sensor: SensorDetail): string | null {
+  const pending = [];
+  if (sensor.parameters.length === 0) pending.push('添加监测参数');
+  if (!sensor.dataSource?.trim()) pending.push('对接采集来源');
+  return pending.length ? `待完善：${pending.join('、')}。` : null;
 }
 
 /**
@@ -54,16 +55,13 @@ function newRequestId(): string {
  * 否则同一个值在参数行和历史列表会出现两种写法。</p>
  */
 function readingText(reading: SensorLatestReading | undefined, decimalPlaces: number): string {
-  if (!reading) return '—';
+  if (!reading) return '读取中…';
   if (reading.valueText && !reading.value) return reading.valueText;
-  if (!reading.value) return '待采集';
+  if (reading.value == null) return '尚无读数';
   return formatReadingValue(reading.value, decimalPlaces) ?? reading.value;
 }
 
 export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId: string; refreshToken: number; onChanged?: () => void}) {
-  const [rows, setRows] = useState<SensorSummary[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   const [expanded, setExpanded] = useState<string | null>(null);
   const [reading, setReading] = useState<
@@ -73,90 +71,32 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
   const [parameterForm, setParameterForm] = useState<
     {sensor: SensorDetail; parameter: SensorParameterEditable | null} | null>(null);
   const [parameterNotice, setParameterNotice] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<SensorDetail | null>(null);
-  const [deleteReason, setDeleteReason] = useState('');
-  const [deleteRequestId, setDeleteRequestId] = useState(newRequestId);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [deleteFields, setDeleteFields] = useState<Record<string, string>>({});
+  const [ruleForm, setRuleForm] = useState<{sensorCode: string; parameter: SensorParameterEditable} | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{sensor: SensorDetail; parameter?: SensorParameterEditable} | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const {detail, readings, loading: detailLoading, error: detailError} = useLiveSensor(expanded, reloadKey);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    api.sensors({equipmentId, pageSize: 100}, controller.signal)
-      .then(result => { setRows(result.data.items); setError(null); })
-      .catch((failure: unknown) => {
-        if (failure instanceof Error && failure.name === 'AbortError') return;
-        setError(failure instanceof ApiError ? failure.message : '测点列表读取失败。');
-      })
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, [equipmentId, refreshToken, reloadKey]);
+  const {detail, readings, loading: detailLoading, error: detailError} = useEquipmentSensor(expanded, reloadKey);
+  const {data: rows, loading, error} = useEquipmentResource(['equipment-sensors', equipmentId, refreshToken, reloadKey],
+    async signal => (await api.sensors({equipmentId, pageSize: 100}, signal)).data.items,
+    {identity: ['equipment-sensors', equipmentId]},
+  );
 
   // 切换设备时收起已展开的测点，否则会显示上一台设备的参数。
   useEffect(() => { setExpanded(null); }, [equipmentId]);
 
   const busy = loading && rows === null;
 
-  const openDelete = (sensor: SensorDetail) => {
-    setDeleteTarget(sensor);
-    setDeleteReason('');
-    setDeleteRequestId(newRequestId());
-    setDeleteError(null);
-    setDeleteFields({});
-  };
-
-  const changeDeleteReason = (value: string) => {
-    setDeleteReason(value);
-    // 内容变了就换请求编号，避免被幂等表判成"同号不同内容"。
-    setDeleteRequestId(newRequestId());
-    setDeleteFields(previous => ({...previous, reason: ''}));
-  };
-
-  const submitDelete = () => {
-    if (!deleteTarget) return;
-    const trimmed = deleteReason.trim();
-    if (!trimmed) { setDeleteFields({reason: '删除原因不得为空。'}); return; }
-    setDeleteBusy(true); setDeleteError(null); setDeleteFields({});
-    api.deleteSensor(deleteTarget.sensorId, {
-      requestId: deleteRequestId, operatorName: rememberedOperator(),
-      expectedVersion: deleteTarget.version, reason: trimmed,
-    })
-      .then(() => {
-        setDeleteBusy(false);
-        setDeleteTarget(null);
-        // 行已经不存在了，展开状态与详情缓存都要一起清掉。
-        setExpanded(null);
-        setReloadKey(key => key + 1);
-        onChanged?.();
-      })
-      .catch((cause: unknown) => {
-        setDeleteBusy(false);
-        if (!(cause instanceof ApiError)) { setDeleteError('删除失败，请稍后重试。'); return; }
-        if (cause.code === 'VERSION_CONFLICT') {
-          setDeleteError('这个测点在你操作期间被他人修改过，请收起后重新展开再试。');
-        } else if (cause.code === 'RELATED_DATA_EXISTS') {
-          setDeleteError(cause.message);
-        } else if (Object.keys(cause.fields).length > 0) {
-          setDeleteFields(cause.fields);
-        } else {
-          setDeleteError(cause.message);
-        }
-      });
-  };
-
   return <>
     <div className="eq-section-bar">
-      <h3 className="eq-section-title">测点</h3>
+      <h3 className="eq-section-title">测点与参数</h3>
       <span className="eq-supplier-count">{rows ? `共 ${rows.length} 个` : '读取中'}</span>
       <button type="button" className="eq-primary-button" onClick={() => setForm({sensor: null})}>
         新增测点
       </button>
     </div>
 
-    {error && <div className="eq-notice"><span>!</span><div>{error}</div></div>}
+    <p className="eq-sensor-intro">测点登记监测位置；参数定义具体监测量、单位及告警规则。</p>
+
+    {error && <div className="eq-notice"><span>!</span><div>{error} 正在自动重试…</div></div>}
     {busy && <div className="eq-loading">正在读取测点…</div>}
 
     {!busy && rows !== null && (rows.length === 0
@@ -170,7 +110,7 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
               <small>{sensor.name} · {sensor.sensorType ?? '类型未填'}</small>
             </span>
             <span className="eq-sensor-meta">
-              {sensor.location ?? '位置未填'} · {sourceLabel(sensor.dataSource)}
+              {[sensor.location, sourceLabel(sensor.dataSource)].filter(Boolean).join(' · ')}
             </span>
             <span className="eq-sensor-meta">{sensor.parameterCount} 个参数</span>
             <span className={STATUS_CLASS[sensor.monitoringStatus]}>{STATUS_LABEL[sensor.monitoringStatus]}</span>
@@ -179,52 +119,53 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
 
           {expanded === sensor.sensorId && <div className="eq-sensor-body">
             {detailLoading && <p className="eq-form-hint">正在读取参数…</p>}
-            {detailError && <p className="eq-form-error">{detailError}</p>}
+            {detailError && <p className="eq-form-error">{detailError} 正在自动重试…</p>}
             {detail && detail.sensorId === sensor.sensorId && <>
               <div className="eq-sensor-detail-bar">
-                <p className="eq-form-hint">
-                  {detail.purpose ? `用途：${detail.purpose}` : '用途未确认'}
-                  {' · '}
-                  {detail.configurationState === 'READY' ? '参数与来源已配齐' : '待配置：缺参数或缺采集来源'}
-                  {' · '}
-                  {detail.hasHistory ? '已有原始采集记录' : '暂无原始采集记录'}
-                </p>
-                <button type="button" className="eq-row-link"
-                        onClick={() => setParameterForm({sensor: detail, parameter: null})}>
-                  新增参数
-                </button>
-                <button type="button" className="eq-row-link" onClick={() => setForm({sensor: detail})}>
-                  修改
-                </button>
-                <button type="button" className="eq-row-link" onClick={() => openDelete(detail)}
-                        disabled={!detail.deletion.allowed}
-                        title={detail.deletion.allowed
-                          ? '删除误建的测点，会一并清理参数与组网节点'
-                          : detail.deletion.blockers.map(item => item.message).join('；')}>
-                  删除
-                </button>
+                <div className="eq-sensor-description">
+                  {detail.purpose && <p className="eq-form-hint">监测用途：{detail.purpose}</p>}
+                  {configurationHint(detail) && <p className="eq-sensor-pending">{configurationHint(detail)}</p>}
+                </div>
+                <div className="eq-sensor-actions" aria-label="测点操作">
+                  <button type="button" className="eq-row-link" onClick={() => setForm({sensor: detail})}>编辑测点</button>
+                  <button type="button" className="eq-row-link is-danger" onClick={() => setDeleteTarget({sensor: detail})}>删除测点</button>
+                </div>
+              </div>
+              <div className="eq-parameter-section-head">
+                <h4>监测参数 <span>{detail.parameterCount} 项</span></h4>
+                <button type="button" className="button button-small" onClick={() => setParameterForm({sensor: detail, parameter: null})}>新增参数</button>
               </div>
               {detail.parameters.length === 0
-                ? <p className="eq-param-empty">该测点尚未配置参数。</p>
+                ? <p className="eq-param-empty">添加温度、压力等监测参数后，可查看对应读数并设置告警。</p>
                 : <ul className="eq-sensor-params">
                   {detail.parameters.map(parameter => {
                     const latest = readings[parameter.parameterId];
                     return <li key={parameter.parameterId} className="eq-sensor-param">
                       <span className="eq-sensor-param-name">
                         <strong><span className="eq-id-tag">参数编码</span>{parameter.parameterCode}</strong>
-                        <small>{parameter.name} · {formatUnit(parameter.unitCode) || '单位未配'}</small>
+                        <small>{parameter.name} · {formatUnit(parameter.unitCode) || '不设单位'}</small>
+                        <small className="eq-parameter-config">
+                          {!parameter.enabled ? '参数已停用' : !detail.enabled ? '所属测点已停用' : '参数已启用'}
+                          {' · '}{parameter.samplingIntervalSeconds == null ? '未设采样周期' : `采样周期 ${parameter.samplingIntervalSeconds} 秒`}
+                          {' · '}{parameter.rule == null ? '未配告警规则' : !parameter.rule.enabled ? '告警已停用'
+                            : parameter.rule.alarmLower == null && parameter.rule.alarmUpper == null ? '待设置报警限值'
+                            : !parameter.enabled || !detail.enabled ? '告警暂停判断' : '告警已启用'}
+                        </small>
                       </span>
                       <span className="eq-sensor-value">
+                        <span className="eq-sensor-reading-label">最新读数</span>
                         <b>{readingText(latest, parameter.decimalPlaces)}</b>
                         <small>
-                          {latest ? [STATUS_LABEL[latest.monitoringStatus], limitLabels[latest.limitStatus ?? ''],
-                            formatReadingTime(latest.collectTime)].filter(Boolean).join(' · ') : '读数未取到'}
+                          {latest?.collectTime
+                            ? [STATUS_LABEL[latest.monitoringStatus], latest.value != null || latest.valueText != null ? limitLabels[latest.limitStatus ?? ''] : null,
+                              formatReadingTime(latest.collectTime)].filter(Boolean).join(' · ')
+                            : !parameter.enabled || !detail.enabled ? '已停用，历史读数保留' : '接入采集后自动更新'}
                         </small>
                       </span>
                       <span className="eq-sensor-param-actions">
                         <button type="button" className="eq-row-link"
                                 onClick={() => setParameterForm({sensor: detail, parameter})}>
-                          修改
+                          编辑参数
                         </button>
                         <button type="button" className="eq-row-link"
                                 onClick={() => setReading({
@@ -232,8 +173,16 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
                                   parameterName: `${parameter.parameterCode} ${parameter.name}`,
                                   unitCode: parameter.unitCode, decimalPlaces: parameter.decimalPlaces,
                                 })}>
-                          历史 / 规则
+                          读数历史
                         </button>
+                        <button type="button" className="eq-row-link"
+                          disabled={!['DECIMAL', 'INTEGER'].includes(parameter.dataType) && parameter.rule == null}
+                          title={!['DECIMAL', 'INTEGER'].includes(parameter.dataType) ? '阈值告警仅适用于数值或整数参数' : '独立配置报警限值和触发方式'}
+                          onClick={() => setRuleForm({sensorCode: detail.sensorCode, parameter})}>
+                          告警规则
+                        </button>
+                        <button type="button" className="eq-row-link is-danger"
+                          onClick={() => setDeleteTarget({sensor: detail, parameter})}>删除参数</button>
                       </span>
                     </li>;
                   })}
@@ -268,35 +217,24 @@ export function SensorsTab({equipmentId, refreshToken, onChanged}: {equipmentId:
         // 改没改规则、有没有结束事件，由服务端的生效说明来讲，前端不复述自己的猜测。
         setParameterNotice(result?.effectNote ?? null);
         setReloadKey(key => key + 1);
+        onChanged?.();
       }} />}
 
-    {deleteTarget && <div className="eq-confirm" role="presentation"
-      onClick={event => { if (event.target === event.currentTarget && !deleteBusy) setDeleteTarget(null); }}>
-      <div className="eq-confirm-card" role="dialog" aria-modal="true" aria-labelledby="eq-sensor-delete-title">
-        <h3 id="eq-sensor-delete-title">确认删除这个测点？</h3>
-        <p className="eq-confirm-text">
-          <strong>{deleteTarget.sensorCode} · {deleteTarget.name}</strong><br />
-          测点本身、{deleteTarget.parameterCount} 个参数及其组网节点会一并删除，变更记录保留。
-          已有采集记录的编码不会再被复用，此操作不可撤销。
-        </p>
-        <label className="eq-form-field">
-          <span>删除原因<em>*</em></span>
-          <input value={deleteReason} disabled={deleteBusy} maxLength={1000}
-            aria-invalid={Boolean(deleteFields.reason)}
-            placeholder="例如：误建，与 TEMP-FURNACE-01 重复"
-            onChange={event => changeDeleteReason(event.target.value)} />
-          {deleteFields.reason
-            ? <small className="eq-form-error">{deleteFields.reason}</small>
-            : <small className="eq-form-hint">删除原因会写入变更记录，供日后追溯。</small>}
-        </label>
-        {deleteError && <div className="eq-alert is-error">{deleteError}</div>}
-        <div className="eq-confirm-actions">
-          <button type="button" className="button" onClick={() => setDeleteTarget(null)} disabled={deleteBusy}>取消</button>
-          <button type="button" className="button is-danger" onClick={() => void submitDelete()} disabled={deleteBusy}>
-            {deleteBusy ? '删除中…' : '确认删除'}
-          </button>
-        </div>
-      </div>
-    </div>}
+    {ruleForm && <ParameterRuleDialog parameter={ruleForm.parameter} sensorCode={ruleForm.sensorCode}
+      onClose={() => setRuleForm(null)} onSaved={result => {
+        setRuleForm(null); setParameterNotice(result.effectNote); setReloadKey(key => key + 1); onChanged?.();
+      }} />}
+
+    {deleteTarget && <SensorDeleteDialog sensor={deleteTarget.sensor} parameter={deleteTarget.parameter}
+      onClose={() => setDeleteTarget(null)}
+      onDeleted={() => {
+        if (!deleteTarget.parameter) setExpanded(null);
+        setDeleteTarget(null); setReloadKey(key => key + 1); onChanged?.();
+      }}
+      onEdit={() => {
+        if (deleteTarget.parameter) setParameterForm({sensor: deleteTarget.sensor, parameter: deleteTarget.parameter});
+        else setForm({sensor: deleteTarget.sensor});
+        setDeleteTarget(null);
+      }} />}
   </>;
 }

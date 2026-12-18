@@ -28,7 +28,6 @@ interface FormState {
   typeCode: string;
   managementStatus: string;
   model: string;
-  processId: string;
   installationLocation: string;
   manufacturer: string;
   factorySerialNo: string;
@@ -83,7 +82,6 @@ function initialForm(detail: EquipmentDetail | null): FormState {
     // 新增设备也不预填「在用」——该值必须由录入人按核实结果选择，否则等于替现场下了结论。
     managementStatus: detail ? (profile?.managementStatus ?? '') : '',
     model: profile?.model ?? '',
-    processId: profile?.processId ?? '',
     installationLocation: profile?.installationLocation ?? '',
     manufacturer: profile?.manufacturer ?? '',
     factorySerialNo: profile?.factorySerialNo ?? '',
@@ -122,7 +120,6 @@ function toValues(form: FormState): EquipmentFormValues {
     profile: {
       typeCode: nullable(form.typeCode),
       model: nullable(form.model),
-      processId: nullable(form.processId),
       installationLocation: nullable(form.installationLocation),
       manufacturer: nullable(form.manufacturer),
       factorySerialNo: nullable(form.factorySerialNo),
@@ -206,11 +203,6 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
   };
 
   const workshops = (options?.workshops ?? []).filter(item => item.enabled);
-  const processes = (options?.processes ?? []).filter(item => item.enabled && item.workshopId === form.workshopId);
-  /* 未选车间时列表必然为空，此时说「该车间暂无工序」会让人以为数据没配，先说清缺的是车间。 */
-  const processPlaceholder = form.workshopId === ''
-    ? '请先选择车间'
-    : processes.length === 0 ? '该车间暂无工序' : '未指定';
 
   return <div className="eq-overlay" role="presentation" onClick={event => { if (event.target === event.currentTarget && !submitting) onClose(); }}>
     <div className="eq-dialog-wrap" role="dialog" aria-modal="true" aria-labelledby="eq-dialog-title">
@@ -245,7 +237,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
         <div className="eq-form-row is-three">
           <label className="eq-form-field">
             <span>所属车间<em>*</em></span>
-            <select value={form.workshopId} onChange={event => { set('workshopId', event.target.value); set('processId', ''); }} aria-invalid={marked('workshopId')}>
+            <select value={form.workshopId} onChange={event => set('workshopId', event.target.value)} aria-invalid={marked('workshopId')}>
               <option value="">请选择车间</option>
               {workshops.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
             </select>
@@ -311,7 +303,7 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
           </label>
         </div>
 
-        <div className="eq-form-row is-three">
+        <div className="eq-form-row">
           <label className="eq-form-field">
             <span>购置日期</span>
             <input type="date" value={form.purchasedOn} onChange={event => set('purchasedOn', event.target.value)} aria-invalid={marked('profile.purchasedOn')} />
@@ -323,27 +315,19 @@ export function EquipmentFormDialog({detail, options, onClose, onSaved}: FormDia
                    onChange={event => set('commissionedOn', event.target.value)} aria-invalid={marked('profile.commissionedOn')} />
             {errorFor('profile.commissionedOn') && <small className="eq-form-error">{errorFor('profile.commissionedOn')}</small>}
           </label>
+        </div>
+
+        <div className="eq-form-row">
           <label className="eq-form-field">
             <span>预计使用年限</span>
             <input type="number" min={1} step={1} value={form.expectedLifeYears}
                    onChange={event => set('expectedLifeYears', event.target.value)} aria-invalid={marked('profile.expectedLifeYears')} placeholder="年" />
             {errorFor('profile.expectedLifeYears') && <small className="eq-form-error">{errorFor('profile.expectedLifeYears')}</small>}
           </label>
-        </div>
-
-        <div className="eq-form-row is-three">
           <label className="eq-form-field">
             <span>质保到期日</span>
             <input type="date" value={form.warrantyExpiresOn} onChange={event => set('warrantyExpiresOn', event.target.value)} aria-invalid={marked('profile.warrantyExpiresOn')} />
             {errorFor('profile.warrantyExpiresOn') && <small className="eq-form-error">{errorFor('profile.warrantyExpiresOn')}</small>}
-          </label>
-          <label className="eq-form-field">
-            <span>所属工序</span>
-            <select value={form.processId} onChange={event => set('processId', event.target.value)} aria-invalid={marked('profile.processId')} disabled={processes.length === 0}>
-              <option value="">{processPlaceholder}</option>
-              {processes.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-            </select>
-            {errorFor('profile.processId') && <small className="eq-form-error">{errorFor('profile.processId')}</small>}
           </label>
         </div>
 

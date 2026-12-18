@@ -17,7 +17,7 @@ const detailBody = {
   id: '16', code: 'EQUIP-001', name: '示例设备', workshopId: '1', workshopName: '车间1',
   responsiblePerson: null, enabled: true, version: 4,
   profile: {
-    typeCode: 'OTHER', model: 'MODEL-X', processId: null, installationLocation: '东侧',
+    typeCode: 'OTHER', model: 'MODEL-X', installationLocation: '东侧',
     manufacturer: '某厂', factorySerialNo: null, purchasedOn: '2024-03-01',
     commissionedOn: null, expectedLifeYears: 15, warrantyExpiresOn: null,
     managementStatus: 'IN_USE',
@@ -58,6 +58,11 @@ test('详情解析出档案、技术参数、缺失字段与删除阻塞项', ()
   assert.deepEqual(detail.missingFields, ['profile.model']);
   assert.equal(detail.deletion.allowed, false);
   assert.equal(detail.deletion.blockers[0].type, 'SENSOR');
+});
+
+test('设备档案不再解析或返回已移除的工序归属字段', () => {
+  const detail = mapEquipmentDetail({...detailBody, profile: {...detailBody.profile, processId: 'legacy-process'}});
+  assert.equal(Object.hasOwn(detail.profile, 'processId'), false);
 });
 
 test('详情带回维保到期三项，缺失时按期限未填处理', () => {
@@ -135,7 +140,7 @@ test('写请求使用POST并携带JSON请求体', async () => {
   };
   const values = {
     code: 'EQUIP-001', name: '示例设备', workshopId: 1, responsiblePerson: null, enabled: true,
-    profile: {typeCode: 'OTHER', model: null, processId: null, installationLocation: null, manufacturer: null, factorySerialNo: null, purchasedOn: null, commissionedOn: null, expectedLifeYears: null, warrantyExpiresOn: null, managementStatus: 'IN_USE' as const, technicalParameters: []},
+    profile: {typeCode: 'OTHER', model: null, installationLocation: null, manufacturer: null, factorySerialNo: null, purchasedOn: null, commissionedOn: null, expectedLifeYears: null, warrantyExpiresOn: null, managementStatus: 'IN_USE' as const, technicalParameters: []},
   };
   const result = await requestApi('/api/v1/equipment', mapEquipmentDetail, {
     method: 'POST', body: {...values, requestId: 'rid-1', operatorName: '张工'},

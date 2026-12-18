@@ -211,6 +211,25 @@ public class AttachmentRepository {
         return jdbc.query(SELECT_ROW + " FOR UPDATE", ROW_MAPPER, attachmentId).stream().findFirst();
     }
 
+    /** 外键引用及知识正文中的图片/链接均保留，不能随设备附件一起删除。 */
+    public long referenceCount(long attachmentId) {
+        Long count = jdbc.queryForObject("""
+                SELECT (SELECT COUNT(*) FROM p2_knowledge_attachment WHERE attachment_id=?)
+                     + (SELECT COUNT(*) FROM p2_repair_photo WHERE attachment_id=?)
+                     + (SELECT COUNT(*) FROM p2_repair_action_attachment WHERE attachment_id=?)
+                     + (SELECT COUNT(*) FROM p2_knowledge_article
+                        WHERE LOCATE(?, content)>0 OR LOCATE(?, steps)>0)
+                """, Long.class, attachmentId, attachmentId, attachmentId,
+                "/api/v1/attachments/" + attachmentId + "/content",
+                "/api/v1/attachments/" + attachmentId + "/content");
+        return count == null ? 0 : count;
+    }
+
+    public int delete(long attachmentId, long expectedVersion) {
+        return jdbc.update("DELETE FROM p2_attachment WHERE attachment_id=? AND version=?",
+                attachmentId, expectedVersion);
+    }
+
     /** 插入一条归属唯一的附件；只写一个外键列，其余保持 NULL，符合表上的 CHECK 约束。 */
     public List<String> articleReferences(long id) {
         return jdbc.query("SELECT attachment_id FROM p2_knowledge_attachment WHERE article_id=? ORDER BY display_order,attachment_id", (rs,n) -> rs.getString(1), id);

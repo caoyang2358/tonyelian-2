@@ -115,7 +115,7 @@ def create_parameter(sensor_id, code):
         "requestId": str(uuid.uuid4()), "operatorName": "验收脚本", "reason": None,
         "parameterCode": code, "name": "配置验收参数", "dataType": "DECIMAL",
         "unitCode": "Pa", "decimalPlaces": 2, "samplingIntervalSeconds": 60,
-        "processId": None, "enabled": True, "rule": None,
+        "enabled": True, "rule": None,
     })
     if status != 200:
         raise SystemExit("造参数失败：%s %s" % (status, payload))
@@ -136,7 +136,7 @@ def config_body(request_id, expected_version, name="配置验收参数", unit="P
         "requestId": request_id, "operatorName": "验收脚本", "reason": "调整阈值",
         "expectedVersion": expected_version,
         "name": name, "unitCode": unit, "decimalPlaces": 2, "samplingIntervalSeconds": 60,
-        "processId": None, "enabled": True,
+        "enabled": True,
         "rule": rule_value if rule_value is not None else rule(),
     }
 
@@ -323,8 +323,11 @@ def main():
     status, payload = call("PUT", "/sensor-parameters/%s/configuration" % parameter_id,
                            config_body(str(uuid.uuid4()), current_version, rule_value=None)
                            | {"rule": None})
-    check("rule 传 null 被拒绝（规则只能停用不能删除）",
-          status == 400 and "rule" in field_errors(payload), "%s %s" % (status, field_errors(payload)))
+    check("rule 传 null 仅更新基础配置并保留已有规则",
+          status == 200 and payload.get("data", {}).get("ruleVersionId") == payload.get("data", {}).get("previousRuleVersionId"),
+          "%s %s" % (status, payload.get("data")))
+    if status == 200:
+        current_version = payload["data"]["version"]
 
     status, payload = call("PUT", "/sensor-parameters/%s/configuration" % parameter_id,
                            config_body(str(uuid.uuid4()), current_version, unit="NOT_A_UNIT"))

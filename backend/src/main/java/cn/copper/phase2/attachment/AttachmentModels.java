@@ -4,7 +4,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
- * 共用附件（S1-F01—F05）的对外模型。
+ * 共用附件（S1-F01—F06）的对外模型。
  *
  * <p>库里 {@code p2_attachment} 用四个可空外键表达"归属唯一"：设备、合同、知识条目、维修单各一列，
  * 约束保证恰好一列非空。对外统一说成 {@code ownerType + ownerId}，前端不需要知道列名，
@@ -68,6 +68,11 @@ public final class AttachmentModels {
     public record AttachmentReplaceRequest(String requestId, String operatorName, long expectedVersion,
                                            String reason, String originalName, String mediaType,
                                            long size, String contentSha256) {}
+
+    public record AttachmentDeleteRequest(String requestId, String operatorName, long expectedVersion,
+                                          String reason, boolean confirmed) {}
+
+    public record AttachmentDeleteResult(String attachmentId, boolean deleted) {}
 
     /** 数据库里的一行（含 storage_key，仅供服务内部与仓储层使用，不出接口）。 */
     public record AttachmentRow(long attachmentId, String ownerType, String ownerId, String fileKind,

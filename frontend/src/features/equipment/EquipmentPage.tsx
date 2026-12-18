@@ -3,8 +3,8 @@ import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 import { Icon } from '../../components/Icon';
 import { PageHeading } from '../../components/PageHeading';
 import { api } from '../../lib/api';
-import type { Equipment, EquipmentDetail, EquipmentPageResult, EquipmentQuery, Overview, ReferenceData } from '../../lib/api';
-import { useAutoRefresh } from '../../lib/useAutoRefresh';
+import type { Equipment, EquipmentDetail, EquipmentQuery, Overview } from '../../lib/api';
+import {equipmentChanged, useEquipmentResource} from './useEquipmentResource';
 import { DeadlinePanel } from './DeadlinePanel';
 import { EquipmentDetailDrawer } from './EquipmentDetailDrawer';
 import { EquipmentFormDialog } from './EquipmentFormDialog';
@@ -34,13 +34,8 @@ export interface EquipmentPageProps {
 }
 
 export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefresh}: EquipmentPageProps) {
-  const [options, setOptions] = useState<ReferenceData | null>(null);
   const [query, setQuery] = useState<EquipmentQuery>({page: 1, pageSize: PAGE_SIZE});
   const [keyword, setKeyword] = useState('');
-  const [result, setResult] = useState<EquipmentPageResult | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [timestamp, setTimestamp] = useState<string | null>(null);
   const [localVersion, setLocalVersion] = useState(0);
   const [catalog, setCatalog] = useState(initialEquipmentId === null);
   const [selectedId, setSelectedId] = useState('');
@@ -50,12 +45,13 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
   const [notice, setNotice] = useState<{id: number; text: string} | null>(null);
   const [deadlineOpen, setDeadlineOpen] = useState(false);
 
-  // 表单下拉选项只取一次；失败不阻塞列表，只让下拉退化。
-  useEffect(() => {
-    const controller = new AbortController();
-    api.referenceData(controller.signal).then(response => setOptions(response.data)).catch(() => setOptions(null));
-    return () => controller.abort();
-  }, []);
+  const {data: options} = useEquipmentResource(['equipment-options'], async signal => (await api.referenceData(signal)).data);
+  const {data: response, loading, error} = useEquipmentResource(['equipment-list', query, localVersion], signal => api.equipment(query, signal),
+    {identity: ['equipment-list']});
+  const result = response?.data ?? null;
+  const timestamp = response?.timestamp ?? null;
+  const {data: liveOverview} = useEquipmentResource(['equipment-overview'], async signal => (await api.overview(signal)).data);
+  const counts = liveOverview?.counts ?? overview?.counts;
 
   // 关键字输入停顿后再请求，避免逐字打接口。
   useEffect(() => {
@@ -65,26 +61,7 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
     return () => window.clearTimeout(timer);
   }, [keyword]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true); setError(null);
-    api.equipment(query, controller.signal)
-      .then(response => {
-        if (controller.signal.aborted) return;
-        setResult(response.data); setTimestamp(response.timestamp); setLoading(false);
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(cause instanceof Error ? cause.message : '读取设备失败。'); setLoading(false);
-      });
-    return () => controller.abort();
-  }, [query, localVersion]);
-
-  const reload = useCallback(() => setLocalVersion(value => value + 1), []);
-
-  // 页首不再放「刷新数据」按钮：切回标签页或窗口重新获得焦点时，列表与顶部统计各自对齐一次。
-  // 本页的新增/更正/删除、抽屉里的测点增删都会即时触发重取，不依赖这个兜底。
-  useAutoRefresh(() => { reload(); onStatsRefresh(); });
+  const reload = useCallback(() => { setLocalVersion(value => value + 1); equipmentChanged(); }, []);
 
   // 操作结果只短暂停留：4.5 秒后自动收起，不再在页面上占一行等用户点「知道了」。
   useEffect(() => {
@@ -97,7 +74,7 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
   const handleDeleted = useCallback((detail: EquipmentDetail) => {
     setOpenId(null);
     setNotice({id: Date.now(), text: `已删除设备 ${detail.code} · ${detail.name}，变更记录仍可追溯。`});
-    setLocalVersion(value => value + 1);
+    equipmentChanged();
     onStatsRefresh();
   }, [onStatsRefresh]);
   const rows: Equipment[] = result?.items ?? [];
@@ -107,6 +84,9 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
   const pageSize = result?.pageSize ?? PAGE_SIZE;
   const currentPage = result?.page ?? 1;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  useEffect(() => {
+    if (result && currentPage > pageCount) setQuery(previous => ({...previous, page: pageCount}));
+  }, [result, currentPage, pageCount]);
 
   const patchQuery = (patch: Partial<EquipmentQuery>) => setQuery(previous => ({...previous, ...patch, page: 1}));
   const hasFilter = Boolean(keyword.trim() || query.workshopId || query.typeCode || query.managementStatus || query.enabled !== undefined);
@@ -134,9 +114,9 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
       <button type="button" className="button button-primary" onClick={openCreate}><Icon name="plus" size={15}/>新增设备</button>
     </>}/>
     <div className="asset-summary equipment-summary">
-      <span><Icon name="equipment"/>设备档案 <b>{overview?.counts.productionEquipment ?? '—'}</b> 台</span>
-      <span><Icon name="network"/>关联测点 <b>{overview?.counts.sensors ?? '—'}</b> 个</span>
-      <span><Icon name="production"/>生产车间 <b>{overview?.counts.workshops ?? '—'}</b> 个</span>
+      <span><Icon name="equipment"/>设备档案 <b>{counts?.productionEquipment ?? '—'}</b> 台</span>
+      <span><Icon name="network"/>关联测点 <b>{counts?.sensors ?? '—'}</b> 个</span>
+      <span><Icon name="production"/>生产车间 <b>{counts?.workshops ?? '—'}</b> 个</span>
     </div>
     <section className="equipment-panel" aria-label="生产设备档案" aria-busy={loading}>
       <div className="filters">
@@ -181,14 +161,13 @@ export function EquipmentPage({initialEquipmentId = null, overview, onStatsRefre
 
       {error && <div className="state-error" role="alert">
         <div className="state-icon"><Icon name="alert" size={24} /></div>
-        <div><h3>当前无法读取设备</h3><p>{error}</p>{result && <p>下方保留上次读取结果，尚未刷新。</p>}</div>
-        <button className="button" type="button" onClick={reload} disabled={loading}>重试读取</button>
+        <div><h3>当前无法读取设备</h3><p>{error}</p><p>正在自动重试{result ? '，下方暂时保留上次读取结果。' : '，连接恢复后将自动更新。'}</p></div>
       </div>}
 
       {loading && !result
         ? <div className="loading-state" role="status"><span className="spinner" /><span>正在读取设备档案…</span><div className="skeleton-rows" aria-hidden="true">{[1, 2, 3, 4].map(row => <div key={row}><i /><i /><i /><i /></div>)}</div></div>
         : result && total === 0 && !hasFilter
-          ? <div className="empty-state" role="status"><div className="empty-icon"><Icon name="equipment" size={30} /></div><h3>当前没有生产设备</h3><p>设备接口已返回，本次查询未发现设备记录。</p><button type="button" className="button" onClick={reload}>重新读取</button></div>
+          ? <div className="empty-state" role="status"><div className="empty-icon"><Icon name="equipment" size={30} /></div><h3>当前没有生产设备</h3><p>新增设备后将自动显示在这里。</p></div>
           : result && rows.length === 0
             ? <div className="empty-state" role="status"><div className="empty-icon"><Icon name="search" size={28} /></div><h3>没有匹配的设备</h3><p>试试其他名称、编码或筛选条件。</p><button type="button" className="button" onClick={clearFilters}>清除筛选</button></div>
             : result && <>

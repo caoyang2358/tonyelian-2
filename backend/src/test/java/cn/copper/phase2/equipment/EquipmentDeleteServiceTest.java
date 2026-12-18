@@ -27,7 +27,7 @@ class EquipmentDeleteServiceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static EquipmentProfile profile() {
-        return new EquipmentProfile("OTHER", null, null, null, null, null,
+        return new EquipmentProfile("OTHER", null, null, null, null,
                 null, null, null, null, "IN_USE", List.of());
     }
 
@@ -163,5 +163,27 @@ class EquipmentDeleteServiceTest {
         assertEquals(ErrorCode.VALIDATION_ERROR, error.errorCode());
         assertTrue(((java.util.Map<?, ?>) error.details().get("fields")).containsKey("reason"));
         verifyNoInteractions(repository);
+    }
+
+    @Test
+    void concurrentReferenceIsAConflictAndCannotReachSuccessAudit() throws Exception {
+        var repository = mock(EquipmentRepository.class);
+        var logs = mock(ChangeLogRepository.class);
+        var checker = mock(EquipmentReferenceChecker.class);
+        when(repository.lockDetail(16)).thenReturn(Optional.of(row(2)));
+        when(checker.blockers(16)).thenReturn(List.of());
+        when(repository.deleteEquipment(16)).thenThrow(new org.springframework.dao.DataIntegrityViolationException("foreign key"));
+        var error = assertThrows(BusinessException.class, () -> service(repository, logs, checker).delete("16", body("true")));
+        assertEquals(ErrorCode.RELATED_DATA_EXISTS, error.errorCode());
+        verifyNoInteractions(logs);
+    }
+
+    @Test
+    void textConfirmationDoesNotCountAsHumanConfirmation() throws Exception {
+        var repository = mock(EquipmentRepository.class);
+        var logs = mock(ChangeLogRepository.class);
+        var checker = mock(EquipmentReferenceChecker.class);
+        assertThrows(BusinessException.class, () -> service(repository, logs, checker).delete("16", body("\"true\"")));
+        verifyNoInteractions(repository, logs, checker);
     }
 }

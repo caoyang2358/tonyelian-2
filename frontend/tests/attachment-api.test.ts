@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ApiError, api, mapAttachmentDetail, mapAttachmentPage, requestApi,
+  ApiError, api, mapAttachmentDetail, mapAttachmentPage, mapAttachmentDeleteResult, requestApi,
 } from '../src/lib/api.ts';
 
 const envelope = (data: unknown, code = 'OK') =>
@@ -14,6 +14,21 @@ const row = {
   contentPath: '/api/v1/attachments/12/content',
   downloadPath: '/api/v1/attachments/12/content?download=true',
 };
+
+test('附件删除携带确认、版本和审计字段，并严格解析删除回执', async () => {
+  const original = globalThis.fetch;
+  const meta = {requestId: 'delete-1', operatorName: '设备管理员', expectedVersion: 2, reason: '移除误传附件'};
+  globalThis.fetch = (async (url, init) => {
+    assert.equal(String(url), '/api/v1/attachments/12');
+    assert.equal(init?.method, 'DELETE');
+    assert.deepEqual(JSON.parse(String(init?.body)), {...meta, confirmed: true});
+    return new Response(JSON.stringify(envelope({attachmentId: '12', deleted: true})));
+  }) as typeof fetch;
+  try { assert.equal((await api.deleteAttachment('12', meta)).data.attachmentId, '12'); }
+  finally { globalThis.fetch = original; }
+  assert.throws(() => mapAttachmentDeleteResult({attachmentId: '12', deleted: false}), ApiError);
+  assert.throws(() => mapAttachmentDeleteResult({deleted: true}), ApiError);
+});
 
 test('附件分页解析出字符串ID、大小与受控地址', () => {
   const page = mapAttachmentPage({items: [row], page: 1, pageSize: 20, total: 1});

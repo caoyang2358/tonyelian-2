@@ -61,13 +61,15 @@ phase2:
     # 用量从哪里来。READING（默认）：二期自己拿表计累计读数相减；DWS：退回读一期算好的差值结果。
     # 只在读数层出问题、需要立刻恢复页面时才切 DWS，切了之后页面上的数不再经读数差。
     usage-source: ${PHASE2_ENERGY_USAGE_SOURCE:READING}
+    # 仅托管演示库由启动脚本开启；现场计量覆盖核验仍默认关闭。
+    coverage-verified: ${PHASE2_ENERGY_COVERAGE_VERIFIED:false}
     meter-reading:
       # 模拟抄表：每小时给各能源车间总表追加一笔累计读数，数据随服务运行自行增长。
       # 一期真实采集接通后关掉它，改成从采集原始值落读数。
       enabled: ${PHASE2_METER_READING_ENABLED:true}
       cron: "${PHASE2_METER_READING_CRON:0 5 * * * *}"
       # 模拟表码起点：用量按实际生产记录推算，没有合格产出的日期表码不变。
-      sim-start: ${PHASE2_METER_READING_SIM_START:2026-11-01T00:00:00}
+      sim-start: ${PHASE2_METER_READING_SIM_START:2026-01-01T00:00:00}
   monitoring:
     # 仅供隔离开发库演示。真实采集环境不启用。
     demo:

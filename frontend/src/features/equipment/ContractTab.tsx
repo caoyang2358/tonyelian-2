@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { ContractDetail, ContractSummary } from '../../lib/api';
 import { ContractFiles } from './ContractFiles';
+import {Icon} from '../../components/Icon';
+import {RelationshipConfirmDialog} from './RelationshipConfirmDialog';
+import {useEquipmentResource} from './useEquipmentResource';
 import './equipment.css';
 
 /**
@@ -57,29 +60,23 @@ function ExpiryBadge({row}: {row: ContractSummary}) {
   return <span className="eq-badge">剩余 {row.remainingDays} 天</span>;
 }
 
-export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; refreshToken: number}) {
-  const [rows, setRows] = useState<ContractSummary[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export function ContractTab({equipmentId, equipmentName, equipmentCode, refreshToken, onChanged}: {
+  equipmentId: string; equipmentName: string; equipmentCode: string; refreshToken: number; onChanged?: () => void;
+}) {
+  const [actionError, setActionError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState<ContractDetail | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [unlinkTarget, setUnlinkTarget] = useState<ContractSummary | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    api.contracts({equipmentId, pageSize: 100}, controller.signal)
-      .then(result => { setRows(result.data.items); setError(null); })
-      .catch((failure: unknown) => {
-        if (failure instanceof Error && failure.name === 'AbortError') return;
-        setError(failure instanceof ApiError ? failure.message : '合同列表读取失败。');
-      })
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, [equipmentId, refreshToken, reloadKey]);
+  const {data: rows, loading, error} = useEquipmentResource(['equipment-contracts', equipmentId, refreshToken, reloadKey],
+    async signal => (await api.contracts({equipmentId, pageSize: 100}, signal)).data.items,
+    {identity: ['equipment-contracts', equipmentId]},
+  );
 
   function openCreate() {
     setEditing(null);
@@ -88,6 +85,7 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
   }
 
   async function openEdit(row: ContractSummary) {
+    setActionError(null);
     try {
       const result = await api.contractDetail(row.contractId);
       const detail = result.data;
@@ -101,7 +99,7 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
       });
       setFormError(null);
     } catch (failure: unknown) {
-      setError(failure instanceof ApiError ? failure.message : '合同详情读取失败。');
+      setActionError(failure instanceof ApiError ? failure.message : '合同详情读取失败。');
     }
   }
 
@@ -142,6 +140,7 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
       setDraft(null);
       setEditing(null);
       setReloadKey(key => key + 1);
+      onChanged?.();
     } catch (failure: unknown) {
       if (failure instanceof ApiError && Object.keys(failure.fields).length > 0) {
         setFormError(Object.values(failure.fields)[0]);
@@ -154,26 +153,23 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
   }
 
   async function unbind(row: ContractSummary) {
-    if (!window.confirm(`确定把本设备从「${row.serviceOrganization}」这份合同中移出吗？合同仍保留给其他设备。`)) return;
-    try {
-      const result = await api.contractDetail(row.contractId);
-      const detail = result.data;
-      await api.updateContract(row.contractId, {
-        serviceOrganization: detail.serviceOrganization,
-        contractNumber: detail.contractNumber,
-        startDate: detail.startDate,
-        endDate: detail.endDate,
-        remark: detail.remark,
-        equipmentIds: detail.equipmentIds.filter(item => item !== equipmentId),
-      }, {
-        requestId: newRequestId(),
-        operatorName: rememberedOperator(),
-        expectedVersion: detail.version,
-      });
-      setReloadKey(key => key + 1);
-    } catch (failure: unknown) {
-      setError(failure instanceof ApiError ? failure.message : '解除覆盖关系失败，请刷新后重试。');
-    }
+    const result = await api.contractDetail(row.contractId);
+    const detail = result.data;
+    await api.updateContract(row.contractId, {
+      serviceOrganization: detail.serviceOrganization,
+      contractNumber: detail.contractNumber,
+      startDate: detail.startDate,
+      endDate: detail.endDate,
+      remark: detail.remark,
+      equipmentIds: detail.equipmentIds.filter(item => item !== equipmentId),
+    }, {
+      requestId: newRequestId(),
+      operatorName: rememberedOperator(),
+      expectedVersion: detail.version,
+    });
+    setNotice(`本设备已移出「${row.contractNumber ?? row.serviceOrganization}」的合同覆盖范围。`);
+    setReloadKey(key => key + 1);
+    onChanged?.();
   }
 
   const busy = loading && rows === null;
@@ -184,7 +180,9 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
       <button type="button" className="eq-primary-button" onClick={openCreate}>新建合同</button>
     </div>
 
-    {error && <div className="eq-notice"><span>!</span><div>{error}</div></div>}
+    {notice && <p className="eq-association-feedback" role="status"><Icon name="check" size={16} />{notice}</p>}
+    {error && <div className="eq-notice"><span>!</span><div>{error} 正在自动重试…</div></div>}
+    {actionError && <div className="eq-notice"><span>!</span><div>{actionError}</div></div>}
     {busy && <div className="eq-loading">正在读取合同…</div>}
 
     {!busy && rows !== null && (rows.length === 0
@@ -206,12 +204,18 @@ export function ContractTab({equipmentId, refreshToken}: {equipmentId: string; r
           {row.remark && <p className="eq-contract-remark" title={row.remark}>{row.remark}</p>}
           <ContractFiles contractId={row.contractId} />
           <div className="eq-contract-foot">
-            <button type="button" className="eq-row-link" onClick={() => openEdit(row)}>编辑</button>
-            <button type="button" className="eq-row-link" onClick={() => unbind(row)}>移出本设备</button>
+            <button type="button" className="eq-relation-action" onClick={() => openEdit(row)}><Icon name="edit" size={14} />编辑合同</button>
+            <button type="button" className="eq-relation-action is-unlink"
+              onClick={() => { setNotice(null); setUnlinkTarget(row); }}><Icon name="unlink" size={14} />移出本设备</button>
           </div>
         </li>)}
       </ul>)}
     <p className="eq-form-hint">合同到期只做提醒，不会自动关闭设备或工单；移出本设备不会删除合同与其他设备的覆盖关系。</p>
+
+    {unlinkTarget && <RelationshipConfirmDialog kind="contract" name={unlinkTarget.serviceOrganization}
+      summary={[unlinkTarget.contractNumber, period(unlinkTarget)].filter(Boolean).join(' · ')}
+      equipmentName={equipmentName} equipmentCode={equipmentCode}
+      onConfirm={() => unbind(unlinkTarget)} onClose={() => setUnlinkTarget(null)} />}
 
     {draft && <div className="eq-overlay" role="presentation"
                  onMouseDown={event => { if (event.target === event.currentTarget && !saving) setDraft(null); }}>

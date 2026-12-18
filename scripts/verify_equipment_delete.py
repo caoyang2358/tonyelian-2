@@ -71,7 +71,6 @@ def profile_body(code, request_id, operator):
         "profile": {
             "typeCode": "OTHER",
             "model": "VERIFY-MODEL",
-            "processId": None,
             "installationLocation": "验收用临时位置",
             "manufacturer": "验收脚本",
             "factorySerialNo": None,

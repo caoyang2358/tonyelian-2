@@ -56,7 +56,7 @@ async function createViaApi(code, name) {
     responsiblePerson: null,
     enabled: true,
     profile: {
-      typeCode: type.code, model: null, processId: null, installationLocation: null,
+      typeCode: type.code, model: null, installationLocation: null,
       manufacturer: null, factorySerialNo: null, purchasedOn: null, commissionedOn: null,
       expectedLifeYears: null, warrantyExpiresOn: null, managementStatus: status.code,
       technicalParameters: [],

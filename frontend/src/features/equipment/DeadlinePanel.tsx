@@ -3,6 +3,7 @@ import { ApiError, api } from '../../lib/api';
 import type {
   DeadlineExpiryState, DeadlineItem, DeadlineReminderType, ReminderSetting,
 } from '../../lib/api';
+import {equipmentChanged, useEquipmentResource} from './useEquipmentResource';
 import './equipment.css';
 
 const PAGE_SIZE = 20;
@@ -90,10 +91,6 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState(1);
   const [type, setType] = useState('');
   const [state, setState] = useState('');
-  const [rows, setRows] = useState<DeadlineItem[] | null>(null);
-  const [total, setTotal] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -103,6 +100,19 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false);
   const [settingError, setSettingError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [settingSession, setSettingSession] = useState(0);
+  const {data, loading, error} = useEquipmentResource(['equipment-deadlines', page, type, state, reloadToken],
+    async signal => (await api.deadlines({page, pageSize: PAGE_SIZE, reminderType: type || undefined,
+      expiryState: state || undefined}, signal)).data,
+    {identity: ['equipment-deadlines', page, type, state]},
+  );
+  const rows = data?.items ?? null;
+  const total = data?.total ?? null;
+  const settingResource = useEquipmentResource(['equipment-reminder-setting', settingSession],
+    async signal => (await api.reminderSetting(signal)).data, {enabled: settingOpen && !setting});
+  useEffect(() => {
+    if (settingOpen && !setting && settingResource.data) applySetting(settingResource.data);
+  }, [settingOpen, setting, settingResource.data]);
 
   useEffect(() => { closeRef.current?.focus(); }, []);
 
@@ -117,33 +127,10 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, settingOpen]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    api.deadlines({
-      page, pageSize: PAGE_SIZE,
-      reminderType: type || undefined,
-      expiryState: state || undefined,
-    }, controller.signal)
-      .then(result => {
-        if (controller.signal.aborted) return;
-        setRows(result.data.items);
-        setTotal(result.data.total);
-      })
-      .catch((failure: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(failure instanceof ApiError ? failure.message : '期限读取失败，请稍后重试。');
-        setRows([]);
-        setTotal(null);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [page, type, state, reloadToken]);
-
   const pageCount = total === null ? 1 : Math.max(1, Math.ceil(total / PAGE_SIZE));
+  useEffect(() => {
+    if (total !== null && page > pageCount) setPage(pageCount);
+  }, [total, page, pageCount]);
 
   function applySetting(value: ReminderSetting) {
     setSetting(value);
@@ -154,15 +141,12 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
     });
   }
 
-  async function openSetting() {
+  function openSetting() {
     setSettingError(null);
     setNotice(null);
     setSettingOpen(true);
-    try {
-      applySetting((await api.reminderSetting()).data);
-    } catch (failure) {
-      setSettingError(failure instanceof ApiError ? failure.message : '提醒设置读取失败，请稍后重试。');
-    }
+    setSetting(null);
+    setSettingSession(value => value + 1);
   }
 
   /**
@@ -202,6 +186,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
       applySetting(result.data);
       setSettingOpen(false);
       setReloadToken(token => token + 1);
+      equipmentChanged();
       setNotice(dueSoonNotice(before, after));
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === 'VERSION_CONFLICT') {
@@ -288,6 +273,7 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
           <p className="eq-dl-setting-hint">
             只影响质保、维保「即将到期」的判定：保存后本列表与合同页签按新天数重新计算，不改变设备管理状态，也不发送通知。预计寿命固定按不足一年（365 天）提示评估，不在此处调整。
           </p>
+          {settingResource.error && !setting && <div className="eq-alert is-error">{settingResource.error} 正在自动重试…</div>}
           {settingError && <div className="eq-alert is-error">{settingError}</div>}
         </div>}
       </div>
@@ -295,8 +281,8 @@ export function DeadlinePanel({ onClose }: { onClose: () => void }) {
       <div className="eq-drawer-body">
         {notice && <div className="eq-dl-notice" role="status">{notice}</div>}
         {loading && <div className="eq-loading"><span className="eq-spinner" />正在计算期限…</div>}
-        {!loading && error && <div className="eq-alert is-error">{error}</div>}
-        {!loading && !error && rows !== null && (rows.length === 0
+        {!loading && error && <div className="eq-alert is-error">{error} 正在自动重试…</div>}
+        {!loading && rows !== null && (rows.length === 0
           ? <p className="eq-param-empty">当前筛选下没有期限记录。换个类型或状态看看。</p>
           : <ul className="eq-dl-list">
             {rows.map(row => <li className="eq-dl-item" key={rowKey(row)}>

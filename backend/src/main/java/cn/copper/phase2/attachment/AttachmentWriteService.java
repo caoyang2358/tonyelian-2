@@ -11,6 +11,10 @@ import cn.copper.phase2.common.ChangeLogRepository;
 import cn.copper.phase2.common.IdempotencyService;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.dao.DataIntegrityViolationException;
+import com.fasterxml.jackson.databind.JsonNode;
+import cn.copper.phase2.attachment.AttachmentModels.AttachmentDeleteRequest;
+import cn.copper.phase2.attachment.AttachmentModels.AttachmentDeleteResult;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -26,8 +30,7 @@ import java.util.Map;
  *       任何一步失败都还能读到原内容。</li>
  * </ul>
  *
- * <p>附件本身不提供删除接口：契约 F01—F05 没有 DELETE，且附件一旦被合同或知识页引用，
- * 删除会让那些引用悬空。</p>
+ * <p>设备自有附件可在二次确认后删除；存在知识或维修引用时保留原文件。</p>
  */
 @Service
 public class AttachmentWriteService {
@@ -154,6 +157,60 @@ public class AttachmentWriteService {
             throw BusinessException.invalid("operatorName", "操作人不得超过 " + OPERATOR_MAX + " 个字符。");
         }
         return value;
+    }
+
+    /** F06：设备附件删除，幂等重试发生在读取已删除对象之前。 */
+    public AttachmentDeleteResult delete(String attachmentId, JsonNode body) {
+        long id = AttachmentService.parseAttachmentId(attachmentId);
+        if (body == null || !body.isObject()) throw BusinessException.invalid("body", "请求体必须是 JSON 对象。");
+        if (!body.path("confirmed").isBoolean() || !body.path("confirmed").booleanValue()) {
+            throw BusinessException.invalid("confirmed", "请确认删除该附件。");
+        }
+        JsonNode version = body.path("expectedVersion");
+        if (!version.isIntegralNumber() || !version.canConvertToLong() || version.longValue() < 0) {
+            throw BusinessException.invalid("expectedVersion", "删除时必须提供非负的当前版本号。");
+        }
+        String reason = body.path("reason").isTextual() ? body.path("reason").asText().trim() : "";
+        if (reason.isEmpty() || reason.length() > REASON_MAX) {
+            throw BusinessException.invalid("reason", "删除原因须为 1 至 1000 个字符。");
+        }
+        String operator = requireOperator(body.path("operatorName").isTextual() ? body.path("operatorName").asText() : null);
+        String requestId = body.path("requestId").isTextual() ? body.path("requestId").asText().trim() : null;
+        AttachmentDeleteRequest request = new AttachmentDeleteRequest(requestId, operator, version.longValue(), reason, true);
+        return idempotency.execute(requestId, "ATTACHMENT_DELETE:" + id, request,
+                AttachmentDeleteResult.class, () -> doDelete(id, request));
+    }
+
+    private AttachmentDeleteResult doDelete(long id, AttachmentDeleteRequest request) {
+        AttachmentRow current = repository.lockRow(id)
+                .orElseThrow(() -> BusinessException.notFound("附件不存在或已被删除。"));
+        if (!AttachmentModels.OWNER_EQUIPMENT.equals(current.ownerType())) {
+            throw BusinessException.invalid("attachmentId", "此入口仅支持删除设备附件。");
+        }
+        if (current.version() != request.expectedVersion()) {
+            throw BusinessException.versionConflict(request.expectedVersion(), current.version());
+        }
+        long references = repository.referenceCount(id);
+        if (references > 0) throw referencedAttachment(references);
+        try {
+            if (repository.delete(id, request.expectedVersion()) == 0) {
+                throw BusinessException.versionConflict(request.expectedVersion(), current.version());
+            }
+        } catch (DataIntegrityViolationException referenced) {
+            // 并发新增的外键引用也要保留原件，不能转成无意义的数据库错误。
+            throw referencedAttachment(1);
+        }
+        changeLog.insert(new ChangeLogWrite(OBJECT_TYPE, String.valueOf(id), "DELETE",
+                snapshot(current.ownerType(), current.ownerId(), current.fileKind(), current.originalName(),
+                        current.mediaType(), current.sizeBytes(), current.version()),
+                null, request.reason(), request.operatorName(), toVersion(current.version()), null, request.requestId()));
+        storage.deleteAfterCommit(current.storageKey());
+        return new AttachmentDeleteResult(String.valueOf(id), true);
+    }
+
+    private static BusinessException referencedAttachment(long count) {
+        return BusinessException.relatedData("该附件仍被知识库或维修记录引用，请先解除引用后再删除；也可使用「替换」更新内容。",
+                java.util.List.of(Map.of("type", "ATTACHMENT_REFERENCE", "count", count)));
     }
 
     /** 替换是一次有意的覆盖，必须说明依据；契约把"替换附件"明确列为需 reason 的 U 操作。 */

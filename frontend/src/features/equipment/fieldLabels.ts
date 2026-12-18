@@ -6,7 +6,6 @@ export const FIELD_LABELS: Record<string, string> = {
   responsiblePerson: '责任人',
   'profile.typeCode': '设备类型',
   'profile.model': '型号',
-  'profile.processId': '所属工序',
   'profile.installationLocation': '安装位置',
   'profile.manufacturer': '制造厂家',
   'profile.factorySerialNo': '出厂编号',

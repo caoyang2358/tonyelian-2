@@ -12,7 +12,7 @@ type SensorView = {
 const empty: SensorView = {sensorId: null, detail: null, readings: {}, error: null};
 
 export const limitLabels: Record<string, string> = {
-  ALARM: '报警', WARNING: '预警', NORMAL: '正常', UNKNOWN: '阈值未配置',
+  ALARM: '报警', WARNING: '预警', NORMAL: '正常', UNKNOWN: '判定未知',
 };
 
 /** 设备档案和组网只轮询当前展开的测点，切换时取消上一组请求。 */
@@ -30,7 +30,7 @@ export function useLiveSensor(sensorId: string | null, revision = 0) {
       if (loading || !sensorId || signal.aborted) return;
       loading = true;
       try {
-        detail ??= (await api.sensorDetail(sensorId, signal)).data;
+        detail = (await api.sensorDetail(sensorId, signal)).data;
         const results = await Promise.allSettled(detail.parameters.map(parameter =>
           api.sensorLatest(parameter.parameterId, signal)));
         if (signal.aborted) return;

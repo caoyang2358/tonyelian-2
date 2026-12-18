@@ -90,7 +90,7 @@ public class SensorService {
     /**
      * 删除可行性。
      *
-     * <p>与 P05 共用同一份检查，页面据此置灰删除入口，而不是等用户点了才报 409。
+     * <p>与 P05 共用同一份检查，删除弹窗据此说明原因或开放确认操作。
      * 详情是单条读取，多几次计数查询换"按钮状态永远正确"是值得的。</p>
      */
     private SensorModels.DeletionState deletionState(long sensorId, String sensorCode) {

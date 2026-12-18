@@ -58,7 +58,7 @@ public class AttachmentStorage {
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
 
-    /** 扩展名兜底：浏览器对 .md/.log 之类常给 application/octet-stream，按其真实类型放行。 */
+    /** 浏览器未提供具体 MIME 时，只对支持的扩展名补齐媒体类型。 */
     private static final Map<String, String> BY_EXTENSION = Map.ofEntries(
             Map.entry("jpg", "image/jpeg"), Map.entry("jpeg", "image/jpeg"),
             Map.entry("png", "image/png"), Map.entry("webp", "image/webp"),
@@ -68,6 +68,22 @@ public class AttachmentStorage {
             Map.entry("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
             Map.entry("xls", "application/vnd.ms-excel"),
             Map.entry("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+
+    /** 仅兼容已知格式的常见 MIME 别名，不能用扩展名覆盖任意或可执行媒体类型。 */
+    private static final Map<String, Set<String>> MEDIA_TYPE_ALIASES = Map.ofEntries(
+            Map.entry("image/jpeg", Set.of("image/jpg", "image/pjpeg")),
+            Map.entry("image/png", Set.of("image/x-png")),
+            Map.entry("image/bmp", Set.of("image/x-ms-bmp", "image/x-bmp")),
+            Map.entry("application/pdf", Set.of("application/x-pdf")),
+            Map.entry("text/plain", Set.of("application/x-text")),
+            Map.entry("text/csv", Set.of("application/vnd.ms-excel", "text/plain",
+                    "application/csv", "text/comma-separated-values", "text/x-csv")),
+            Map.entry("application/msword", Set.of("application/vnd.ms-word", "application/x-msword")),
+            Map.entry("application/vnd.ms-excel", Set.of("application/msexcel", "application/x-msexcel")),
+            Map.entry("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    Set.of("application/zip", "application/x-zip-compressed")),
+            Map.entry("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    Set.of("application/zip", "application/x-zip-compressed")));
 
     /**
      * 可执行文件与脚本的扩展名。
@@ -309,12 +325,15 @@ public class AttachmentStorage {
         return value;
     }
 
-    /** Content-Type 去掉 charset 等参数；空值或 octet-stream 时退回按扩展名判断。 */
+    /** 去掉 MIME 参数，按扩展名补齐空值/二进制声明，并归一已知格式的 MIME 别名。 */
     static String resolveMediaType(String declared, String originalName) {
         String type = declared == null ? "" : declared.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        String extension = extensionOf(originalName);
+        String extensionType = extension == null ? "" : BY_EXTENSION.getOrDefault(extension, "");
         if (type.isEmpty() || "application/octet-stream".equals(type) || "binary/octet-stream".equals(type)) {
-            String extension = extensionOf(originalName);
-            type = extension == null ? "" : BY_EXTENSION.getOrDefault(extension, "");
+            type = extensionType;
+        } else if (MEDIA_TYPE_ALIASES.getOrDefault(extensionType, Set.of()).contains(type)) {
+            type = extensionType;
         }
         return type.length() > AttachmentModels.MEDIA_TYPE_MAX
                 ? type.substring(0, AttachmentModels.MEDIA_TYPE_MAX)

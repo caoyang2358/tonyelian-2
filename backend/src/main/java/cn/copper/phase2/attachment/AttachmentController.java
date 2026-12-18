@@ -11,6 +11,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import com.fasterxml.jackson.databind.JsonNode;
+import cn.copper.phase2.attachment.AttachmentModels.AttachmentDeleteResult;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -26,14 +30,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 共用附件接口 S1-F01—F05。
+ * 共用附件接口 S1-F01—F06。
  *
  * <p>这一组路由同时服务设备档案、维保合同、知识条目和维修工单，所以归属对象用
  * {@code ownerType + ownerId} 表达，不为每个模块单独开一套上传接口——
  * 同一份手册被知识页引用时也不该再上传一份。</p>
  *
- * <p>没有删除接口。契约未定义附件删除，且附件一旦被引用，删除会让合同、知识页里的
- * 引用指向不存在的对象；误传的照片应通过 F05 替换内容。</p>
+ * <p>F06 允许删除设备自有附件；存在知识与维修引用时保留原件。</p>
  */
 @RestController
 @RequestMapping("/api/v1/attachments")
@@ -115,6 +118,12 @@ public class AttachmentController {
         } catch (RuntimeException error) {
             return MediaType.APPLICATION_OCTET_STREAM;
         }
+    }
+
+    @DeleteMapping("/{attachmentId}")
+    public ApiResponse<AttachmentDeleteResult> delete(@PathVariable String attachmentId,
+                                                      @RequestBody(required = false) JsonNode body) {
+        return ApiResponse.success(writeService.delete(attachmentId, body));
     }
 
     /** RFC 5987 的 filename*：中文文件名必须按 UTF-8 百分号编码，直接写会乱码或被截断。 */
