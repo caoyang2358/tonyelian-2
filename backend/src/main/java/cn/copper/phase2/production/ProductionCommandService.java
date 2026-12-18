@@ -59,6 +59,31 @@ public class ProductionCommandService {
         }
     }
 
+    /**
+     * 实际日不得早于计划日：计划日在未来的任务，不能现在就登记它已经发生了。
+     * 否则会出现「明天/后天的任务今天就在称重入库」，计划日与实际日对不上，看板和演示口径都乱。
+     * 刚建完计划外任务再马上登记时，任务行与登记行在同一批输入里，需要前端重新拉取任务版本后再提交。
+     */
+    private void requireNotBeforePlanned(LocalDate actualDate, ProductionRepository.TaskRow task) {
+        if (task != null && task.productionDate() != null
+                && actualDate.isBefore(task.productionDate())) {
+            throw BusinessException.invalid("actualDate",
+                    "实际日期不能早于任务计划日 " + task.productionDate() + "。");
+        }
+    }
+
+    /** 按任务 ID 查计划日；记录行只存 taskId，更正时用。 */
+    private void requireDateNotBeforeTaskPlan(LocalDate actualDate, Long taskId) {
+        if (taskId == null || actualDate == null) {
+            return;
+        }
+        ProductionRepository.TaskRow task = repo.findTask(taskId);
+        if (task == null) {
+            return;
+        }
+        requireNotBeforePlanned(actualDate, task);
+    }
+
     private void requireOperator(String operatorName) {
         if (operatorName == null || operatorName.isBlank()) {
             throw BusinessException.invalid("operatorName", "实际经办人为必填项。");
@@ -106,6 +131,7 @@ public class ProductionCommandService {
         stock.checkVersion(requireVersion(body, "expectedVersion"), task.version(), "任务版本");
         LocalDate actualDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
         requireNotFuture(actualDate);
+        requireNotBeforePlanned(actualDate, task);
         LocalDateTime startedAt = ProductionTypes.toDbTime(
                 ProductionTypes.parseTime("startedAt", str(body, "startedAt"), false));
         LocalDateTime stoppedAt = ProductionTypes.toDbTime(
@@ -170,12 +196,35 @@ public class ProductionCommandService {
         if (open.get(0).startedAt().isAfter(stoppedAt)) {
             throw BusinessException.invalid("stoppedAt", "停工时间不能早于开工时间。");
         }
-        // 只补这一段；历史脏数据里若有多段未停工，不能全部盖上同一个停工时间。
         jdbc.update("""
                 UPDATE p2_output_record SET stopped_at = ?, version = version + 1
                 WHERE output_id = ?
                 """, stoppedAt, open.get(0).outputId());
         return open.get(0).outputId();
+    }
+
+    /**
+     * 结束任务时收口：把该任务所有「开工了还没填停工」的片段一次性补上同一个停工时间。
+     *
+     * <p>以前结束任务只补最近一段（{@link #closeOpenExecution}），若历史数据里还有别的
+     * 未停工片段，任务结束后它们仍挂在「进行中」，页面就会「已结束却还显示进行中」。
+     * 结束即定稿，这些遗留片段按结束时的停工时间收口；返回补了几段。</p>
+     */
+    private int closeAllOpenExecutions(long taskId, LocalDateTime stoppedAt) {
+        List<Long> openIds = jdbc.query("""
+                SELECT output_id FROM p2_output_record
+                WHERE task_id = ? AND record_type = 'EXECUTION'
+                  AND started_at IS NOT NULL AND stopped_at IS NULL AND voided_at IS NULL
+                """, (rs, n) -> rs.getLong(1), taskId);
+        if (openIds.isEmpty()) {
+            return 0;
+        }
+        jdbc.update("""
+                UPDATE p2_output_record SET stopped_at = ?, version = version + 1
+                WHERE task_id = ? AND record_type = 'EXECUTION'
+                  AND started_at IS NOT NULL AND stopped_at IS NULL AND voided_at IS NULL
+                """, stoppedAt, taskId);
+        return openIds.size();
     }
 
     /** 该任务当前是否有"开了工还没停工"的片段；有则返回其开工时间。 */
@@ -232,6 +281,7 @@ public class ProductionCommandService {
         if (body.containsKey("actualDate")) {
             newDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
             requireNotFuture(newDate);
+            requireDateNotBeforeTaskPlan(newDate, row.taskId());
         }
         jdbc.update("""
                 UPDATE p2_output_record SET actual_date = ?, started_at = ?, stopped_at = ?,
@@ -277,6 +327,7 @@ public class ProductionCommandService {
         }
         LocalDate actualDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
         requireNotFuture(actualDate);
+        requireNotBeforePlanned(actualDate, task);
         BigDecimal inputTon = ProductionTypes.parseTon("inputQuantityTon",
                 str(body, "inputQuantityTon"), true);
         if (inputTon.compareTo(BigDecimal.ZERO) <= 0) {
@@ -434,6 +485,7 @@ public class ProductionCommandService {
         if (body.containsKey("actualDate")) {
             newDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
             requireNotFuture(newDate);
+            requireDateNotBeforeTaskPlan(newDate, row.taskId());
         }
         boolean dateChanged = !newDate.equals(oldDate);
         // 结束即定稿：投入量决定当日不合格回库量，事后改会让已归档的产量与库存对不上。
@@ -527,6 +579,7 @@ public class ProductionCommandService {
         }
         LocalDate actualDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
         requireNotFuture(actualDate);
+        requireNotBeforePlanned(actualDate, task);
         BigDecimal qualified = ProductionTypes.parseTon("qualifiedQuantityTon",
                 str(body, "qualifiedQuantityTon"), true);
         if (qualified.compareTo(BigDecimal.ZERO) <= 0) {
@@ -820,6 +873,7 @@ public class ProductionCommandService {
         }
         LocalDate actualDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
         requireNotFuture(actualDate);
+        requireNotBeforePlanned(actualDate, task);
         BigDecimal sentTon = ProductionTypes.parseTon("sentQuantityTon", str(body, "sentQuantityTon"),
                 true);
         if (sentTon.compareTo(BigDecimal.ZERO) <= 0) {
@@ -1204,6 +1258,10 @@ public class ProductionCommandService {
 
         // 任务份额：已知份额之和不得超过总量；全部任务份额明确时必须相等。
         Map<Long, BigDecimal> shares = parseShares(body.get("taskShares"));
+        // 合并称重时每个任务都要单独校验：实际日不得早于其中任一任务的计划日。
+        for (ProductionRepository.TaskRow task : tasks) {
+            requireNotBeforePlanned(actualDate, task);
+        }
         boolean singleTask = tasks.size() == 1;
         if (!shares.isEmpty()) {
             BigDecimal shareSum = shares.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -1594,6 +1652,7 @@ public class ProductionCommandService {
             newDate = ProductionTypes.parseDate("changes.actualDate",
                     String.valueOf(changes.get("actualDate")), true);
             requireNotFuture(newDate);
+            requireDateNotBeforeTaskPlan(newDate, row.taskId());
         }
 
         // 已核对入库（评审第 3 条）：确认后不再允许随意修改——数量改正当且只在待核对阶段；
@@ -1806,6 +1865,7 @@ public class ProductionCommandService {
         }
         LocalDate actualDate = ProductionTypes.parseDate("actualDate", str(body, "actualDate"), true);
         requireNotFuture(actualDate);
+        requireNotBeforePlanned(actualDate, task);
         LocalDateTime stoppedAt = ProductionTypes.toDbTime(
                 ProductionTypes.parseTime("stoppedAt", str(body, "stoppedAt"), true));
         boolean hasWeighing = repo.taskHasWeighing(taskId);
@@ -1821,8 +1881,9 @@ public class ProductionCommandService {
                             + " 吨产量未核对：请先到「实际记录 → 核对当日记录」完成核对再结束任务。");
         }
 
-        // 停止事实入时间线：该任务有没填停工的片段就补全它，避免同一天出现"只有开工"和"只有停工"两条。
-        if (closeOpenExecution(taskId, stoppedAt) == null) {
+        // 停止事实入时间线：该任务有没填停工的片段就全部补全（不止最近一段），
+        // 结束即定稿，遗留片段按结束时的停工时间收口，避免「已结束却仍显示进行中」。
+        if (closeAllOpenExecutions(taskId, stoppedAt) == 0) {
             // 结束表单填的是 reason（差额原因也写这里），原先只取 notes 导致填的原因丢掉，差额无从解释。
             String endReason = str(body, "reason");
             if (endReason == null || endReason.isBlank()) {
@@ -1950,11 +2011,29 @@ public class ProductionCommandService {
         validateGroupProduct(workshopId, materialId);
         LocalDate productionDate = ProductionTypes.parseDate("productionDate",
                 str(body, "productionDate"), true);
-        requireNotFuture(productionDate);
+        // 计划外任务是「排产」不是「补旧账」：可以排在今天或之后（当天产能排满时顺延到后面补产）。
+        // 已经发生但没建任务的历史生产走「历史补录」(recordUnplanned)，那边才是只认过去/今天。
+        if (productionDate.isBefore(LocalDate.now(ProductionTypes.ZONE))) {
+            throw BusinessException.invalid("productionDate",
+                    "计划外任务的日期只能选今天或之后；补录已发生的生产请用「历史补录」。");
+        }
         BigDecimal planned = ProductionTypes.parseTon("plannedQualifiedTon",
                 str(body, "plannedQualifiedTon"), true);
         if (planned.compareTo(BigDecimal.ZERO) <= 0) {
             throw BusinessException.invalid("plannedQualifiedTon", "计划量必须大于零。");
+        }
+        // 补产来源：从欠产任务点「补产」建的任务，记下被补的原任务；
+        // 后续它核对确认入库的合格量会作为共享产出挂回原任务，原任务欠产随之归零。
+        Long sourceTaskId = null;
+        if (body.get("sourceTaskId") != null && !String.valueOf(body.get("sourceTaskId")).isBlank()) {
+            sourceTaskId = requireId(body, "sourceTaskId");
+            ProductionRepository.TaskRow source = repo.lockTask(sourceTaskId);
+            if (source == null) {
+                throw BusinessException.notFound("被补产的任务不存在或已失效。");
+            }
+            if (source.workshopId() != workshopId) {
+                throw BusinessException.invalid("sourceTaskId", "补产任务必须与欠产任务同车间。");
+            }
         }
 
         // 先用产能行把同一车间的排产判定串行化，再读已排产量：并发建任务时后到的请求
@@ -1970,15 +2049,19 @@ public class ProductionCommandService {
                             + ProductionTypes.ton(total.subtract(capacity)) + " 吨。请减少数量或改期。");
         }
 
-        long taskId = repo.insertUnplannedTask(workshopId, materialId, productionDate, planned);
-        // 计划外必须有据可查：原因、数量、日期一并留痕，否则事后无法解释为什么多出这一批。
+        long taskId = repo.insertUnplannedTask(workshopId, materialId, productionDate, planned,
+                sourceTaskId);
+        // 计划外必须有据可查：原因、数量、日期一并留存，否则事后无法解释为什么多出这一批。
+        Map<String, Object> audit = new LinkedHashMap<>();
+        audit.put("origin", ProductionTypes.ORIGIN_UNPLANNED);
+        audit.put("workshopId", ProductionTypes.id(workshopId));
+        audit.put("productionDate", productionDate.toString());
+        audit.put("plannedQualifiedTon", ProductionTypes.ton(planned));
+        if (sourceTaskId != null) {
+            audit.put("sourceTaskId", ProductionTypes.id(sourceTaskId));
+        }
         changeLogs.insert(new ChangeLogWrite("P2_PLAN_TASK", String.valueOf(taskId), "CREATE",
-                null,
-                Map.of("origin", ProductionTypes.ORIGIN_UNPLANNED,
-                        "workshopId", ProductionTypes.id(workshopId),
-                        "productionDate", productionDate.toString(),
-                        "plannedQualifiedTon", ProductionTypes.ton(planned)),
-                str(body, "reason"), str(body, "operatorName"), null, 0,
+                null, audit, str(body, "reason"), str(body, "operatorName"), null, 0,
                 str(body, "requestId")));
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("taskId", ProductionTypes.id(taskId));
@@ -1989,7 +2072,57 @@ public class ProductionCommandService {
         data.put("plannedQualifiedTon", ProductionTypes.ton(planned));
         data.put("workshopDayPlannedTon", ProductionTypes.ton(total));
         data.put("dailyCapacityTon", capacity == null ? null : ProductionTypes.ton(capacity));
+        if (sourceTaskId != null) {
+            data.put("sourceTaskId", ProductionTypes.id(sourceTaskId));
+        }
         data.put("version", 0);
+        return data;
+    }
+
+    /**
+     * 撤销计划外任务：只允许撤销「还没有任何生产事实」的空任务（建错了、还没开工）。
+     *
+     * <p>已经登记过投料/称重/开工/交接的任务有真实事实，不能撤销——那属于生产记录，只能走更正；
+     * 撤销只把任务状态置 CANCELLED 并释放当日产能，不删任何记录，留变更日志可追溯。</p>
+     */
+    public Map<String, Object> cancelUnplannedTask(long taskId, Map<String, Object> body) {
+        requireRequestId(str(body, "requestId"));
+        requireOperator(str(body, "operatorName"));
+        requireReason(str(body, "reason"), "撤销计划外任务");
+        return idempotency.execute(str(body, "requestId"), "PRODUCTION_UNPLANNED_TASK_CANCEL",
+                targetedBody(body, "taskId", taskId), Map.class,
+                () -> cancelUnplannedTaskTx(taskId, body));
+    }
+
+    private Map<String, Object> cancelUnplannedTaskTx(long taskId, Map<String, Object> body) {
+        ProductionRepository.TaskRow task = repo.lockTask(taskId);
+        if (task == null) {
+            throw BusinessException.notFound("任务不存在或已失效。");
+        }
+        stock.checkVersion(requireVersion(body, "expectedVersion"), task.version(), "任务版本");
+        if (!ProductionTypes.ORIGIN_UNPLANNED.equals(task.origin())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "只有计划外任务可以撤销；计划内任务请在「订单与计划」里取消计划。");
+        }
+        if ("COMPLETED".equals(task.status())) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT, "任务已登记结束，不能撤销。");
+        }
+        if (repo.taskHasAnyFacts(taskId)) {
+            throw new BusinessException(ErrorCode.STATE_CONFLICT,
+                    "该任务已有生产记录（投料/称重/开工/交接），不能撤销；如数量有误请走更正。");
+        }
+        repo.cancelTask(taskId);
+        Map<String, Object> audit = new LinkedHashMap<>();
+        audit.put("status", "CANCELLED");
+        audit.put("taskId", ProductionTypes.id(taskId));
+        changeLogs.insert(new ChangeLogWrite("P2_PLAN_TASK", String.valueOf(taskId), "CANCEL",
+                Map.of("status", task.status()), audit, str(body, "reason"),
+                str(body, "operatorName"), (int) task.version(), (int) (task.version() + 1),
+                str(body, "requestId")));
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("taskId", ProductionTypes.id(taskId));
+        data.put("status", "CANCELLED");
+        data.put("version", task.version() + 1);
         return data;
     }
 

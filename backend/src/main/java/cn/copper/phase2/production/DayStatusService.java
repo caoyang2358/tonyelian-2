@@ -202,6 +202,10 @@ public class DayStatusService {
         BigDecimal previousReviewed = repo.lastReviewedTon(workshopId, actualDate);
         // 核对即入库：待核对产出在这一步才写库存流水、才计入计划完成量。
         int postedCount = postPendingOutputs(workshopId, actualDate, operatorName);
+        // 核对即定稿：有已核对产出的任务，作业时间就此收口。只登记了开工、没补停工时间的片段
+        // 不补的话，任务卡片显示「已停止」但开工/停工记录里结束时间仍是「未登记」，对不上；
+        // 这里用核对时间补齐，与任务卡片状态保持一致。
+        closeOpenExecutionsForReviewedTasks(workshopId, actualDate);
         ProductionRepository.DayStatusRow refresh = repo.findDayStatus(workshopId, actualDate);
         repo.confirmDay(workshopId, actualDate, refresh.sourceRevision(), operatorName,
                 StockService.now(), refresh.version());
@@ -241,6 +245,37 @@ public class DayStatusService {
         return data;
     }
 
+    /**
+     * 核对即定稿：把「有已核对产出、但开工片段还没填停工时间」的任务收口。
+     *
+     * <p>只补该车间当天有已核对产出的任务，停工期取核对时刻（不早于开工时间），
+     * 与任务卡片「已停止」的判定口径一致；不会碰其他车间/日期的片段。</p>
+     */
+    private void closeOpenExecutionsForReviewedTasks(long workshopId, LocalDate actualDate) {
+        List<Long> taskIds = jdbc.query("""
+                SELECT DISTINCT o.task_id FROM p2_output_record o
+                WHERE o.workshop_id = ? AND o.actual_date = ?
+                  AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
+                  AND o.review_state = 'CONFIRMED' AND o.task_id IS NOT NULL
+                """, (rs, n) -> rs.getLong(1), workshopId, Date.valueOf(actualDate));
+        if (taskIds.isEmpty()) {
+            return;
+        }
+        java.time.LocalDateTime reviewedAt = StockService.now();
+        for (Long taskId : taskIds) {
+            // 每个未停工片段各自收口：开工晚于核对时刻的（如提前登记的未来片段）顺延一分钟，避免停早于开。
+            jdbc.update("""
+                    UPDATE p2_output_record
+                    SET stopped_at = CASE
+                            WHEN started_at IS NULL OR started_at <= ? THEN ?
+                            ELSE DATE_ADD(started_at, INTERVAL 1 MINUTE) END,
+                        version = version + 1
+                    WHERE task_id = ? AND record_type = 'EXECUTION'
+                      AND started_at IS NOT NULL AND stopped_at IS NULL AND voided_at IS NULL
+                    """, reviewedAt, reviewedAt, taskId);
+        }
+    }
+
     private Map<String, Object> reviewLog(ProductionRepository.ReviewLogRow row) {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("sequenceNo", row.sequenceNo());
@@ -273,6 +308,9 @@ public class DayStatusService {
             byKey.computeIfAbsent(inputKey(row), key -> new ArrayList<>()).add(row);
         }
         int posted = 0;
+        // 补产归属：本次核对确认里如果有「补产任务」（带 source_task_id）的产出，
+        // 入库后把这些补产事实整体改挂到原任务（见 rebindReplenishedTasks）。
+        java.util.Set<Long> replenishedTaskIds = new java.util.LinkedHashSet<>();
         for (Map.Entry<String, List<ProductionRepository.OutputRow>> entry : byKey.entrySet()) {
             List<ProductionRepository.OutputRow> rows = entry.getValue();
             ProductionRepository.OutputRow first = rows.get(0);
@@ -306,9 +344,59 @@ public class DayStatusService {
                 }
                 postOne(row, actualDate, qualified, rejected, inputTon, operatorName);
                 posted++;
+                if (row.taskId() != null && repo.sourceTaskIdOf(row.taskId()) != null) {
+                    replenishedTaskIds.add(row.taskId());
+                }
             }
         }
+        rebindReplenishedTasks(replenishedTaskIds, operatorName);
         return posted;
+    }
+
+    /**
+     * 补产闭环：补产任务的产出入库后，把它的事实（产出、投料、开工、库存流水）
+     * 整体改挂到被补的原任务上，原任务欠产随之归零、卡片上「补产」按钮消失，
+     * 再把已空的补产任务删掉（写变更日志留痕）。
+     *
+     * <p>目的：系统原本没有「补产任务 → 原任务」的关联，补产入库后原任务仍显示欠产，
+     * 容易重复补产。这里按补产任务记录的 source_task_id 自动核销。</p>
+     */
+    private void rebindReplenishedTasks(java.util.Set<Long> replenishedTaskIds, String operatorName) {
+        for (Long replenishedTaskId : replenishedTaskIds) {
+            Long sourceTaskId = repo.sourceTaskIdOf(replenishedTaskId);
+            if (sourceTaskId == null) {
+                continue;
+            }
+            ProductionRepository.TaskRow source = repo.findTask(sourceTaskId);
+            ProductionRepository.TaskRow replenish = repo.findTask(replenishedTaskId);
+            if (source == null || replenish == null || source.workshopId() != replenish.workshopId()) {
+                continue;
+            }
+            // 1) 产出、投料、铜杆交接、库存流水全部改挂到原任务（开工记录存在 output_record 里同表改）。
+            //    铜杆交接也外键指向任务：漏改它，第 2 步删补产空壳任务会撞外键约束，整次核对回滚。
+            jdbc.update("UPDATE p2_output_record SET task_id = ? WHERE task_id = ?",
+                    sourceTaskId, replenishedTaskId);
+            jdbc.update("UPDATE p2_plate_input SET task_id = ? WHERE task_id = ?",
+                    sourceTaskId, replenishedTaskId);
+            jdbc.update("UPDATE p2_rod_handover SET task_id = ? WHERE task_id = ?",
+                    sourceTaskId, replenishedTaskId);
+            jdbc.update("UPDATE p2_stock_movement SET task_id = ? WHERE task_id = ?",
+                    sourceTaskId, replenishedTaskId);
+            // 2) 删空壳补产任务（产出/投料/流水已全部归到原任务）
+            jdbc.update("DELETE FROM p2_plan_task WHERE task_id = ? AND origin = 'UNPLANNED' AND plan_id IS NULL",
+                    replenishedTaskId);
+            // 3) 原任务版本推进
+            repo.bumpTaskVersion(sourceTaskId);
+            // 4) 留痕：哪条补产任务被核销进了哪条原任务
+            // 变更日志约束要求 before/after 至少有一个非空，这里把「并入原任务」写入 after_value
+            jdbc.update("INSERT INTO p2_change_log "
+                    + "(object_type, object_id, action, before_value, after_value, reason, operator_name, recorded_at) "
+                    + "VALUES ('P2_PLAN_TASK', ?, 'REBIND', NULL, CAST(? AS JSON), ?, ?, ?)",
+                    String.valueOf(replenishedTaskId),
+                    "{\"mergedIntoTaskId\":\"" + sourceTaskId + "\"}",
+                    "补产任务 " + replenishedTaskId + " 的产出入库后并入原任务 " + sourceTaskId + "，原任务差额核销",
+                    operatorName, StockService.now());
+        }
     }
 
     private void postOne(ProductionRepository.OutputRow row, LocalDate actualDate,

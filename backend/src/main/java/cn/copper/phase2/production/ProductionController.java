@@ -40,10 +40,11 @@ public class ProductionController {
             @RequestParam(required = false) String actualFrom,
             @RequestParam(required = false) String actualTo,
             @RequestParam(required = false) String executionState,
+            @RequestParam(required = false) String taskState,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer pageSize) {
         return ApiResponse.success(queries.listTasks(workshopId, orderId, plannedFrom, plannedTo,
-                actualFrom, actualTo, executionState, page, pageSize));
+                actualFrom, actualTo, executionState, taskState, page, pageSize));
     }
 
     // S2-R02 任务详情
@@ -169,6 +170,13 @@ public class ProductionController {
     @PostMapping("/unplanned-tasks")
     public ApiResponse<Map<String, Object>> createUnplannedTask(@RequestBody Map<String, Object> body) {
         return ApiResponse.success(commands.createUnplannedTask(body));
+    }
+
+    // 撤销计划外任务：只允许撤销还没有任何生产事实的空任务
+    @PostMapping("/tasks/{taskId}/cancellation")
+    public ApiResponse<Map<String, Object>> cancelUnplannedTask(@PathVariable long taskId,
+                                                                @RequestBody Map<String, Object> body) {
+        return ApiResponse.success(commands.cancelUnplannedTask(taskId, body));
     }
 
     // S2-R18 查询车间日录全状态

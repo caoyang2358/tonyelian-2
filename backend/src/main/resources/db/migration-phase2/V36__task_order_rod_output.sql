@@ -1,5 +1,9 @@
 -- 任务订单数量类型补 ROD_OUTPUT（铜杆订单直接排产）。
 --
+-- 版本号说明：本迁移原编号 V34，但与已在 main 上的 V34__equipment_life_lead_days
+-- （设备寿命临期提前天数）同号冲突，Flyway 会因重复版本拒绝加载；按项目约定空号不重用，
+-- 顺延为 V36，SQL 内容不变（本身幂等，已手工补过约束的库会自动跳过）。
+--
 -- 背景：V20 曾有两个同号文件（meter reading 与 manual inventory movements），
 -- Flyway 因同版本冲突拒绝加载，其中 manual 那份从未被应用、也从未进入迁移历史，
 -- 于是「给 ck_p2_task_order_kind 放行 ROD_OUTPUT」这条修改一直没落库。
