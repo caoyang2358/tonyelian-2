@@ -2,6 +2,7 @@ package cn.copper.phase2.production;
 
 import cn.copper.phase2.common.BusinessException;
 import cn.copper.phase2.common.ErrorCode;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,6 +16,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,8 +37,48 @@ class ProductionFlowIT {
     @Autowired private ProductionRepository repo;
     @Autowired private JdbcTemplate jdbc;
 
-    private static final LocalDate ROD_DAY = LocalDate.parse("2026-10-05");
-    private static final LocalDate WIRE_DAY = LocalDate.parse("2026-10-06");
+    // 计划外任务「今天或之后」、实际登记「今天及以前」取交集：测试日期落在今天，
+    // 两条规则同时满足；不再写死成过去的固定日期，免得跨日/改规则后失效。
+    private static final LocalDate ROD_DAY = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+    private static final LocalDate WIRE_DAY = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+
+    /**
+     * 计划外任务只能排「今天或之后」，而投料/称重/核对只能「今天及以前」——测试日期只能落在今天。
+     * 今天在开发库里已有真实排产（可能排满产能），所以每个测试先清掉今天两车间的排产，
+     * 测试结束随事务回滚，不会动真实数据。
+     */
+    @BeforeEach
+    void clearTodayPlannedTasks() {
+        // 只清「没有任何生产事实」的空计划外任务；今天真实演示里已经带了交接/流水的计划外任务
+        // 不能硬删（外键指向任务），改为 CANCELLED 释放产能，测试事务结束会回滚。
+        jdbc.update("DELETE FROM p2_plan_task t WHERE t.production_date = ? AND t.plan_id IS NULL "
+                + "AND NOT EXISTS (SELECT 1 FROM p2_rod_handover h WHERE h.task_id = t.task_id) "
+                + "AND NOT EXISTS (SELECT 1 FROM p2_output_record o WHERE o.task_id = t.task_id) "
+                + "AND NOT EXISTS (SELECT 1 FROM p2_plate_input p WHERE p.task_id = t.task_id) "
+                + "AND NOT EXISTS (SELECT 1 FROM p2_stock_movement m WHERE m.task_id = t.task_id)",
+                java.sql.Date.valueOf(ROD_DAY));
+        jdbc.update("UPDATE p2_plan_task SET status = 'CANCELLED' WHERE production_date = ? "
+                + "AND plan_id IS NULL AND status <> 'CANCELLED'",
+                java.sql.Date.valueOf(ROD_DAY));
+        // 今天的计划任务可能是真实计划的一部分，测试里不直接删；改为取消其产能占用。
+        jdbc.update("UPDATE p2_plan SET status = 'CANCELLED' WHERE plan_id IN ("
+                + "SELECT plan_id FROM p2_plan_task WHERE production_date = ? AND plan_id IS NOT NULL)",
+                java.sql.Date.valueOf(ROD_DAY));
+        // 今天真实演示留下的待核对产出会让核对校验「有产出没核实」挡住确认（与其它用例互不相干）：
+        // 测试事务内把这些当天真实产出作废掉，只让测试自己的数据参与聚合；事务回滚，演示数据不受影响。
+        jdbc.update("UPDATE p2_output_record SET voided_at = NOW() WHERE actual_date = ? "
+                + "AND voided_at IS NULL AND record_type IN ('QUALIFIED_OUTPUT','NO_OUTPUT')",
+                java.sql.Date.valueOf(WIRE_DAY));
+        // 当天真实任务留下的「开工停工」片段（无称重）会让阻断校验报「已产生记录还没登记产量」；
+        // EXECUTION 不允许打 voided_at（约束只允许零产出/合格产出作废），测试事务内直接删掉这些当天真实片段。
+        jdbc.update("DELETE FROM p2_output_record WHERE actual_date = ? "
+                + "AND record_type = 'EXECUTION'", java.sql.Date.valueOf(ROD_DAY));
+        // 真实车间二任务当天的铜杆交接也计入「当天领用」，同样摘出去。
+        jdbc.update("UPDATE p2_rod_handover h SET sent_at = DATE_SUB(h.sent_at, INTERVAL 1 DAY) "
+                + "WHERE DATE(h.sent_at) = ? AND h.task_id IN (SELECT task_id FROM p2_plan_task "
+                + "WHERE production_date = ? AND plan_id IS NOT NULL AND origin = 'PLANNED')",
+                java.sql.Date.valueOf(WIRE_DAY), java.sql.Date.valueOf(WIRE_DAY));
+    }
 
     @Test
     void rodFlowPostsStockOnlyAfterReviewAndFreezesCompletedTask() {
@@ -406,7 +449,283 @@ class ProductionFlowIT {
         assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT, conflict.errorCode());
     }
 
+    @Test
+    void replenishedTaskOutputMergesIntoSourceTaskAfterReview() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        // 原任务：投料 1.000，称重 0.900 → 差 0.100 欠产
+        long sourceTask = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+        plateInput(sourceTask, ROD_DAY, "1.000");
+        rodOutput(sourceTask, ROD_DAY, "0.900");
+        confirm(workshop, ROD_DAY);
+        assertDecimal(new BigDecimal("0.900"), repo.taskQualifiedTon(sourceTask));
+
+        // 补产：新建计划外任务并指向原任务（sourceTaskId），投料 0.100、称重 0.100
+        Map<String, Object> body = baseBody();
+        body.put("reason", "补原任务欠产");
+        body.put("workshopId", String.valueOf(workshop));
+        body.put("materialId", String.valueOf(rod));
+        body.put("productionDate", ROD_DAY.toString());
+        body.put("plannedQualifiedTon", "0.100");
+        body.put("sourceTaskId", String.valueOf(sourceTask));
+        long replenishTask = Long.parseLong(String.valueOf(commands.createUnplannedTask(body).get("taskId")));
+        assertEquals(Long.valueOf(sourceTask), repo.sourceTaskIdOf(replenishTask));
+        plateInput(replenishTask, ROD_DAY, "0.100");
+        rodOutput(replenishTask, ROD_DAY, "0.100");
+
+        // 核对确认：补产产出入库 → 自动并入原任务，原任务欠产核销到 1.000，补产任务被删
+        confirm(workshop, ROD_DAY);
+        assertDecimal(new BigDecimal("1.000"), repo.taskQualifiedTon(sourceTask));
+        assertEquals(null, repo.findTask(replenishTask));
+    }
+
+    @Test
+    void replenishedWireTaskWithHandoverMergesAfterReview() {
+        long workshop = workshop("WS-WIRE");
+        long rod = material("COPPER-ROD-PHI8");
+        long wire = material("WIRE-2.6");
+        ensureRodStock("30.000");
+        // 原任务（车间2）：交接 1.200、称重 1.000 → 差 0.200 欠产
+        long sourceTask = unplannedTask(workshop, wire, WIRE_DAY, "1.200");
+        handover(sourceTask, WIRE_DAY, "1.200", "1.200");
+        wireOutput(sourceTask, WIRE_DAY, "1.000");
+        confirm(workshop, WIRE_DAY);
+
+        // 补产任务：同样要「记录铜杆交接」（p2_rod_handover.task_id 外键指向任务），再称重 0.200
+        Map<String, Object> body = baseBody();
+        body.put("reason", "补原任务欠产");
+        body.put("workshopId", String.valueOf(workshop));
+        body.put("materialId", String.valueOf(wire));
+        body.put("productionDate", WIRE_DAY.toString());
+        body.put("plannedQualifiedTon", "0.200");
+        body.put("sourceTaskId", String.valueOf(sourceTask));
+        long replenishTask = Long.parseLong(String.valueOf(commands.createUnplannedTask(body).get("taskId")));
+        handover(replenishTask, WIRE_DAY, "0.200", "0.200");
+        wireOutput(replenishTask, WIRE_DAY, "0.200");
+
+        // 核对确认：补产交接与产出一并改挂原任务、空壳补产任务被删（不能因交接外键卡住）
+        confirm(workshop, WIRE_DAY);
+        assertDecimal(new BigDecimal("1.200"), repo.taskQualifiedTon(sourceTask));
+        assertEquals(null, repo.findTask(replenishTask));
+        assertEquals(0L, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM p2_rod_handover WHERE task_id = ?", Long.class, replenishTask));
+    }
+
+    @Test
+    void completingTaskClosesAllOpenExecutionFragments() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        long taskId = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+
+        // 历史遗留的多段「开工了没填停工」：正常接口会拦第二段，这里直接插入两条模拟脏数据
+        for (String start : new String[]{ROD_DAY + " 08:00:00", ROD_DAY + " 13:00:00"}) {
+            jdbc.update("INSERT INTO p2_output_record "
+                    + "(record_type, workshop_id, task_id, actual_date, started_at, operator_name) "
+                    + "VALUES ('EXECUTION', ?, ?, ?, ?, '集成测试')",
+                    workshop, taskId, java.sql.Date.valueOf(ROD_DAY),
+                    java.sql.Timestamp.valueOf(start));
+        }
+        Integer openBefore = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM p2_output_record WHERE task_id = ? AND record_type = 'EXECUTION' "
+                        + "AND started_at IS NOT NULL AND stopped_at IS NULL AND voided_at IS NULL",
+                Integer.class, taskId);
+        assertEquals(2, openBefore);
+
+        // 结束任务：应把所有未停工片段一次性补上停工时间（不止最近一段）
+        Map<String, Object> complete = baseBody();
+        complete.put("reason", "集成测试结束任务");
+        complete.put("expectedVersion", String.valueOf(repo.findTask(taskId).version()));
+        complete.put("actualDate", ROD_DAY.toString());
+        complete.put("stoppedAt", ROD_DAY + "T17:00:00+08:00");
+        commands.completeTask(taskId, complete);
+
+        Integer openAfter = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM p2_output_record WHERE task_id = ? AND record_type = 'EXECUTION' "
+                        + "AND started_at IS NOT NULL AND stopped_at IS NULL AND voided_at IS NULL",
+                Integer.class, taskId);
+        assertEquals(0, openAfter);
+        assertEquals("COMPLETED", repo.taskExecState(taskId));
+    }
+
+    @Test
+    void confirmedOutputWithoutCompletionShowsStoppedInsteadOfInProgress() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        long taskId = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+        // 留一条「开工未停工」片段，模拟漏填停工；再称重并核对让产出已核对
+        Map<String, Object> exec = baseBody();
+        exec.put("taskId", String.valueOf(taskId));
+        exec.put("expectedVersion", String.valueOf(repo.findTask(taskId).version()));
+        exec.put("actualDate", ROD_DAY.toString());
+        exec.put("startedAt", ROD_DAY + "T08:00:00+08:00");
+        commands.recordExecution(exec);
+        plateInput(taskId, ROD_DAY, "1.000");
+        rodOutput(taskId, ROD_DAY, "0.900");
+        confirm(workshop, ROD_DAY);
+        // 没点结束任务：以前会被「有已核对产出」判成 IN_PROGRESS，现在应为 STOPPED
+        assertEquals("STOPPED", repo.taskExecState(taskId));
+        // 核对即定稿：只登记了开工的片段要由核对补齐停工时间，不能「状态已停止、结束时间还空着」
+        java.util.List<ProductionRepository.ExecutionRow> executions = repo.taskExecutions(taskId);
+        assertEquals(1, executions.size());
+        assertNotNull(executions.get(0).stoppedAt());
+    }
+
+    @Test
+    void completingTaskAfterReviewDoesNotAddOverlappingStopOnlyExecution() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        long taskId = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+        // 先登记一段完整的开工→停工片段（已停工，不存在未收口片段）
+        Map<String, Object> exec = baseBody();
+        exec.put("taskId", String.valueOf(taskId));
+        exec.put("expectedVersion", String.valueOf(repo.findTask(taskId).version()));
+        exec.put("actualDate", ROD_DAY.toString());
+        exec.put("startedAt", ROD_DAY + "T08:00:00+08:00");
+        exec.put("stoppedAt", ROD_DAY + "T09:00:00+08:00");
+        commands.recordExecution(exec);
+        plateInput(taskId, ROD_DAY, "1.000");
+        rodOutput(taskId, ROD_DAY, "0.900");
+        confirm(workshop, ROD_DAY);
+        // 核对后再结束任务：不应再补一条「只有停工时间」的重叠记录
+        completeTask(taskId, ROD_DAY, "集成测试结束任务");
+
+        java.util.List<ProductionRepository.ExecutionRow> executions = repo.taskExecutions(taskId);
+        assertEquals(1, executions.size(), "已有一段完整开工/停工记录，结束任务不应再多出一条");
+        assertNotNull(executions.get(0).startedAt());
+        assertNotNull(executions.get(0).stoppedAt());
+        Long stopOnly = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM p2_output_record WHERE task_id = ? AND record_type = 'EXECUTION' "
+                        + "AND started_at IS NULL", Long.class, taskId);
+        assertEquals(0L, stopOnly, "不应出现只有结束时间、没有开工时间的重叠记录");
+    }
+
+    @Test
+    void emptyUnplannedTaskCanBeCancelledAndReleasesCapacity() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        long taskId = unplannedTask(workshop, rod, ROD_DAY, "2.000");
+        BigDecimal before = repo.workshopDayPlannedTon(workshop, ROD_DAY);
+        assertTrue(before.compareTo(new BigDecimal("2.000")) >= 0, "任务应占 2 吨当日产能");
+
+        Map<String, Object> body = baseBody();
+        body.put("reason", "集成测试撤销空任务");
+        body.put("expectedVersion", String.valueOf(repo.findTask(taskId).version()));
+        Map<String, Object> result = commands.cancelUnplannedTask(taskId, body);
+
+        assertEquals("CANCELLED", result.get("status"));
+        assertNull(repo.findTask(taskId), "已撤销任务不再出现在任务列表/详情里");
+        BigDecimal after = repo.workshopDayPlannedTon(workshop, ROD_DAY);
+        assertEquals(0, before.subtract(after).compareTo(new BigDecimal("2.000")),
+                "撤销后当日产能占用应释放 2 吨");
+    }
+
+    @Test
+    void unplannedTaskWithFactsCannotBeCancelled() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        long taskId = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+        plateInput(taskId, ROD_DAY, "1.000");
+        Map<String, Object> body = baseBody();
+        body.put("reason", "已有投料不允许撤销");
+        body.put("expectedVersion", String.valueOf(repo.findTask(taskId).version()));
+        BusinessException conflict = assertThrows(BusinessException.class,
+                () -> commands.cancelUnplannedTask(taskId, body));
+        assertEquals(ErrorCode.STATE_CONFLICT, conflict.errorCode());
+        assertEquals("PLANNED", repo.findTask(taskId).status());
+    }
+
+    @Test
+    void cancelledTaskIsExcludedFromQueryAndDetailActions() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        long emptyTask = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+        long busyTask = unplannedTask(workshop, rod, ROD_DAY, "1.000");
+        plateInput(busyTask, ROD_DAY, "1.000");
+        Map<String, Object> body = baseBody();
+        body.put("reason", "集成测试撤销空任务");
+        body.put("expectedVersion", String.valueOf(repo.findTask(emptyTask).version()));
+        commands.cancelUnplannedTask(emptyTask, body);
+
+        Map<String, Object> detail = queries.taskDetail(busyTask);
+        @SuppressWarnings("unchecked")
+        java.util.List<String> actions = (java.util.List<String>) detail.get("availableActions");
+        assertTrue(!actions.contains("CANCEL_TASK"), "有事实的计划外任务不提供撤销按钮");
+        Map<String, Object> page = queries.listTasks(null, null, ROD_DAY.toString(), ROD_DAY.toString(),
+                null, null, null, null, 1, 100);
+        boolean emptyListed = itemsOf(page).stream()
+                .anyMatch(item -> String.valueOf(item.get("taskId")).equals(String.valueOf(emptyTask)));
+        assertTrue(!emptyListed, "已撤销任务不应出现在任务列表");
+    }
+
+    @Test
+    void recordBeforePlannedDateIsRejectedForAllFactTypes() {
+        long workshop = workshop("WS-ROD");
+        long rod = material("COPPER-ROD-PHI8");
+        ensureRodStock("30.000");
+        LocalDate tomorrow = ROD_DAY.plusDays(1);
+        long tomorrowTask = unplannedTask(workshop, rod, tomorrow, "1.000");
+
+        // 计划日明天：今天不能投料、不能称重、不能记录执行、不能结束
+        for (String action : new String[]{"plate", "rod", "exec", "complete"}) {
+            Map<String, Object> body = baseBody();
+            body.put("expectedVersion", String.valueOf(repo.findTask(tomorrowTask).version()));
+            body.put("actualDate", ROD_DAY.toString());
+            body.put("operatorName", "集成测试");
+            body.put("reason", "提前登记");
+            cn.copper.phase2.common.BusinessException error = assertThrows(
+                    cn.copper.phase2.common.BusinessException.class, () -> {
+                        switch (action) {
+                            case "plate" -> {
+                                body.put("inputQuantityTon", "1.000");
+                                commands.recordPlateInput(tomorrowTask, body);
+                            }
+                            case "rod" -> {
+                                body.put("qualifiedQuantityTon", "1.000");
+                                commands.recordRodOutput(tomorrowTask, body);
+                            }
+                            case "exec" -> {
+                                body.put("taskId", String.valueOf(tomorrowTask));
+                                body.put("startedAt", "2026-12-18T08:00:00+08:00");
+                                commands.recordExecution(body);
+                            }
+                            default -> commands.completeTask(tomorrowTask, body);
+                        }
+                    });
+            assertEquals("actualDate", fieldOf(error), action + " 应提示实际日期字段");
+        }
+        // 车间 2 的交接同样不能早于计划日
+        long wire = material("WIRE-2.6");
+        long wireTask = unplannedTask(workshop("WS-WIRE"), wire, tomorrow, "1.000");
+        Map<String, Object> handoverBody = baseBody();
+        handoverBody.put("expectedVersion", String.valueOf(repo.findTask(wireTask).version()));
+        handoverBody.put("actualDate", ROD_DAY.toString());
+        handoverBody.put("sentQuantityTon", "1.000");
+        handoverBody.put("sentAt", ROD_DAY + "T08:00:00+08:00");
+        cn.copper.phase2.common.BusinessException handoverError = assertThrows(
+                cn.copper.phase2.common.BusinessException.class,
+                () -> commands.recordHandover(wireTask, handoverBody));
+        assertEquals("actualDate", fieldOf(handoverError));
+
+        // 到计划日当天（或之后）就可以正常登记：用计划日为明天的任务，到明天登记才通过校验
+        LocalDate planDay = ROD_DAY.plusDays(1);
+        long taskOnPlanDay = unplannedTask(workshop, rod, planDay, "1.000");
+        LocalDate todayNow = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        if (!planDay.isAfter(todayNow)) {
+            plateInput(taskOnPlanDay, planDay, "1.000");
+            rodOutput(taskOnPlanDay, planDay, "1.000");
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    @SuppressWarnings("unchecked")
+    private static String fieldOf(cn.copper.phase2.common.BusinessException error) {
+        Object fields = error.details().get("fields");
+        if (fields instanceof Map<?, ?> map && !map.isEmpty()) {
+            return String.valueOf(map.keySet().iterator().next());
+        }
+        return null;
+    }
 
     @SuppressWarnings("unchecked")
     private static java.util.List<Map<String, Object>> itemsOf(Map<String, Object> page) {

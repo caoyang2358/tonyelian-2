@@ -65,9 +65,18 @@ public class ProductionQueryService {
 
     // ---------------------------------------------------------------- R01
 
+    /** 兼容旧调用（无 taskState 筛选）：等价于 taskState = null。 */
     public Map<String, Object> listTasks(Long workshopId, Long orderId, String plannedFrom,
                                          String plannedTo, String actualFrom, String actualTo,
                                          String executionState, Integer page, Integer pageSize) {
+        return listTasks(workshopId, orderId, plannedFrom, plannedTo, actualFrom, actualTo,
+                executionState, null, page, pageSize);
+    }
+
+    public Map<String, Object> listTasks(Long workshopId, Long orderId, String plannedFrom,
+                                         String plannedTo, String actualFrom, String actualTo,
+                                         String executionState, String taskState,
+                                         Integer page, Integer pageSize) {
         LocalDate plannedStart = ProductionTypes.parseDate("plannedFrom", plannedFrom, false);
         LocalDate plannedEnd = ProductionTypes.parseDate("plannedTo", plannedTo, false);
         LocalDate actualStart = ProductionTypes.parseDate("actualFrom", actualFrom, false);
@@ -80,9 +89,12 @@ public class ProductionQueryService {
             LocalDate swap = actualStart; actualStart = actualEnd; actualEnd = swap;
         }
         PageSpec pageSpec = normalizePage(page, pageSize);
+        // 产量状态：与前端四档一致（PENDING/SHORTFALL/DONE/UNRECORDED），空/非法按不过滤处理，
+        // 由 repo.appendTaskConditions 统一下推筛选（列表/计数/欠产汇总共用同一条件）。
+        String normalizedTaskState = taskState == null || taskState.isBlank() ? null : taskState.trim();
         ProductionRepository.TaskFilter filter = new ProductionRepository.TaskFilter(
                 workshopId, orderId, plannedStart, plannedEnd, actualStart, actualEnd,
-                executionState, pageSpec.page(), pageSpec.pageSize());
+                executionState, normalizedTaskState, pageSpec.page(), pageSpec.pageSize());
         List<ProductionRepository.TaskListRow> rows = repo.listTasks(filter);
         long total = repo.countTasks(filter);
         List<Map<String, Object>> items = new ArrayList<>();
@@ -258,25 +270,38 @@ public class ProductionQueryService {
             }
         }
         data.put("missingItems", missing);
-        data.put("availableActions", availableActions(task));
+        // 执行状态已在上面 taskSummary 里算好（STOPPED=有已核对产出或已停工），复用同一值避免两处口径漂移。
+        data.put("availableActions", availableActions(task, (String) data.get("executionState")));
         return data;
     }
 
-    private List<String> availableActions(ProductionRepository.TaskRow task) {
+    private List<String> availableActions(ProductionRepository.TaskRow task, String executionState) {
         List<String> actions = new ArrayList<>();
         if ("COMPLETED".equals(task.status())) {
             return actions;
         }
-        actions.add("EXECUTION_RECORD");
-        if (task.workshopId() == workshopRod()) {
-            actions.add("PLATE_INPUT");
-            actions.add("ROD_OUTPUT");
+        // 已核对/已停止的任务（executionState=STOPPED）不再挂“登记生产实际”那一排按钮：
+        // 这些动作后端都只认未结束且未被核对定稿的任务，挂着纯属误导（点了被拒）。
+        boolean stopped = "STOPPED".equals(executionState);
+        if (!stopped) {
+            actions.add("EXECUTION_RECORD");
+            if (task.workshopId() == workshopRod()) {
+                actions.add("PLATE_INPUT");
+                actions.add("ROD_OUTPUT");
+            } else {
+                actions.add("ROD_HANDOVER");
+                actions.add("WIRE_OUTPUT");
+            }
+            actions.add("NO_OUTPUT_CONFIRMATION");
         } else {
-            actions.add("ROD_HANDOVER");
-            actions.add("WIRE_OUTPUT");
+            // 已停止但未结束：只保留“把任务收尾”的动作（结束本任务）；
+            // 零产出确认属于“当天没生产”的登记，放在未开始/进行中阶段更合适。
+            actions.add("TASK_COMPLETION");
         }
-        actions.add("NO_OUTPUT_CONFIRMATION");
-        actions.add("TASK_COMPLETION");
+        // 计划外且还没产生任何事实的空任务：给一个「撤销」出口（建错了能撤回）。
+        if (ProductionTypes.ORIGIN_UNPLANNED.equals(task.origin()) && !repo.taskHasAnyFacts(task.taskId())) {
+            actions.add("CANCEL_TASK");
+        }
         return actions;
     }
 

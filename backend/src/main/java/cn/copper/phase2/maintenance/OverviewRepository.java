@@ -55,18 +55,26 @@ public class OverviewRepository {
         return count(sql, args);
     }
 
-    /** 待办：当前仍处于四个中间状态，且首次正式提交落在范围内。 */
+    /**
+     * 待办：当前仍处于四个中间状态。统计的是「此刻还没结束的工单」这一当前状态，
+     * 不以首次提交时间圈范围——否则早先提交、现在仍在修的工单在本期统计里会显示 0。
+     */
     public long countPendingRepairs(LocalDateTime from, LocalDateTime to, Long workshopId, Long equipmentId) {
         List<Object> args = new ArrayList<>();
-        // 占位符按 SQL 出现顺序追加：先范围，再状态。
-        String scope = scope("t.first_submitted_at", from, to, workshopId, equipmentId, args);
         String placeholders = String.join(",", PENDING_STATUSES.stream().map(s -> "?").toList());
         args.addAll(PENDING_STATUSES);
-        String sql = "SELECT COUNT(*) FROM p2_repair_order t"
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM p2_repair_order t"
                 + " JOIN dim_equipment e ON e.equipment_id = t.equipment_id"
-                + scope
-                + " AND t.status IN (" + placeholders + ")";
-        return count(sql, args);
+                + " WHERE t.status IN (" + placeholders + ")");
+        if (workshopId != null) {
+            sql.append(" AND e.workshop_id = ?");
+            args.add(workshopId);
+        }
+        if (equipmentId != null) {
+            sql.append(" AND e.equipment_id = ?");
+            args.add(equipmentId);
+        }
+        return count(sql.toString(), args);
     }
 
     /** 完成量：按验收通过时刻统计。 */

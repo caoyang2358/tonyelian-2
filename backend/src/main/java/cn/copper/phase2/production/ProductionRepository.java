@@ -45,6 +45,7 @@ public class ProductionRepository {
             FROM p2_plan_task t
             LEFT JOIN p2_plan p ON p.plan_id = t.plan_id
             WHERE (t.plan_id IS NULL OR p.status = 'ACTIVE') AND t.superseded_by_plan_id IS NULL
+              AND t.status <> 'CANCELLED'
             """;
 
     public TaskRow findTask(long taskId) {
@@ -139,7 +140,7 @@ public class ProductionRepository {
 
     public record TaskFilter(Long workshopId, Long orderId, LocalDate plannedFrom, LocalDate plannedTo,
                              LocalDate actualFrom, LocalDate actualTo, String executionState,
-                             int page, int pageSize) {
+                             String taskState, int page, int pageSize) {
     }
 
     /** 列表行：任务本体 + 执行状态 + 产品名称规格（一次查出，避免逐任务回查）。 */
@@ -154,13 +155,6 @@ public class ProductionRepository {
     private static final String EXEC_STATE_SQL = """
             CASE
               WHEN t.status = 'COMPLETED' THEN 'COMPLETED'
-              WHEN EXISTS (SELECT 1 FROM p2_output_record e
-                           WHERE e.task_id = t.task_id AND e.record_type = 'EXECUTION'
-                             AND e.voided_at IS NULL AND e.started_at IS NOT NULL
-                             AND e.stopped_at IS NULL) THEN 'IN_PROGRESS'
-              WHEN EXISTS (SELECT 1 FROM p2_output_record e
-                           WHERE e.task_id = t.task_id AND e.record_type = 'EXECUTION'
-                             AND e.voided_at IS NULL) THEN 'STOPPED'
               WHEN EXISTS (SELECT 1 FROM p2_output_record o
                            WHERE o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL
                              AND o.review_state = 'CONFIRMED'
@@ -169,7 +163,14 @@ public class ProductionRepository {
                                      WHERE s.output_id = o.output_id))
                                   OR EXISTS (SELECT 1 FROM p2_output_task_share s
                                      WHERE s.output_id = o.output_id AND s.task_id = t.task_id)))
-                   THEN 'IN_PROGRESS'
+                   THEN 'STOPPED'
+              WHEN EXISTS (SELECT 1 FROM p2_output_record e
+                           WHERE e.task_id = t.task_id AND e.record_type = 'EXECUTION'
+                             AND e.voided_at IS NULL AND e.started_at IS NOT NULL
+                             AND e.stopped_at IS NULL) THEN 'IN_PROGRESS'
+              WHEN EXISTS (SELECT 1 FROM p2_output_record e
+                           WHERE e.task_id = t.task_id AND e.record_type = 'EXECUTION'
+                             AND e.voided_at IS NULL) THEN 'STOPPED'
               ELSE 'NOT_STARTED'
             END""";
 
@@ -188,6 +189,7 @@ public class ProductionRepository {
             LEFT JOIN p2_plan p ON p.plan_id = t.plan_id
             JOIN p2_material m ON m.material_id = t.material_id
             WHERE (t.plan_id IS NULL OR p.status = 'ACTIVE') AND t.superseded_by_plan_id IS NULL
+              AND t.status <> 'CANCELLED'
             """;
 
     /**
@@ -304,6 +306,54 @@ public class ProductionRepository {
             sql.append(" AND x.exec_state = ?");
             args.add(filter.executionState());
         }
+        if (filter.taskState() != null && !filter.taskState().isBlank()) {
+            appendTaskStateCondition(sql, args, filter.taskState());
+        }
+    }
+
+    /**
+     * 产量状态筛选（与前端 TASK_STATE_OPTIONS 四档一一对应，互斥且合计=任务总数）：
+     * <ul>
+     *   <li>PENDING（待核对）：存在未核对（review_state='PENDING'）的合格产出；</li>
+     *   <li>SHORTFALL（欠产）：已核对产出/零确认存在，且已核对合格量 &lt; 计划合格量；</li>
+     *   <li>DONE（已达成）：已核对合格量 ≥ 计划合格量；</li>
+     *   <li>UNRECORDED（未开工统计）：既无已核对产出也无零确认，且无待核对产量。</li>
+     * </ul>
+     * 补产任务并入原任务后，原任务已核对量增加，筛选结果随之实时变化。
+     */
+    private void appendTaskStateCondition(StringBuilder sql, List<Object> args, String taskState) {
+        // 公共子查询片段（task_id = x.task_id）
+        String hasPending = " EXISTS (SELECT 1 FROM p2_output_record o "
+                + "WHERE o.task_id = x.task_id AND o.record_type = 'QUALIFIED_OUTPUT' "
+                + "AND o.voided_at IS NULL AND o.review_state = 'PENDING')";
+        String confirmedTon = " COALESCE((SELECT SUM(o.qualified_quantity_ton) FROM p2_output_record o "
+                + "WHERE o.task_id = x.task_id AND o.record_type = 'QUALIFIED_OUTPUT' "
+                + "AND o.voided_at IS NULL AND o.review_state = 'CONFIRMED' "
+                + "AND NOT EXISTS (SELECT 1 FROM p2_output_task_share s WHERE s.output_id = o.output_id)), 0) "
+                + " + COALESCE((SELECT SUM(s.qualified_quantity_ton) FROM p2_output_task_share s "
+                + "JOIN p2_output_record o ON o.output_id = s.output_id "
+                + "WHERE s.task_id = x.task_id AND o.record_type = 'QUALIFIED_OUTPUT' "
+                + "AND o.voided_at IS NULL AND o.review_state = 'CONFIRMED'), 0) ";
+        String confirmedOrZero = " (EXISTS (SELECT 1 FROM p2_output_record o "
+                + "WHERE (o.task_id = x.task_id OR EXISTS (SELECT 1 FROM p2_output_task_share s "
+                + "WHERE s.output_id = o.output_id AND s.task_id = x.task_id)) "
+                + "AND o.record_type = 'QUALIFIED_OUTPUT' AND o.voided_at IS NULL "
+                + "AND o.review_state = 'CONFIRMED') "
+                + "OR EXISTS (SELECT 1 FROM p2_output_record o "
+                + "WHERE (o.task_id = x.task_id OR EXISTS (SELECT 1 FROM p2_output_task_share s "
+                + "WHERE s.output_id = o.output_id AND s.task_id = x.task_id)) "
+                + "AND o.record_type = 'NO_OUTPUT' AND o.voided_at IS NULL))";
+        switch (taskState.trim().toUpperCase()) {
+            case "PENDING" -> sql.append(" AND").append(hasPending);
+            case "SHORTFALL" -> sql.append(" AND NOT").append(hasPending)
+                    .append(" AND ").append(confirmedOrZero)
+                    .append(" AND ").append(confirmedTon).append(" < x.planned_qualified_ton");
+            case "DONE" -> sql.append(" AND NOT").append(hasPending)
+                    .append(" AND ").append(confirmedTon).append(" >= x.planned_qualified_ton");
+            case "UNRECORDED" -> sql.append(" AND NOT").append(hasPending)
+                    .append(" AND NOT ").append(confirmedOrZero);
+            default -> { /* 未知取值：不过滤 */ }
+        }
     }
 
     public List<TaskListRow> listTasks(TaskFilter filter) {
@@ -336,7 +386,7 @@ public class ProductionRepository {
      * 因此取当天该车间最大序号 +1；展示上由 origin 区分，不显示成「第 N 号」。
      */
     public long insertUnplannedTask(long workshopId, long materialId, LocalDate productionDate,
-                                    BigDecimal plannedQualifiedTon) {
+                                    BigDecimal plannedQualifiedTon, Long sourceTaskId) {
         Integer next = jdbc.queryForObject("""
                 SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM p2_plan_task
                 WHERE workshop_id = ? AND production_date = ?
@@ -344,21 +394,28 @@ public class ProductionRepository {
         jdbc.update("""
                 INSERT INTO p2_plan_task
                     (plan_id, workshop_id, material_id, production_date, sequence_no, origin,
-                     planned_qualified_ton, status)
-                VALUES (NULL, ?, ?, ?, ?, 'UNPLANNED', ?, 'PLANNED')
+                     source_task_id, planned_qualified_ton, status)
+                VALUES (NULL, ?, ?, ?, ?, 'UNPLANNED', ?, ?, 'PLANNED')
                 """, workshopId, materialId, Date.valueOf(productionDate),
-                next == null ? 1 : next, plannedQualifiedTon);
+                next == null ? 1 : next, sourceTaskId, plannedQualifiedTon);
         return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     }
 
-    /** 当日该车间已排产总量（计划内 + 计划外），用于产能判定。 */
+    /** 计划外补产任务记录的「被补原任务」；非补产任务为 null。 */
+    public Long sourceTaskIdOf(long taskId) {
+        List<Long> rows = jdbc.query("SELECT source_task_id FROM p2_plan_task WHERE task_id = ?",
+                (rs, n) -> rs.getObject(1, Long.class), taskId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** 当日该车间已排产总量（计划内 + 计划外），用于产能判定；已撤销的任务不再占产能。 */
     public BigDecimal workshopDayPlannedTon(long workshopId, LocalDate productionDate) {
         BigDecimal total = jdbc.queryForObject("""
                 SELECT COALESCE(SUM(t.planned_qualified_ton), 0)
                 FROM p2_plan_task t
                 LEFT JOIN p2_plan p ON p.plan_id = t.plan_id
                 WHERE t.workshop_id = ? AND t.production_date = ?
-                  AND t.superseded_by_plan_id IS NULL
+                  AND t.superseded_by_plan_id IS NULL AND t.status <> 'CANCELLED'
                   AND (t.plan_id IS NULL OR p.status = 'ACTIVE')
                 """, BigDecimal.class, workshopId, Date.valueOf(productionDate));
         return total == null ? BigDecimal.ZERO : total;
@@ -394,7 +451,7 @@ public class ProductionRepository {
         List<BigDecimal> rows = jdbc.query("""
                 SELECT t.planned_qualified_ton FROM p2_plan_task t
                 WHERE t.workshop_id = ? AND t.production_date = ?
-                  AND t.superseded_by_plan_id IS NULL
+                  AND t.superseded_by_plan_id IS NULL AND t.status <> 'CANCELLED'
                   AND (t.plan_id IS NULL
                        OR EXISTS (SELECT 1 FROM p2_plan p
                                   WHERE p.plan_id = t.plan_id AND p.status = 'ACTIVE'))
@@ -1140,6 +1197,29 @@ public class ProductionRepository {
     public void completeTask(long taskId) {
         jdbc.update("UPDATE p2_plan_task SET status = 'COMPLETED', version = version + 1 "
                 + "WHERE task_id = ?", taskId);
+    }
+
+    /** 撤销计划外任务：只有尚未产生任何生产事实的空任务才允许撤销，状态置 CANCELLED 保留历史。 */
+    public void cancelTask(long taskId) {
+        jdbc.update("UPDATE p2_plan_task SET status = 'CANCELLED', version = version + 1 "
+                + "WHERE task_id = ?", taskId);
+    }
+
+    /** 任务是否已有任何生产事实（产出、投料、交接、库存流水、订单归属、共享份额）。 */
+    public boolean taskHasAnyFacts(long taskId) {
+        for (String sql : List.of(
+                "SELECT COUNT(*) FROM p2_output_record WHERE task_id = ?",
+                "SELECT COUNT(*) FROM p2_plate_input WHERE task_id = ?",
+                "SELECT COUNT(*) FROM p2_rod_handover WHERE task_id = ?",
+                "SELECT COUNT(*) FROM p2_stock_movement WHERE task_id = ?",
+                "SELECT COUNT(*) FROM p2_output_task_share WHERE task_id = ?",
+                "SELECT COUNT(*) FROM p2_stock_reservation WHERE task_id = ?")) {
+            Long count = jdbc.queryForObject(sql, Long.class, taskId);
+            if (count != null && count > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void bumpTaskVersion(long taskId) {

@@ -84,6 +84,13 @@ test('未结束但已超过计划也显示已达成，符合产量可超计划�
   assert.equal(cardTone(task({executionState: 'IN_PROGRESS', completedPercent: '102.5'})).tone, 'done');
 });
 
+test('已停止（有已核对产出但没点结束）不再判进行中，显示已停止', () => {
+  const stopped = cardTone(task({executionState: 'STOPPED', weighingState: 'RECORDED',
+    completedPercent: '98.3'}));
+  assert.equal(stopped.label, '已停止');
+  assert.notEqual(stopped.tone, 'running');
+});
+
 test('已有称重未结束显示进行中，未开始未称重显示待统计', () => {
   assert.equal(cardTone(task({weighingState: 'RECORDED'})).tone, 'running');
   assert.equal(cardTone(task({executionState: 'IN_PROGRESS'})).tone, 'running');

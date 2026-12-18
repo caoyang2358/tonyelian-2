@@ -259,6 +259,15 @@ class AlertEventApiTest {
     }
 
     @Test
+    void overflowingEventIdIsRejectedAsValidationError() throws Exception {
+        mvc.perform(get("/api/v1/alert-events/99999999999999999999"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.data.fieldErrors[0].field").value("eventId"));
+        verifyNoInteractions(repository);
+    }
+
+    @Test
     void handlingHistoryReturnsEveryActionNewestFirst() throws Exception {
         when(repository.eventExists(9L)).thenReturn(true);
         when(repository.countHandlingRecords(9L)).thenReturn(2L);

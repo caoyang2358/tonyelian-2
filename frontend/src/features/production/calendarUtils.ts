@@ -29,8 +29,11 @@ export function cardTone(task: TaskSummary): CardToneInfo {
   const percent = task.completedPercent == null ? null : Number(task.completedPercent);
   if (percent != null && percent >= 100) return {tone: 'done', label: '已达成'};
   if (task.executionState === 'COMPLETED') return {tone: 'short', label: '欠产'};
-  if (task.weighingState === 'RECORDED' || task.executionState === 'IN_PROGRESS'
-    || task.executionState === 'STOPPED') return {tone: 'running', label: '进行中'};
+  // 已停止（有已核对产出但没点结束任务，或作业片段已停）：不再判成进行中。
+  if (task.executionState === 'STOPPED') return {tone: 'pending', label: '已停止'};
+  if (task.weighingState === 'RECORDED' || task.executionState === 'IN_PROGRESS') {
+    return {tone: 'running', label: '进行中'};
+  }
   return {tone: 'pending', label: '待统计'};
 }
 

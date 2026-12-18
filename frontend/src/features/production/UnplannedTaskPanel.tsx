@@ -16,6 +16,8 @@ export interface UnplannedPrefill {
   reason: string;
   /** 说明这次补产是为哪个任务的缺口，显示在表单上方。 */
   hint: string;
+  /** 被补的原任务：补产入库后，合格量会自动并入原任务，原任务差额核销。 */
+  sourceTaskId?: string;
 }
 
 /**
@@ -54,6 +56,7 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
       {capacity.loading && <span style={{color: '#7a8570'}}>正在读取当日产能…</span>}
       {capacity.error && <span style={{color: '#b4553f'}}>产能读取失败：{capacity.error}</span>}
       {capacity.data && <>
+        <span style={{color: '#7a8570'}}>计划外任务可排在今天或之后，按所选日期校验产能</span>
         <span>当日已排产 <b style={{fontVariantNumeric: 'tabular-nums'}}>
           {capacity.data.plannedTon}</b> 吨</span>
         <span>产能上限 <b style={{fontVariantNumeric: 'tabular-nums'}}>
@@ -75,8 +78,8 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
         setFeedback({ok: false, message: '请填写日期、计划量与原因。'});
         return;
       }
-      if (productionDate > today()) {
-        setFeedback({ok: false, message: '生产日期不能晚于今天（计划外任务补的是已经发生的生产）。'});
+      if (productionDate < today()) {
+        setFeedback({ok: false, message: '计划外任务只能选今天或之后的日期；补录已发生的生产请用「历史补录」。'});
         return;
       }
       setBusy(true); setFeedback(null);
@@ -88,6 +91,7 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
           productionDate,
           plannedQualifiedTon: planned,
           reason,
+          ...(prefill?.sourceTaskId ? {sourceTaskId: prefill.sourceTaskId} : {}),
           operatorName: String(data.get('operatorName') ?? '').trim() || '系统管理员',
         }) as Record<string, unknown> | null;
         setFeedback({ok: true, message: `已建任务 ${result?.['taskId'] ?? ''}：`
@@ -111,7 +115,7 @@ export function UnplannedTaskPanel({onClose, onSaved, prefill}:
         <ProductSelect workshopId={workshopId} initialId={prefill?.materialId}/>
         <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
           <span>生产日期</span>
-          <input name="productionDate" type="date" required value={productionDate} max={today()}
+          <input name="productionDate" type="date" required value={productionDate} min={today()}
             onChange={event => setProductionDate(event.target.value)}
             style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
         </label>

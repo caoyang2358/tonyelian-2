@@ -113,6 +113,9 @@ public class AlertEventAutoTriggerService {
     }
 
     private Verdict evaluateInOrder(long parameterId, BigDecimal value, LocalDateTime observedAt, Long demoReadingId) {
+        if (parameterId <= 0) {
+            return Verdict.NO_RULE;
+        }
         Rule rule = currentRule(parameterId);
         if (rule == null || !rule.parameterEnabled() || !rule.sensorEnabled()
                 || (rule.alarmLower() == null && rule.alarmUpper() == null)) {

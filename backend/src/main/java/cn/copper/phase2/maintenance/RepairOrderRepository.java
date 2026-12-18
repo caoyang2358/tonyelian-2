@@ -153,6 +153,23 @@ public class RepairOrderRepository {
         this.jdbc = jdbc;
     }
 
+    /** 同一来源上尚未结束的工单号（建单去重用；没有则返回 null）。 */
+    public String findOpenOrderNoBySource(String sourceType, long sourceId) {
+        String column = switch (sourceType) {
+            case "ALERT_EVENT" -> "source_alert_event_id";
+            case "INSPECTION" -> "source_inspection_id";
+            default -> null;
+        };
+        if (column == null) {
+            return null;
+        }
+        List<String> rows = jdbc.query(
+                "SELECT order_no FROM p2_repair_order WHERE source_type = ? AND " + column
+                        + " = ? AND status NOT IN ('COMPLETED','CLOSED') ORDER BY repair_order_id DESC LIMIT 1",
+                (rs, row) -> rs.getString(1), sourceType, sourceId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     /** 按创建时间倒序稳定分页，避免同一页重复出现同一行。 */
     public List<RepairOrderItem> findRepairOrders(RepairOrderQuery query, int offset, int limit) {
         List<Object> args = new ArrayList<>();

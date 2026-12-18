@@ -225,7 +225,7 @@ public class OverviewService {
         Map<String, String> caliber = new LinkedHashMap<>();
         caliber.put("inspectionCount", "按实际巡检时刻计数。");
         caliber.put("alertEventCount", "按事件触发时刻计数；同一持续过程只计一次。");
-        caliber.put("pendingRepairCount", "待审核（含退回补充）、待维修、待验收的在办工单数。");
+        caliber.put("pendingRepairCount", "当前处于待审核（含退回补充）、待维修、待验收的未结束工单数（按此刻状态计，不按提交时间圈范围）。");
         caliber.put("completedRepairCount", "按验收通过时刻统计范围内的完成量。");
         caliber.put("averageHandlingSeconds", "已完成工单从首次提交到验收通过的平均用时。");
         caliber.put("durationBuckets", "完成工单按时长分档：30 分钟内 / 30 分钟~2 小时 / 超 2 小时。");

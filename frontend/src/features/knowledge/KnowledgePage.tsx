@@ -107,6 +107,9 @@ export function KnowledgePage() {
     "list",
   );
   const panel = useRef<HTMLElement>(null);
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const uploadOperator = useRef<HTMLInputElement>(null);
+  const [uploadError, setUploadError] = useState("");
   useEffect(() => {
     if (view !== "list") panel.current?.scrollIntoView({ block: "start" });
     document
@@ -248,6 +251,7 @@ export function KnowledgePage() {
     setPage(1);
   }
   async function read(id: string) {
+    setUploadError("");
     setView("detail");
     setSource(null);
     setSourceError("");
@@ -379,7 +383,7 @@ export function KnowledgePage() {
           </h1>
           <p>
             {view === "list"
-              ? "选择设备和故障，查阅知识、人工排查步骤及已验收维修经验。"
+              ? "按文章标题搜索，或按设备、设备类型和知识分类筛选。"
               : view === "editor"
                 ? "完善适用范围、正文与排查步骤，核对后保存。"
                 : view === "source"
@@ -434,7 +438,7 @@ export function KnowledgePage() {
               change("keyword", filter.keyword);
             }}>
               <Icon name="search" size={18}/>
-              <input type="search" aria-label="搜索知识" placeholder="输入设备名称、编号或故障关键词" value={filter.keyword} onChange={e => change("keyword", e.target.value)}/>
+              <input type="search" aria-label="搜索知识" placeholder="输入文章标题关键词" value={filter.keyword} onChange={e => change("keyword", e.target.value)}/>
               <button className="button button-primary" type="submit">检索</button>
             </form>
             <label><span>适用设备</span>
@@ -889,25 +893,31 @@ export function KnowledgePage() {
         </form>
       )}
       {view === "detail" && article && !draft && (
-        <label>
-          为当前文章上传配图（经办人必填）
-          <input placeholder="经办人" id="knowledge-upload-operator" />
+        <section className="knowledge-image-upload" aria-label="上传文章配图">
+          <label htmlFor="knowledge-upload-operator">为当前文章上传配图（经办人必填）</label>
+          <input placeholder="经办人" id="knowledge-upload-operator" ref={uploadOperator} disabled={saving} />
+          <button type="button" className="button" disabled={saving} onClick={() => {
+            if (!uploadOperator.current?.value.trim()) {
+              setUploadError("请先填写上传经办人");
+              uploadOperator.current?.focus();
+              return;
+            }
+            setUploadError("");
+            uploadInput.current?.click();
+          }}>
+            <Icon name="document" size={15} />{saving ? "上传中…" : "选择文件"}
+          </button>
           <input
+            ref={uploadInput}
             type="file"
+            hidden
             accept="image/*"
             disabled={saving}
             onChange={async (e) => {
-              const file = e.target.files?.[0];
-              const operator = (
-                document.getElementById(
-                  "knowledge-upload-operator",
-                ) as HTMLInputElement
-              ).value.trim();
-              if (!file) return;
-              if (!operator) {
-                setDetailError("请先填写上传经办人");
-                return;
-              }
+              const file = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              const operator = uploadOperator.current?.value.trim();
+              if (!file || !operator) return;
               setSaving(true);
               try {
                 await api.uploadAttachment(file, {
@@ -920,13 +930,14 @@ export function KnowledgePage() {
                 await read(article.articleId);
                 setReload((x) => x + 1);
               } catch (err) {
-                setDetailError((err as Error).message);
+                setUploadError((err as Error).message);
               } finally {
                 setSaving(false);
               }
             }}
           />
-        </label>
+          {uploadError && <p role="alert">{uploadError}</p>}
+        </section>
       )}
     </section>
   );

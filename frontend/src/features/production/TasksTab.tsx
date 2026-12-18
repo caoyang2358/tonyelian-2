@@ -8,6 +8,7 @@ import {
   type RecordType, type TaskSummary,
 } from '../../lib/productionApi';
 import {FormRow, SaveFeedback, workshopName} from './shared';
+import {planningApi} from '../planning/planningApi';
 import {Dialog} from './Dialog';
 import {TaskCalendar, workshopColumns} from './TaskCalendar';
 import {
@@ -33,7 +34,11 @@ const WORKSHOPS = [
   {id: '2', label: '车间2 · 铜丝'},
 ];
 
-export function TasksTab({initialTarget}: {initialTarget?: ProductionTaskTarget | null} = {}) {
+export function TasksTab({initialTarget, onOpenPlanning}: {
+  initialTarget?: ProductionTaskTarget | null;
+  /** 点日历上的“现货满足”卡片时，跳到订单与计划页查看该订单。 */
+  onOpenPlanning?: () => void;
+} = {}) {
   // 本次渲染的「今天」只取一次：多次调用 today() 在跨零点瞬间可能得到不同日期，
   // 会让默认区间、快捷按钮高亮、日历高亮互相对不上。
   const todayDate = today();
@@ -83,6 +88,21 @@ export function TasksTab({initialTarget}: {initialTarget?: ProductionTaskTarget 
 
   const list = tasks.data?.items ?? [];
   const shortfall = tasks.data?.shortfall ?? null;
+  // 已排产但没生成任务的订单：排产时用公共库存现货直接满足（stockOnlyPlan）。
+  // 它们没有生产任务，但在日历上按交期日期放一张「现货满足」卡片，一眼看出订单靠现货解决了，
+  // 而不是以为排产没生效（不参与任务计数、不计入欠产/待统计）。
+  const loadStockOnly = useCallback((signal: AbortSignal) =>
+    planningApi.orders({pageSize: '100'}, signal), []);
+  const stockOnlyOrders = useResource(loadStockOnly);
+  const stockOnly = (stockOnlyOrders.data?.items ?? []).filter(o => o.stockOnlyPlan)
+    .map(order => ({
+      orderId: order.orderId, orderNo: order.orderNo,
+      date: order.dueDate, ton: order.requiredQuantityTon,
+      // 订单规格 Φ2.6 是铜丝（车间2），Φ8 是铜杆（车间1）。
+      workshopId: order.wireSpecification === 'Φ2.6' ? '2' : '1',
+      materialName: order.wireSpecification === 'Φ2.6' ? 'Φ2.6 铜丝' : 'Φ8 铜杆',
+      spec: order.wireSpecification,
+    }));
   // 选了某个车间就只画那一行；「全部车间」时才并列两行（另一车间出现新车间也自动补列）。
   const baseColumns = workshopId
     ? WORKSHOPS.filter(item => item.id === workshopId) : WORKSHOPS;
@@ -103,6 +123,8 @@ export function TasksTab({initialTarget}: {initialTarget?: ProductionTaskTarget 
       plannedTon: shortage,
       reason: `补 ${day} ${label}欠产`,
       hint: `${day} ${label}（${task.materialName ?? '—'}）欠产 ${shortage} 吨`,
+      // 记下被补的原任务：补产入库后会自动并入该任务，原任务欠产归零。
+      sourceTaskId: task.taskId,
     }});
     setSelected(null);
     setUnplannedOpen(false);
@@ -193,6 +215,7 @@ export function TasksTab({initialTarget}: {initialTarget?: ProductionTaskTarget 
         && <p style={{padding: '10px 23px 20px', color: '#8a9684'}}>请先选择起始日与截止日。</p>}
       {!tasks.loading && !tasks.error && visibleDates.length > 0 && <div style={{padding: '0 23px 18px'}}>
         <TaskCalendar tasks={list} dates={visibleDates} today={todayDate} workshops={columns}
+          stockOnly={stockOnly} onOpenStockOnly={onOpenPlanning}
           onSelect={taskId => setSelected(taskId)} onReplenish={startShortfallMaking}/>
         {/* 周翻页紧贴日历下方：翻页是「看日历」的动作，放在日历边上才找得到。 */}
         {totalDays > CALENDAR_PAGE_DAYS && <div className="cal-week-bar">
@@ -290,6 +313,8 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
   const closingActions = (task?.availableActions ?? [])
     .filter(action => action === 'TASK_COMPLETION' || action === 'NO_OUTPUT_CONFIRMATION');
   const canExecution = (task?.availableActions ?? []).includes('EXECUTION_RECORD');
+  // 计划外且还没有任何生产事实的空任务才给撤销入口（建错了能撤回）。
+  const canCancel = (task?.availableActions ?? []).includes('CANCEL_TASK');
 
   const submit = useCallback(async (path: string, body: Record<string, unknown>) => {
     setBusy(true); setFeedback(null);
@@ -369,19 +394,19 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
         </>}
         {feedback && <SaveFeedback feedback={feedback}/>}
         {openForm === 'PLATE_INPUT' && isRodWorkshop && <FormRow fields={[
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), min: String(task.plannedDate ?? undefined), max: today()},
           {name: 'inputQuantityTon', label: '本次铜板投入（吨）', required: true, placeholder: '如 6.300'},
           {name: 'materialAmountYuan', label: '材料金额（元，可留空）', placeholder: '可留空'},
           {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
         ]} busy={busy} onSubmit={values => submit(`/api/v1/production/tasks/${taskId}/plate-inputs`, {...values, expectedVersion: task.version})}/>}
         {openForm === 'ROD_OUTPUT' && isRodWorkshop && <FormRow fields={[
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), min: String(task.plannedDate ?? undefined), max: today()},
           {name: 'qualifiedQuantityTon', label: '本次合格产量（吨）', required: true},
           {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
         ]} hint="按磅单填，可多次累加。登记后为待核对，核对确认才入库；投入与合格量的差额自动回原料库。"
           busy={busy} onSubmit={values => submit(`/api/v1/production/tasks/${taskId}/rod-outputs`, {...values, expectedVersion: task.version})}/>}
         {openForm === 'ROD_HANDOVER' && !isRodWorkshop && <FormRow fields={[
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), min: String(task.plannedDate ?? undefined), max: today()},
           {name: 'sentQuantityTon', label: '车间1交来重量（吨）', required: true},
           {name: 'sentAt', label: '交来时间', type: 'datetime-local', required: true},
           {name: 'orderId', label: '关联订单（可空）'},
@@ -399,7 +424,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
         {openForm === 'WIRE_OUTPUT' && !isRodWorkshop && task.materialId && <FormRow fields={[
           {name: 'materialId', label: '产品', type: 'select', required: true,
             defaultValue: task.materialId, options: [[task.materialId, task.materialName ?? '任务指定铜丝']]},
-          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
+          {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), min: String(task.plannedDate ?? undefined), max: today()},
           {name: 'qualifiedQuantityTon', label: '本次合格产量（吨）', required: true},
           {name: 'stoppedAt', label: '停机时间', type: 'datetime-local'},
           {name: 'allocationsText', label: '订单归属（订单编号:吨数，逗号分隔，可空）',
@@ -434,7 +459,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
             && <p className="detail-section-hint" style={{marginTop: 6}}>
               今天已有产量，不能再确认零产出。</p>}
           {openForm === 'TASK_COMPLETION' && <FormRow fields={[
-            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
+            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), min: String(task.plannedDate ?? undefined), max: today()},
             {name: 'stoppedAt', label: '实际停止时间', type: 'datetime-local', required: true},
             {name: 'reason', label: '结束原因 / 差额说明', placeholder: '如：实际产出 5.900，损耗偏高 0.100'},
             {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
@@ -443,7 +468,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
                 ...values, expectedVersion: task.version, stoppedAt: toOffset(values.stoppedAt),
               })}/>}
           {openForm === 'NO_OUTPUT_CONFIRMATION' && <FormRow fields={[
-            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
+            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), min: String(task.plannedDate ?? undefined), max: today()},
             {name: 'scope', label: '没产出的范围', type: 'select', required: true,
               options: [['TASK', '只有本任务没产出'], ['WORKSHOP_DAY', '整个车间当天都没产出']]},
             {name: 'reason', label: '原因', required: true, placeholder: '如设备检修未开机'},
@@ -456,6 +481,26 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
               })}/>}
         </>}
 
+        {/* 计划外且还没有任何生产记录的空任务：给一个撤销出口（建错了能撤回，不动任何记录）。 */}
+        {canCancel && <>
+          <div className="action-row" style={{marginTop: 12}}>
+            <span className="action-row-title">计划外任务</span>
+            <div className="ops-form-actions" style={{margin: 0}}>
+              <button type="button"
+                className={`button ${openForm === 'CANCEL_TASK' ? 'button-primary' : ''}`}
+                onClick={() => {setOpenForm(openForm === 'CANCEL_TASK' ? null : 'CANCEL_TASK');
+                  setFeedback(null);}}>撤销此任务</button>
+            </div>
+          </div>
+          {openForm === 'CANCEL_TASK' && <FormRow fields={[
+            {name: 'reason', label: '撤销原因', required: true, placeholder: '如：建错了，还没开工'},
+            {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
+          ]} hint="只有还没有任何生产记录的计划外任务能撤销；撤销后任务释放当日产能，记录不删除、可追溯。"
+            busy={busy} onSubmit={values => submit(`/api/v1/production/tasks/${taskId}/cancellation`, {
+              ...values, expectedVersion: task.version,
+            })}/>}
+        </>}
+
         {canExecution && <>
           <p className="detail-section-hint" style={{margin: '10px 0 0'}}>
             <button type="button" className="link-button"
@@ -463,7 +508,7 @@ export function TaskDetailPanel({taskId, onClose, onChanged}: {
                 setFeedback(null);}}>登记开工/停工时间</button>
           </p>
           {openForm === 'EXECUTION_RECORD' && <FormRow fields={[
-            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), max: today()},
+            {name: 'actualDate', label: '发生日期', type: 'date', required: true, defaultValue: today(), min: String(task.plannedDate ?? undefined), max: today()},
             {name: 'startedAt', label: '实际开始时间', type: 'datetime-local'},
             {name: 'stoppedAt', label: '实际停止时间', type: 'datetime-local'},
             {name: 'operatorName', label: '经办人', placeholder: '默认系统管理员'},
