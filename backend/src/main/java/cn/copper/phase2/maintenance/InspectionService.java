@@ -261,7 +261,12 @@ public class InspectionService {
         if (!text.chars().allMatch(Character::isDigit)) {
             throw new InvalidRequestException(field, "ID 必须是十进制数字字符串。");
         }
-        long id = Long.parseLong(text);
+        long id;
+        try {
+            id = Long.parseLong(text);
+        } catch (NumberFormatException overflow) {
+            throw new InvalidRequestException(field, "ID 超出取值范围。");
+        }
         if (id <= 0) {
             throw new InvalidRequestException(field, "ID 必须大于 0。");
         }

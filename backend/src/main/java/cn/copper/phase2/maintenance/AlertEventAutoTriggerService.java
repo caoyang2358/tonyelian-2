@@ -77,6 +77,9 @@ public class AlertEventAutoTriggerService {
 
     /** 模拟读数和实际采集共用判定；只有同一来源的后续读数才能自然恢复对应事件。 */
     Verdict evaluate(long parameterId, BigDecimal value, LocalDateTime observedAt, Long demoReadingId) {
+        if (parameterId <= 0) {
+            return Verdict.NO_RULE;
+        }
         Rule rule = currentRule(parameterId);
         if (rule == null || (rule.alarmLower() == null && rule.alarmUpper() == null)) {
             return Verdict.NO_RULE;

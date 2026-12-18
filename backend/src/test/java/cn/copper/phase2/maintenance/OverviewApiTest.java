@@ -272,6 +272,22 @@ class OverviewApiTest {
                 .andExpect(jsonPath("$.data.fieldErrors[0].field").value("workshopId"));
     }
 
+    @Test
+    void pendingRepairCountReflectsCurrentOpenOrdersRegardlessOfSubmitWindow() throws Exception {
+        // 窗口是 11-01~11-04，但在办工单 11-12 才提交：按此刻状态仍应计入待办，不能因提交时间不在窗口里显示 0
+        when(repository.handlingStats(any(), any(), isNull(), isNull()))
+                .thenReturn(new OverviewRepository.HandlingStats(null, 0L));
+        when(repository.durationBuckets(any(), any(), isNull(), isNull()))
+                .thenReturn(new DurationBuckets(0, 0, 0));
+        when(repository.reportCountsByEquipment(any(), any(), isNull(), isNull())).thenReturn(List.of());
+        when(deadlineService.breakdown(any(), any())).thenReturn(new DeadlineBreakdown(0L, 0L, 0L));
+        when(repository.countPendingRepairs(any(), any(), isNull(), isNull())).thenReturn(3L);
+
+        mvc.perform(ranged())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pendingRepairCount").value(3));
+    }
+
     private static DeadlineItem deadlineItem(String equipmentId) {
         return deadlineItem(equipmentId, "WARRANTY");
     }

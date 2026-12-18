@@ -68,17 +68,32 @@ public class InventoryOperations {
         boolean issue = type.equals("OTHER_ISSUE");
         if (issue && cost != null) throw BusinessException.invalid("costAmountYuan", "其他出库不手填金额。");
         return idempotency.execute(w.requestId(), "MANUAL_STOCK_MOVEMENT", w, StockService.MovementResult.class, () -> {
-            planning.material(material).filter(PlanningModels.MaterialItem::enabled)
+            PlanningModels.MaterialItem item = planning.material(material).filter(PlanningModels.MaterialItem::enabled)
                     .orElseThrow(() -> BusinessException.invalid("materialId", "请选择已启用的物料。"));
             var balance = stock.lockBalance(material);
             if (issue && available(material, balance.physicalTon()).compareTo(quantity) < 0)
                 throw BusinessException.invalid("quantityTon", "可用库存不足，不能占用已预留库存。");
+            // 车间归属：铜板→车间1，铜杆/铜丝→所属生产车间，保证生产一致性检查能答出“哪批料归谁”。
+            Long workshopId = materialWorkshop(item);
             var result = stock.postMovement(material, type, null, null, "MANUAL_STOCK",
-                    w.requestId(), 1, w.requestId(), date, issue ? quantity.negate() : quantity, operator, reason, null);
+                    w.requestId(), 1, w.requestId(), date, issue ? quantity.negate() : quantity, operator, reason,
+                    null, workshopId);
             if (cost != null) jdbc.update("UPDATE p2_stock_movement SET cost_amount_yuan=? WHERE movement_id=?",
                     cost, result.movementId());
             return result;
         });
+    }
+
+    /** 物料所属生产车间：铜板在车间1投入、铜杆与铜丝分别对应两个车间的产出。 */
+    private Long materialWorkshop(PlanningModels.MaterialItem item) {
+        String type = item.type();
+        if ("COPPER_PLATE".equals(type) || "COPPER_ROD".equals(type)) {
+            return planning.workshopId("WS-ROD");
+        }
+        if ("FINISHED_WIRE".equals(type)) {
+            return planning.workshopId("WS-WIRE");
+        }
+        return null;
     }
 
     BigDecimal available(long material, BigDecimal physical) {

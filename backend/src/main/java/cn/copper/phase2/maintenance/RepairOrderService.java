@@ -150,6 +150,7 @@ public class RepairOrderService {
                 if (source == null) {
                     throw new MaintenanceNotFoundException("告警事件不存在或已被删除，请刷新后重试。");
                 }
+                requireNoOpenOrderForSource("ALERT_EVENT", eventId, "该异常事件");
                 equipmentId = Long.parseLong(source.equipmentId());
                 alertEventId = eventId;
                 snapshotJson = json(alertSnapshot(source));
@@ -160,6 +161,7 @@ public class RepairOrderService {
                 if (source == null) {
                     throw new MaintenanceNotFoundException("巡检记录不存在或已被删除，请刷新后重试。");
                 }
+                requireNoOpenOrderForSource("INSPECTION", sourceId, "该巡检记录");
                 equipmentId = Long.parseLong(source.equipmentId());
                 inspectionId = sourceId;
                 snapshotJson = json(inspectionSnapshot(source));
@@ -446,6 +448,16 @@ public class RepairOrderService {
         return current;
     }
 
+    /** 同一来源只允许一张未结工单：已有一张在处理时再报修只会造重复单，给出可读的 409。 */
+    private void requireNoOpenOrderForSource(String sourceType, long sourceId, String label) {
+        String openOrderNo = repository.findOpenOrderNoBySource(sourceType, sourceId);
+        if (openOrderNo != null) {
+            throw new MaintenanceConflictException("SOURCE_ALREADY_REPAIRING",
+                    label + " 已有未结束的维修工单（" + openOrderNo + "），请在该工单中继续处理，不要重复报修。",
+                    Map.of("openOrderNo", openOrderNo));
+        }
+    }
+
     /** 版本先于状态校验：版本不符时前端首要动作是刷新，报版本冲突更能指导操作。 */
     private static void assertVersion(StatusRow current, int expectedVersion) {
         if (current.version() != expectedVersion) {
@@ -678,9 +690,7 @@ public class RepairOrderService {
             if (!equipmentId.chars().allMatch(Character::isDigit)) {
                 throw new InvalidRequestException("equipmentId", "设备 ID 必须是十进制数字字符串。");
             }
-            if (Long.parseLong(equipmentId) <= 0) {
-                throw new InvalidRequestException("equipmentId", "设备 ID 必须大于 0。");
-            }
+            parseId("equipmentId", equipmentId);
         }
 
         String status = blankToNull(query.status());
@@ -789,7 +799,12 @@ public class RepairOrderService {
         if (!text.chars().allMatch(Character::isDigit)) {
             throw new InvalidRequestException(field, "ID 必须是十进制数字字符串。");
         }
-        long id = Long.parseLong(text);
+        long id;
+        try {
+            id = Long.parseLong(text);
+        } catch (NumberFormatException overflow) {
+            throw new InvalidRequestException(field, "ID 超出取值范围。");
+        }
         if (id <= 0) {
             throw new InvalidRequestException(field, "ID 必须大于 0。");
         }
