@@ -148,7 +148,10 @@ public class KnowledgeService {
     }
     if (text(category) != null && !CATEGORIES.contains(category))
       throw BusinessException.invalid("category", "分类无效");
-    appendKeyword(where, args, text(keyword));
+    if (text(keyword) != null) {
+      where.append(" AND LOCATE(?,a.title)>0");
+      args.add(text(keyword));
+    }
     var categoryCounts = new TreeMap<String, Long>();
     CATEGORIES.forEach(code -> categoryCounts.put(code, 0L));
     jdbc.query("SELECT a.category, COUNT(*) FROM p2_knowledge_article a" + where
@@ -171,34 +174,6 @@ public class KnowledgeService {
             (r, n) -> r.getString(1),
             args.toArray());
     return new Page(ids.stream().map(this::detail).toList(), page, pageSize, total, categoryCounts);
-  }
-
-  private void appendKeyword(StringBuilder where, List<Object> args, String keyword) {
-    if (keyword == null) return;
-    var knownType = ReferenceDictionaries.EQUIPMENT_TYPES.stream()
-        .filter(option -> option.name().equals(keyword) || option.code().equalsIgnoreCase(keyword))
-        .findFirst();
-    if (knownType.isPresent()) {
-      String code = knownType.get().code();
-      where.append(" AND (a.equipment_type=? OR EXISTS (SELECT 1 FROM p2_equipment_profile p"
-          + " WHERE p.equipment_id=a.equipment_id AND p.type_code=?))");
-      args.add(code);
-      args.add(code);
-      return;
-    }
-    // An exact asset identity searches applicability, not mentions in other equipment's text.
-    String assetMatch = " FROM dim_equipment e WHERE e.equipment_code=? OR e.equipment_name=?";
-    Boolean isAsset = jdbc.queryForObject("SELECT EXISTS(SELECT 1" + assetMatch + ")",
-        Boolean.class, keyword, keyword);
-    if (Boolean.TRUE.equals(isAsset)) {
-      where.append(" AND (a.equipment_id IN (SELECT e.equipment_id").append(assetMatch)
-          .append(") OR a.equipment_type IN (SELECT p.type_code FROM p2_equipment_profile p"
-              + " WHERE p.equipment_id IN (SELECT e.equipment_id").append(assetMatch).append(")))");
-      Collections.addAll(args, keyword, keyword, keyword, keyword);
-      return;
-    }
-    where.append(" AND (LOCATE(?,a.title)>0 OR LOCATE(?,a.fault_phenomenon)>0 OR LOCATE(?,a.content)>0)");
-    Collections.addAll(args, keyword, keyword, keyword);
   }
 
   @Transactional
