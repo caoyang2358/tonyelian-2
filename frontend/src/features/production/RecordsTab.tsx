@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {useResource} from '../../lib/useResource';
 import {
   RECORD_TYPES, RECORD_TYPE_LABELS, fetchDayStatus, fetchRecordDetail, fetchRecords,
-  fetchTasks, newRequestId, postProduction, type TaskSummary,
+  newRequestId, postProduction,
   type RecordDetailPayload, type RecordType, type TimelineItem,
 } from '../../lib/productionApi';
 import {MATERIAL_LABELS, SaveFeedback, errorFeedback, workshopName} from './shared';
@@ -629,8 +629,6 @@ function DayCheckBlock({workshopId, actualDate, onChanged}: {
               onChanged={() => {status.reload(); dayRecords.reload(); onChanged?.();}}/>)}
         </ul>}
       </div>}
-      <DayWeighInline workshopId={workshopId} actualDate={actualDate}
-        onDone={() => {status.reload(); dayRecords.reload(); onChanged?.();}}/>
       {data.blockingItems.length > 0 && <div style={{padding: '10px 23px 4px'}}>
         {data.blockingItems.map(item =>
           <p key={item.code} style={{fontSize: 11, color: '#a04a34', margin: '4px 0'}}>
@@ -821,104 +819,6 @@ function DayRecordItem({item, onChanged, onDirtyChange}:
     </div>}
     {feedback && <div style={{marginTop: 4}}><SaveFeedback feedback={feedback}/></div>}
   </li>;
-}
-
-/** 当天计划内任务的称重登记入口：直接登记实际合格量，不用再去任务页找。 */
-function DayWeighInline({workshopId, actualDate, onDone}: {
-  workshopId: string; actualDate: string; onDone: () => void;
-}) {
-  const load = useCallback((signal: AbortSignal) => fetchTasks(
-    {from: actualDate, to: actualDate, workshopId, page: 1}, signal), [actualDate, workshopId]);
-  const tasks = useResource(load);
-  // 已结束的任务不能再称重，明确零产出的也不用再称，其余任务当天都允许继续登记称重。
-  const pending = (tasks.data?.items ?? [])
-    .filter(task => task.weighingState !== 'CONFIRMED_ZERO' && task.executionState !== 'COMPLETED');
-  if (tasks.loading || tasks.error) return null;
-  if (!pending.length) {
-    return <p style={{padding: '10px 23px 0', fontSize: 12, color: '#5c6b57', margin: 0}}>
-      当天无可称重任务，实际生产请用「计划外生产」补录。</p>;
-  }
-  return <div style={{padding: '10px 23px 0'}}>
-    <p style={{fontSize: 12, color: '#354c39', margin: '0 0 6px'}}>
-      <strong>计划内任务称重</strong><span style={{color: '#5c6b57'}}>（{pending.length} 个可登记）</span></p>
-    {pending.map(task => <DayWeighForm key={task.taskId} task={task} actualDate={actualDate}
-      onDone={() => {onDone(); tasks.reload();}}/>)}
-  </div>;
-}
-
-function DayWeighForm({task, actualDate, onDone}: {
-  task: TaskSummary; actualDate: string; onDone: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<SaveFeedback | null>(null);
-  const rodWorkshop = task.workshopId === '1';
-  return <form className="ops-form" style={{paddingTop: 6}} onSubmit={async event => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const actualDate2 = String(data.get('actualDate') ?? '').trim();
-    const quantity = String(data.get('qualifiedQuantityTon') ?? '').trim();
-    const operator = String(data.get('operatorName') ?? '').trim();
-    if (!actualDate2 || !quantity) {
-      setMessage({ok: false, message: '请填写日期与合格产量。'});
-      return;
-    }
-    setBusy(true); setMessage(null);
-    try {
-      let warning: string | undefined;
-      if (rodWorkshop) {
-        const result = await postProduction(`/api/v1/production/tasks/${task.taskId}/rod-outputs`, {
-          requestId: newRequestId(), operatorName: operator || '系统管理员',
-          actualDate: actualDate2, qualifiedQuantityTon: quantity, expectedVersion: task.version,
-        }) as {overPlanWarning?: string} | undefined;
-        warning = result?.overPlanWarning;
-      } else {
-        const result = await postProduction('/api/v1/production/wire-outputs', {
-          requestId: newRequestId(), operatorName: operator || '系统管理员',
-          taskIds: [task.taskId],
-          expectedVersions: {tasks: [{id: task.taskId, version: task.version}]},
-          materialId: task.materialId, actualDate: actualDate2,
-          qualifiedQuantityTon: quantity, allocations: [],
-        }) as {overPlanWarning?: string} | undefined;
-        warning = result?.overPlanWarning;
-      }
-      setMessage({ok: true, message: warning
-        ? `已新增一条称重记录，与之前的累加。${warning}`
-        : '已新增一条称重记录，与之前的累加（不是覆盖原记录）。'});
-      onDone();
-    } catch (error) {
-      setMessage(errorFeedback(error));
-    } finally {
-      setBusy(false);
-    }
-  }}>
-    <div className="ops-form-row" style={{alignItems: 'flex-end'}}>
-      <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-        <span>任务</span>
-        <input disabled value={`第 ${task.sequenceNo} 号 · 计划 ${task.plannedQualifiedTon ?? '—'} 吨`
-          + (task.actualQualifiedTon != null ? ` · 累计已称 ${task.actualQualifiedTon} 吨` : '')}
-          style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px',
-            minWidth: 220, background: '#f4f6f1'}}/>
-      </label>
-      <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-        <span>发生日期</span>
-        <input name="actualDate" type="date" required defaultValue={actualDate} max={today()}
-          style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-      </label>
-      <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-        <span>本次新增合格产量（吨）</span>
-        <input name="qualifiedQuantityTon" required placeholder="如 6.300"
-          style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-      </label>
-      <label className="select-field" style={{flexDirection: 'column', alignItems: 'flex-start', gap: 4}}>
-        <span>经办人</span>
-        <input name="operatorName" placeholder="默认系统管理员"
-          style={{height: 36, border: '1px solid #e1e7dc', borderRadius: 5, padding: '0 11px'}}/>
-      </label>
-      <button type="submit" className="button button-primary" disabled={busy}
-        style={{height: 36}}>{busy ? '提交中…' : '登记称重'}</button>
-      {message && <SaveFeedback feedback={message}/>}
-    </div>
-  </form>;
 }
 
 /** 当天确实没有产出时的整日零产出确认（解除核对阻塞）。 */

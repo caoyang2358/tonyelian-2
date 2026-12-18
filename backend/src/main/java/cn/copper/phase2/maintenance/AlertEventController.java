@@ -112,6 +112,9 @@ public class AlertEventController {
         } catch (NumberFormatException error) {
             throw new InvalidRequestException("parameterId", "参数编号必须是整数。");
         }
+        if (id <= 0) {
+            throw new InvalidRequestException("parameterId", "参数编号必须大于 0。");
+        }
         AlertEventAutoTriggerService.Verdict verdict =
                 autoTrigger.evaluate(id, value, AlertEventAutoTriggerService.now());
         Map<String, Object> result = new LinkedHashMap<>();

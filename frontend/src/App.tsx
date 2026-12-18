@@ -95,7 +95,7 @@ export default function App() {
           {page === 'equipment' ? <EquipmentPage initialEquipmentId={equipmentTarget} overview={overview.data} onStatsRefresh={overview.reload} /> :
             page === 'network' ? <NetworkPage openEquipment={openEquipment}/> :
             page === 'operations' ? <MaintenancePage/> :
-            page === 'production' ? <ProductionPage target={recordsTarget} taskTarget={taskTarget} onConsumeTarget={() => {setRecordsTarget(null); setTaskTarget(null);}}/> :
+            page === 'production' ? <ProductionPage target={recordsTarget} taskTarget={taskTarget} onConsumeTarget={() => {setRecordsTarget(null); setTaskTarget(null);}} onOpenPlanning={() => navigate('planning')}/> :
             page === 'statistics' ? <EnergyStatisticsPage item={{...active, id: page}} back={backToEquipment} onOpenRecords={openRecords}/> :
             page === 'planning' ? <PlanningPage item={{...active, id: page}} onOpenTask={task => {
               setTaskTarget({taskId: task.taskId, plannedDate: task.productionDate, workshopId: task.workshopId});

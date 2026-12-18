@@ -161,6 +161,25 @@ class RepairOrderWriteApiTest {
     }
 
     @Test
+    void creatingOrderForSourceWithOpenOrderIsRejectedAsDuplicate() throws Exception {
+        when(repository.findInspectionSource(5L)).thenReturn(new InspectionSource(
+                "5", "3", "1#结晶牵引机", NOW, "李四", "检查结晶轮", "ABNORMAL", "速度波动", 2));
+        when(repository.findOpenOrderNoBySource("INSPECTION", 5L)).thenReturn("RO-20261112-000007");
+
+        mvc.perform(post("/api/v1/repair-orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"requestId":"%s","operatorName":"张三","sourceType":"INSPECTION","sourceId":"5",
+                                 "description":"速度波动"}
+                                """.formatted(REQUEST_ID)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SOURCE_ALREADY_REPAIRING"))
+                .andExpect(jsonPath("$.data.openOrderNo").value("RO-20261112-000007"));
+
+        verify(repository, never()).insertOrder(any(), anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void manualCreateWithoutEquipmentIsRejected() throws Exception {
         mvc.perform(post("/api/v1/repair-orders")
                         .contentType(MediaType.APPLICATION_JSON)

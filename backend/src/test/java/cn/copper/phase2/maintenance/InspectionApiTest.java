@@ -124,6 +124,16 @@ class InspectionApiTest {
     }
 
     @Test
+    void rejectsOverflowingInspectionIdAsValidationErrorInsteadOfServerError() throws Exception {
+        mvc.perform(get("/api/v1/inspections/99999999999999999999"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.data.fieldErrors[0].field").value("inspectionId"));
+
+        verifyNoInteractions(repository);
+    }
+
+    @Test
     void rejectsInvertedTimeRange() throws Exception {
         mvc.perform(get("/api/v1/inspections")
                         .param("from", "2026-11-04T00:00:00+08:00")
