@@ -28,7 +28,7 @@ export interface TechnicalParameter {
   value: string | boolean | null; unitLabel: string | null;
 }
 export interface EquipmentProfile {
-  typeCode: string | null; model: string | null; processId: string | null;
+  typeCode: string | null; model: string | null;
   installationLocation: string | null; manufacturer: string | null;
   factorySerialNo: string | null; purchasedOn: string | null;
   commissionedOn: string | null; expectedLifeYears: number | null;
@@ -199,7 +199,6 @@ export function mapEquipmentProfile(value: unknown): EquipmentProfile {
   if (!Array.isArray(list)) throw new ApiError('技术参数不是数组。', 'INVALID_RESPONSE');
   return {
     typeCode: optional(p.typeCode, '设备类型'), model: optional(p.model, '型号'),
-    processId: p.processId == null || p.processId === '' ? null : id(p.processId, '工序ID'),
     installationLocation: optional(p.installationLocation, '安装位置'),
     manufacturer: optional(p.manufacturer, '制造厂家'), factorySerialNo: optional(p.factorySerialNo, '出厂编号'),
     purchasedOn: optional(p.purchasedOn, '购置日期'), commissionedOn: optional(p.commissionedOn, '投用日期'),
@@ -414,6 +413,11 @@ export function mapContractDetail(value: unknown): ContractDetail {
 }
 
 export interface EquipmentDeleteResult { id: string; deleted: boolean }
+export function mapAttachmentDeleteResult(value: unknown): {attachmentId: string; deleted: boolean} {
+  const data = record(value, '附件删除结果');
+  if (!boolean(data.deleted, '删除结果')) throw new ApiError('服务未确认删除成功，请刷新后重试。', 'INVALID_RESPONSE');
+  return {attachmentId: id(data.attachmentId, '附件ID'), deleted: true};
+}
 export function mapDeleteResult(value: unknown): EquipmentDeleteResult {
   const data = record(value, '删除结果');
   const deleted = boolean(data.deleted, '删除结果');
@@ -428,6 +432,31 @@ export function mapSensorDeleteResult(value: unknown): SensorDeleteResult {
   const deleted = boolean(data.deleted, '删除结果');
   if (!deleted) throw new ApiError('服务未确认删除成功，请刷新后重试。', 'INVALID_RESPONSE');
   return {sensorId: id(data.sensorId, '测点ID'), deleted};
+}
+
+export interface ParameterDeletionCheck {
+  parameterId: string; sensorId: string; parameterCode: string; name: string;
+  version: number; allowed: boolean; blockers: DeletionBlocker[];
+}
+
+export function mapParameterDeletionCheck(value: unknown): ParameterDeletionCheck {
+  const data = record(value, '参数删除检查');
+  if (!Array.isArray(data.blockers)) throw new ApiError('参数删除检查缺少关联说明。', 'INVALID_RESPONSE');
+  return {
+    parameterId: id(data.parameterId, '参数ID'), sensorId: id(data.sensorId, '测点ID'),
+    parameterCode: str(data.parameterCode, '参数编码'), name: str(data.name, '参数名称'),
+    version: integer(data.version, '配置版本'), allowed: boolean(data.allowed, '允许删除'),
+    blockers: data.blockers.map(value => {
+      const blocker = record(value, '关联说明');
+      return {type: str(blocker.type, '关联类型'), count: integer(blocker.count, '关联数量'), message: str(blocker.message, '关联说明')};
+    }),
+  };
+}
+
+export function mapParameterDeleteResult(value: unknown): {parameterId: string; sensorId: string; deleted: boolean} {
+  const data = record(value, '参数删除结果');
+  if (data.deleted !== true) throw new ApiError('服务未确认参数删除成功。', 'INVALID_RESPONSE');
+  return {parameterId: id(data.parameterId, '参数ID'), sensorId: id(data.sensorId, '测点ID'), deleted: true};
 }
 
 interface RequestOptions { signal?: AbortSignal; method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown }
@@ -662,7 +691,7 @@ export interface SensorSummary {
 export interface SensorParameterSummary {
   parameterId: string; parameterCode: string; name: string; dataType: string;
   unitCode: string | null; decimalPlaces: number; samplingIntervalSeconds: number | null;
-  processId: string | null; enabled: boolean;
+  enabled: boolean;
   ruleVersionId: string | null; ruleConfigured: boolean;
   /** 当前生效规则全文与配置版本：参数页签据此直接打开修改弹层，不必再查一次。 */
   rule: SensorRuleSnapshot | null; version: number;
@@ -697,14 +726,14 @@ export interface SensorDetail extends SensorSummary {
 export interface SensorParameterEditable {
   parameterId: string; parameterCode: string; name: string; dataType: string;
   unitCode: string | null; decimalPlaces: number; samplingIntervalSeconds: number | null;
-  processId: string | null; enabled: boolean;
+  enabled: boolean;
   rule: SensorRuleSnapshot | null; version: number;
 }
 
 export interface SensorParameterDetail {
   parameterId: string; sensorId: string; parameterCode: string; name: string; dataType: string;
   unitCode: string | null; decimalPlaces: number; samplingIntervalSeconds: number | null;
-  processId: string | null; enabled: boolean;
+  enabled: boolean;
   rule: SensorRuleSnapshot | null; ruleVersionId: string | null; version: number;
 }
 
@@ -717,7 +746,7 @@ export interface SensorParameterDetail {
 export interface SensorParameterFormValues {
   parameterCode: string; name: string; dataType: string;
   unitCode: string | null; decimalPlaces: number | null;
-  samplingIntervalSeconds: number | null; processId: string | null;
+  samplingIntervalSeconds: number | null;
   enabled: boolean; rule: SensorRuleSnapshot | null; reason?: string | null;
 }
 
@@ -725,13 +754,13 @@ export interface SensorParameterFormValues {
  * 参数配置更新（S1-P08）的可写字段。
  *
  * 不含 parameterCode 与 dataType：前者是采集映射的连接键，后者决定读数怎么解析，
- * 都不属于"配置"。也不允许 rule 为 null——规则快照只能追加，允许传 null 会让页面
- * 读回一份实际已不生效的旧规则；不想要规则时把 rule.enabled 设为 false。
+ * 都不属于"配置"。rule 为 null 表示只更新基础配置，保留当前规则。
+ * 停用告警时提交 rule.enabled=false 的规则快照。
  */
 export interface SensorParameterConfigValues {
   name: string; unitCode: string | null; decimalPlaces: number | null;
-  samplingIntervalSeconds: number | null; processId: string | null;
-  enabled: boolean; rule: SensorRuleSnapshot; reason?: string | null;
+  samplingIntervalSeconds: number | null;
+  enabled: boolean; rule: SensorRuleSnapshot | null; reason?: string | null;
 }
 
 /**
@@ -746,8 +775,8 @@ export interface SensorParameterConfigResult {
   parameterId: string; sensorId: string; parameterCode: string;
   name: string; dataType: string; unitCode: string | null;
   decimalPlaces: number; samplingIntervalSeconds: number | null;
-  processId: string | null; enabled: boolean;
-  rule: SensorRuleSnapshot; version: number;
+  enabled: boolean;
+  rule: SensorRuleSnapshot | null; version: number;
   previousRuleVersionId: string | null; ruleVersionId: string | null;
   affectedEventIds: string[]; effectNote: string;
 }
@@ -834,7 +863,6 @@ function mapParameterSummary(value: unknown): SensorParameterSummary {
     unitCode: optional(row.unitCode, '单位'),
     decimalPlaces: integer(row.decimalPlaces, '小数位'),
     samplingIntervalSeconds: count(row.samplingIntervalSeconds, '采样周期'),
-    processId: row.processId == null ? null : id(row.processId, '工序ID'),
     enabled: boolean(row.enabled, '启用状态'),
     ruleVersionId: row.ruleVersionId == null ? null : id(row.ruleVersionId, '规则版本ID'),
     ruleConfigured: boolean(row.ruleConfigured, '规则是否启用'),
@@ -909,7 +937,6 @@ export function mapParameterDetail(value: unknown): SensorParameterDetail {
     unitCode: optional(row.unitCode, '单位'),
     decimalPlaces: integer(row.decimalPlaces, '小数位'),
     samplingIntervalSeconds: count(row.samplingIntervalSeconds, '采样周期'),
-    processId: row.processId == null ? null : id(row.processId, '工序ID'),
     enabled: boolean(row.enabled, '启用状态'),
     rule: row.rule == null ? null : mapRuleSnapshot(row.rule),
     ruleVersionId: row.ruleVersionId == null ? null : id(row.ruleVersionId, '规则版本ID'),
@@ -931,9 +958,8 @@ export function mapParameterConfigResult(value: unknown): SensorParameterConfigR
     unitCode: optional(row.unitCode, '单位'),
     decimalPlaces: integer(row.decimalPlaces, '小数位'),
     samplingIntervalSeconds: count(row.samplingIntervalSeconds, '采样周期'),
-    processId: row.processId == null ? null : id(row.processId, '工序ID'),
     enabled: boolean(row.enabled, '启用状态'),
-    rule: mapRuleSnapshot(row.rule),
+    rule: row.rule == null ? null : mapRuleSnapshot(row.rule),
     version: integer(row.version, '配置版本'),
     previousRuleVersionId: row.previousRuleVersionId == null
       ? null : id(row.previousRuleVersionId, '上一版规则ID'),
@@ -2795,6 +2821,9 @@ export const api = {
   },
   attachmentDetail: (attachmentId: string, signal?: AbortSignal) =>
     requestApi(`/api/v1/attachments/${encodeURIComponent(attachmentId)}`, mapAttachmentDetail, {signal}),
+  deleteAttachment: (attachmentId: string, meta: {requestId: string; operatorName: string; expectedVersion: number; reason: string}) =>
+    requestApi(`/api/v1/attachments/${encodeURIComponent(attachmentId)}`, mapAttachmentDeleteResult,
+      {method: 'DELETE', body: {...meta, confirmed: true}}),
   /** F04 的受控地址。download=true 时后端返回附件下载头，否则按类型内联查看。 */
   attachmentUrl: (attachmentId: string, download = false) =>
     `/api/v1/attachments/${encodeURIComponent(attachmentId)}/content${download ? '?download=true' : ''}`,
@@ -2861,6 +2890,12 @@ export const api = {
   deleteSensor: (sensorId: string,
                  meta: {requestId: string; operatorName: string; expectedVersion: number; reason: string}) =>
     requestApi(`/api/v1/sensors/${encodeURIComponent(sensorId)}`, mapSensorDeleteResult,
+      {method: 'DELETE', body: {...meta, confirmed: true}}),
+  parameterDeletionCheck: (parameterId: string, signal?: AbortSignal) =>
+    requestApi(`/api/v1/sensor-parameters/${encodeURIComponent(parameterId)}/deletion-check`, mapParameterDeletionCheck, {signal}),
+  deleteSensorParameter: (parameterId: string,
+      meta: {requestId: string; operatorName: string; expectedVersion: number; reason: string}) =>
+    requestApi(`/api/v1/sensor-parameters/${encodeURIComponent(parameterId)}`, mapParameterDeleteResult,
       {method: 'DELETE', body: {...meta, confirmed: true}}),
   /** S1-P09 最新读数；没有采集记录时返回缺值状态，不是 404。 */
   sensorLatest: (parameterId: string, signal?: AbortSignal) =>

@@ -1,5 +1,31 @@
 # 统一脚本
 
+## 附件格式验收
+
+本地服务启动后运行 `node scripts/verify-attachment-formats.mjs`（需可用的 Playwright；可通过 `PLAYWRIGHT_MODULE` 指定其 `index.mjs` 路径，通过 `CHROME_PATH` 指定 Chrome）。脚本使用 `scripts/fixtures/attachments` 内的真实格式样本，逐一验证维保合同、设备配图、设备手册、文档资料的页面上传、替换和下载字节一致性，并验证 MIME 别名、空文件、超限及不支持格式。
+
+报告与截图保存在 `.local/verify/attachment-formats/`。验收会创建带唯一操作人标识的测试附件，完成后运行 `python scripts/cleanup_attachment_format_verification.py --apply` 清理本次测试记录与文件；不加 `--apply` 只预览。清理会核对报告、操作人、请求编号及附件归属，仅适用于本机 `copper_phase2_dev`。请先完成清理再再次运行验收，避免覆盖上一轮报告。
+
+## 启动与通用脚本
+
+测点与参数层级、独立参数删除验收：`node scripts/verify-sensor-parameter-hierarchy.mjs` 使用 `PLAYWRIGHT_MODULE` 和 `CHROME_PATH` 指定本机浏览器依赖，检查桌面/窄屏操作归属、取消与焦点返回、真实删除、规则多版本清理、幂等、原始历史及软删除历史保护、监测快照与事件保护、停用引导、并发版本冲突。仅使用临时设备与测点，结束后清理测试业务数据并保留审计。报告位于 `.local/verify/sensor-parameter-hierarchy/`。新后端在临时端口时可设 `SENSOR_HIERARCHY_API_BASE=http://127.0.0.1:18281/api/v1`，页面 API 同步转发到该端口。
+
+能源演示数据：托管 `Start-Dev.ps1` 自动执行 `database/dev/003_demo_energy_meters.sql`，为两个演示车间补齐电、水、煤气总表；后端从 **2026-01-01 00:00** 连续生成到当前整点的模拟累计表码，走现有读数差统计。没有产出的日子用量为 0，2025-12-31 仍可提示缺读数，缺价提醒保留。元数据和读数同步均可重复执行，不新增价格或生产记录，不覆盖真实/手工读数。`-ExternalDatabase` 不灌入演示元数据且关闭模拟。详细手动启用方式见根 README。
+
+只读验收：`powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Demo-Energy.ps1`，核对元旦已有读数、2026-10-10 三类能源为零、2025-12-31 仍缺读数。默认适用于未在 10 月 10 日补录产量的演示库；若该日已有生产，可用 `-NonProductionDate yyyy-MM-dd` 选择其他停产日。
+
+参数与告警规则独立维护验收：`node scripts/verify-parameter-edit-dialog.mjs` 使用同上的 Playwright 配置和本机开发库，验证基础表单不再混入告警项、未配规则时可修改基本信息、独立规则启停及版本、即时告警、持续异常到时后触发与恢复、精度和历史范围保留、窄屏操作入口。临时档案经 API 清理；脚本产生的测试事件仅在核对临时测点身份后定向清除，报告位于 `.local/verify/parameter-edit-dialog/`。
+
+新增测点与参数文案验收：`node scripts/verify-sensor-form-copy.mjs` 使用同上的 Playwright 配置，以临时设备/测点验证桌面与窄屏文案、真实新增、编码唯一性、可空采样周期、无工序归属字段、未配规则及停用判定，结束后经 API 清理临时档案，审计保留。报告与截图位于 `.local/verify/sensor-form-copy/`。只验收表单与新增接口时可设 `SENSOR_FORM_UI_ONLY=true`；报告会明确记录跳过了启停用的运行时验收。
+
+设备管理自动刷新：`node scripts/verify-equipment-auto-refresh-ui.mjs` 使用同上的 Playwright 配置，以 GET 响应模拟外部更改，验证所有页签与统计的后台更新、删除条件自动变化、读取失败/超时自动恢复、慢请求合并、后台暂停及编辑草稿/筛选/分页保留。脚本拦截并拒绝所有写请求，不修改真实设备；报告与截图位于 `.local/verify/equipment-auto-refresh/`。删除弹窗及设备列表的手动刷新入口已移除，页面每 10 秒自动同步，本页操作成功立即同步。
+
+设备删除限制与清理闭环：`python scripts/verify_equipment_deletion_flow.py` 核对真实数据库外键覆盖，并用临时设备验证十类阻塞、各类关联处理、多版测点规则清理、抄表历史保护和最终设备删除。`node scripts/verify-equipment-deletion-ui.mjs` 验证页面即时复查、关联入口、失败禁用、并发新增关联拦截及最终删除，Playwright 配置同上。报告与截图位于 `.local/verify/equipment-deletion/`，临时设备与现有设备隔离，测试审计保留。界面验收中的供应商与合同在解绑后按业务规则继续保留，完成验收可用 `python scripts/cleanup_equipment_deletion_fixtures.py --apply` 仅清理这些有创建留痕、名称匹配且无设备关联的临时档案；不加 `--apply` 仅预览。
+
+设备附件删除验收：`python scripts/verify_attachment_delete.py` 在本机 `copper_phase2_dev` 创建临时配图、手册和文档，验证真实删除、磁盘清理、404、幂等、版本校验、知识关联及正文引用保护；测试数据自动清理。`node scripts/verify-attachment-delete-ui.mjs` 使用同上的 Playwright 配置，创建一个临时图片并通过页面确认删除，验证取消、窄屏、重复点击、失败提示及列表刷新。报告和截图保存于 `.local/verify/attachment-delete/`，界面测试保留其操作审计记录。
+
+供应商解除关联及合同移出设备的弹窗验收：运行 `node scripts/verify-relationship-dialogs.mjs`，Playwright 与 Chrome 路径配置同上。脚本拦截写入请求，验证桌面/窄屏布局、取消与 Esc、焦点管理、失败重试、处理状态、防重复提交及保留其他设备关联，**不修改真实关联**。截图及报告位于 `.local/verify/relationship-dialogs/`。
+
 在 phase2 根目录打开 PowerShell，运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Start-Dev.ps1`。
 
 | 脚本 | 用途 |

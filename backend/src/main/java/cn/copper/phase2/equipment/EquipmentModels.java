@@ -73,7 +73,7 @@ public final class EquipmentModels {
                                   List<String> missingFields, Deletion deletion) {}
 
     /** 二期扩展档案。字段顺序与《首批接口约定》5.1 一致。 */
-    public record EquipmentProfile(String typeCode, String model, String processId,
+    public record EquipmentProfile(String typeCode, String model,
                                    String installationLocation, String manufacturer,
                                    String factorySerialNo, LocalDate purchasedOn,
                                    LocalDate commissionedOn, Integer expectedLifeYears,

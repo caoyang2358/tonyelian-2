@@ -1,0 +1,2 @@
+Attachment upload verification
+设备附件上传验证

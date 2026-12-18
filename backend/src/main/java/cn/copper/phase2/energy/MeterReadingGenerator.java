@@ -50,8 +50,8 @@ public class MeterReadingGenerator {
 
     private static final Logger LOG = LoggerFactory.getLogger(MeterReadingGenerator.class);
     private static final String SOURCE = "SIMULATED";
-    /** 没有配置起点时的缺省模拟起点，与其他演示数据的 2026-11-01 口径一致。 */
-    private static final LocalDateTime DEFAULT_SIM_START = LocalDateTime.of(2026, 11, 1, 0, 0);
+    /** 演示读数从年初开始；更早的日期仍按真实缺数处理。 */
+    private static final LocalDateTime DEFAULT_SIM_START = LocalDateTime.of(2026, 1, 1, 0, 0);
 
     /**
      * 三班负荷曲线（千分位）。夜班低、白班两个高峰；水与煤气平得多，
@@ -140,7 +140,7 @@ public class MeterReadingGenerator {
      * 按生产记录重算从模拟起点到当前整点的累计表码，只写有变化或新增的行。
      *
      * <p>每次同步都重算全区间而不是只在末尾追加：生产记录事后补录或更正时，已生成的
-     * 表码必须一起回改，否则错误用量会永久留在历史里。读数总量是六块表、几千行，
+     * 表码必须一起回改，否则错误用量会永久留在历史里。读数总量是六块表、每年约五万行，
      * 全量比对的开销可以忽略。</p>
      */
     void sync() {

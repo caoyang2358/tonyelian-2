@@ -7,7 +7,7 @@
   3. 正常删除：返回 {sensorId,deleted:true}，测点与参数一并消失，列表不再返回
   4. 幂等：同 requestId 同内容重放仍返回成功；同 requestId 改内容返回 409
   5. 采集记录阻塞：ods_sensor_data 有行时 409 COLLECTION_DATA，清理后可以删
-  6. 规则历史阻塞：参数规则改过（多于 1 版）时 409 PARAMETER_HISTORY
+  6. 多版规则清理：没有业务历史时，规则修改不阻止删除，配置快照保留在审计中
 
 1—4 只用标准库；5、6 需要本机 MySQL 客户端造数据，找不到时自动跳过并明确提示。
 
@@ -104,7 +104,7 @@ def equipment_id():
     return str(items[0]["id"])
 
 
-# 本轮造出来的测点编码：改过规则的测点按 P05 约定不允许删除，清理只能按编码回落 SQL。
+# 本轮造出来的临时测点编码，用于验收后清理。
 CREATED_CODES = []
 
 
@@ -127,7 +127,7 @@ def quote_codes(codes):
 def purge_test_sensors(codes):
     """按编码直接清表。
 
-    改过规则的测点带 PARAMETER_HISTORY 阻塞，接口不给删；收尾只能绕过接口，
+    正常先通过接口清理；接口验收中断时，按本轮临时编码进行兜底清理，
     顺序与 ui-check-parameter-edit.mjs 保持一致：事件 → 规则版本 → 画像 → 变更日志 → 参数 → 测点。
     """
     quoted = quote_codes(codes)
@@ -161,10 +161,10 @@ def create_parameter(sensor_id, code, with_rule=False):
         "requestId": str(uuid.uuid4()), "operatorName": "验收脚本", "reason": None,
         "parameterCode": code, "name": "验收参数", "dataType": "DECIMAL",
         "unitCode": None, "decimalPlaces": 2, "samplingIntervalSeconds": 60,
-        "processId": None, "enabled": True, "rule": None,
+        "enabled": True, "rule": None,
     }
     if with_rule:
-        # 带首版规则：单版规则不阻塞删除，要靠再改一次才会变成历史。
+        # 带首版规则；多版配置也可在没有业务历史时清理。
         body["unitCode"] = "Pa"
         body["rule"] = {
             "normalLower": "0.5", "normalUpper": "1.5", "alarmLower": "0.1", "alarmUpper": "2.0",
@@ -292,9 +292,9 @@ def main():
             check("清掉采集记录后可以删除", status == 200, "%s %s" % (status, payload))
             created.remove(str(blocked["sensorId"]))
 
-    print("== 6. 规则历史阻塞 ==")
+    print("== 6. 无业务历史的多版规则可清理 ==")
     if not sql_available():
-        skip("规则历史阻塞", "找不到 MySQL 客户端")
+        skip("多版规则清理", "找不到 MySQL 客户端")
     else:
         edited = create_sensor(equipment, "AUTOTEST-RULE-%d" % stamp)
         created.append(str(edited["sensorId"]))
@@ -311,13 +311,13 @@ def main():
             "         '验收脚本', '现场调整阈值');"
             % (parameter["parameterId"], first or "NULL"))
         if second is None:
-            skip("规则历史阻塞", "插入第二版规则失败")
+            skip("多版规则清理", "插入第二版规则失败")
         else:
             status, payload = call("DELETE", "/sensors/%s" % edited["sensorId"],
                                    delete_body(str(uuid.uuid4()), 1))
-            check("规则改过时删除返回 409", status == 409, "%s %s" % (status, payload))
-            types = [item.get("type") for item in blockers_of(payload)]
-            check("阻塞类型为 PARAMETER_HISTORY", "PARAMETER_HISTORY" in types, types)
+            check("无业务历史时多版规则允许删除", status == 200, "%s %s" % (status, payload))
+            remaining = sql("SELECT COUNT(*) FROM p2_alert_rule_version WHERE parameter_id = %s;" % parameter["parameterId"])
+            check("未被业务引用的规则版本随测点清理", (remaining or '').strip() == '0', remaining)
 
     print("== 7. 清理 ==")
     for sensor_id in created:

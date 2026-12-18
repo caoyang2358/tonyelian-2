@@ -95,9 +95,6 @@ public class EquipmentValidator {
         if (profile.expectedLifeYears() != null && profile.expectedLifeYears() <= 0) {
             errors.put("profile.expectedLifeYears", "预计年限必须是正整数或 null。");
         }
-        if (profile.processId() != null && profile.processId().isBlank()) {
-            errors.put("profile.processId", "工序 ID 不能是空字符串，未知请传 null。");
-        }
         // 投用日期只能是过去或今天。写在未来等于宣告「设备尚未投用」：寿命按投用日+年限推算，
         // 期限与质保天数都会跟着失真，而页面上看不出这是录入笔误。
         // 质保到期日本来就可以在未来，购置日期不在本规则内，故不在此一并限制。

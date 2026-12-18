@@ -21,7 +21,7 @@ import static org.mockito.Mockito.*;
 
 class EquipmentServiceTest {
     private static EquipmentProfile emptyProfile() {
-        return new EquipmentProfile(null, null, null, null, null, null,
+        return new EquipmentProfile(null, null, null, null, null,
                 null, null, null, null, null, List.of());
     }
 
@@ -77,7 +77,7 @@ class EquipmentServiceTest {
 
     @Test
     void completedProfileHasNoMissingFields() {
-        EquipmentProfile profile = new EquipmentProfile("MELTING_FURNACE", "MF-120", null,
+        EquipmentProfile profile = new EquipmentProfile("MELTING_FURNACE", "MF-120",
                 "1号厂房东侧", "某铜业设备厂", "SN-2020-001",
                 LocalDate.of(2020, 3, 1), LocalDate.of(2020, 4, 1), 15,
                 LocalDate.of(2027, 3, 31), "IN_USE", List.of());
@@ -113,7 +113,7 @@ class EquipmentServiceTest {
     void detailCarriesWarrantyRemainingDaysWithWarrantyLeadDays() {
         LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
         EquipmentRepository repository = mock(EquipmentRepository.class);
-        EquipmentProfile expiring = new EquipmentProfile("MELTING_FURNACE", null, null,
+        EquipmentProfile expiring = new EquipmentProfile("MELTING_FURNACE", null,
                 null, null, null, null, null, 15,
                 today.plusDays(10), "IN_USE", List.of());
         when(repository.findDetail(1L)).thenReturn(Optional.of(smeltingFurnace(expiring, 3L)));
@@ -129,7 +129,7 @@ class EquipmentServiceTest {
     void detailMarksExpiredWarrantyAsExpired() {
         LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
         EquipmentRepository repository = mock(EquipmentRepository.class);
-        EquipmentProfile expired = new EquipmentProfile("MELTING_FURNACE", null, null,
+        EquipmentProfile expired = new EquipmentProfile("MELTING_FURNACE", null,
                 null, null, null, null, null, 15,
                 today.minusDays(5), "IN_USE", List.of());
         when(repository.findDetail(1L)).thenReturn(Optional.of(smeltingFurnace(expired, 3L)));

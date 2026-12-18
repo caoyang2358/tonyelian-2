@@ -10,8 +10,7 @@ import './equipment.css';
  * <ul>
  *   <li>编码在新建后可改，但只要该测点已有原始采集记录，输入框就锁死并说明原因——
  *       原始表按 {@code sensor_code} 关联，改编码等于把历史数据剪断。</li>
- *   <li>停用做成勾选框而不是删除按钮：契约没有删除接口，停用是唯一安全的退出方式，
- *       历史数据、事件与工单都保留。</li>
+ *   <li>启停用与误建删除分开操作：停用保留历史数据、事件与工单。</li>
  * </ul>
  *
  * <p>不提供"采集来源"字段：来源由现场对接产生，页面填一个值会让"待配置"变成假象。</p>
@@ -102,7 +101,7 @@ export function SensorFormDialog({sensor, equipmentId, onClose, onSaved}: {
         <h2>{editing ? '修改测点' : '新增测点'}</h2>
         <p>{editing
           ? `测点 ID ${sensor.sensorId} · 版本 ${sensor.version}`
-          : '保存后状态为「待配置」，补充参数与数据源后即可启用。'}</p>
+          : '保存后可添加监测参数；接入采集来源后查看读数。'}</p>
       </div>
 
       <div className="eq-dialog-body">
@@ -111,7 +110,7 @@ export function SensorFormDialog({sensor, equipmentId, onClose, onSaved}: {
             <span>测点编码<em>*</em></span>
             <input value={draft.sensorCode} maxLength={128} autoFocus disabled={codeLocked}
                    onChange={event => setDraft({...draft, sensorCode: event.target.value})}
-                   placeholder="如 TEMP-011" />
+                   placeholder="如 TEMP-011（编码不可重复）" />
           </label>
           <label className="eq-form-field">
             <span>测点名称<em>*</em></span>
@@ -129,7 +128,7 @@ export function SensorFormDialog({sensor, equipmentId, onClose, onSaved}: {
             <span>测点类型</span>
             <input value={draft.sensorType} maxLength={50}
                    onChange={event => setDraft({...draft, sensorType: event.target.value})}
-                   placeholder="如 温度、压力、速度" />
+                   placeholder="如：温度 / 压力 / 速度" />
           </label>
           <label className="eq-form-field">
             <span>安装位置</span>
@@ -141,17 +140,17 @@ export function SensorFormDialog({sensor, equipmentId, onClose, onSaved}: {
 
         <div className="eq-form-row is-full">
           <label className="eq-form-field">
-            <span>用途</span>
+            <span>监测用途</span>
             <input value={draft.purpose} maxLength={255}
                    onChange={event => setDraft({...draft, purpose: event.target.value})}
-                   placeholder="如：监测炉壳温度，用于异常提醒。不确定可留空。" />
+                   placeholder="如：监测炉壳温度，用于异常提醒" />
           </label>
         </div>
 
         <label className="eq-sensor-switch">
           <input type="checkbox" checked={draft.enabled}
                  onChange={event => setDraft({...draft, enabled: event.target.checked})} />
-          <span>启用（取消勾选即停用，历史数据会保留）</span>
+          <span>启用（取消勾选即停用，历史数据保留）</span>
         </label>
 
         {editing && <div className="eq-form-row is-full">

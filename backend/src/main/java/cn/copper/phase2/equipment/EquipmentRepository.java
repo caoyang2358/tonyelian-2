@@ -113,7 +113,7 @@ public class EquipmentRepository {
     static final String DETAIL_SQL = """
             SELECT e.equipment_id, e.equipment_code, e.equipment_name, e.workshop_id,
                    w.workshop_name, e.responsible_person, e.enabled,
-                   p.type_code, p.model, p.process_id, p.installation_location, p.manufacturer,
+                   p.type_code, p.model, p.installation_location, p.manufacturer,
                    p.factory_serial_no, p.purchased_on, p.commissioned_on, p.expected_life_years,
                    p.warranty_expires_on, p.management_status, p.technical_parameters, p.version
             FROM dim_equipment e
@@ -139,16 +139,16 @@ public class EquipmentRepository {
 
     static final String INSERT_PROFILE_SQL = """
             INSERT INTO p2_equipment_profile
-                (equipment_id, type_code, model, process_id, installation_location, manufacturer,
+                (equipment_id, type_code, model, installation_location, manufacturer,
                  factory_serial_no, purchased_on, commissioned_on, expected_life_years,
                  warranty_expires_on, management_status, technical_parameters, version,
                  created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """;
 
     static final String UPDATE_PROFILE_SQL = """
             UPDATE p2_equipment_profile
-               SET type_code = ?, model = ?, process_id = ?, installation_location = ?,
+               SET type_code = ?, model = ?, installation_location = ?,
                    manufacturer = ?, factory_serial_no = ?, purchased_on = ?, commissioned_on = ?,
                    expected_life_years = ?, warranty_expires_on = ?, management_status = ?,
                    technical_parameters = ?, version = version + 1, updated_at = ?
@@ -157,8 +157,6 @@ public class EquipmentRepository {
 
     static final String WORKSHOP_USABLE_SQL =
             "SELECT COUNT(*) FROM dim_workshop WHERE workshop_id = ? AND enabled = 1";
-    static final String PROCESS_WORKSHOP_SQL =
-            "SELECT workshop_id FROM dim_process WHERE process_id = ? AND enabled = 1";
     /** 与列表末列同一条子查询：最近到期的一份合同结束日，无合同或未填结束日时为空。 */
     static final String MAINTENANCE_DUE_DATE_SQL = """
             SELECT MIN(c.end_date)
@@ -172,11 +170,9 @@ public class EquipmentRepository {
 
     static final RowMapper<EquipmentRow> DETAIL_MAPPER = (rs, row) -> {
         Long version = rs.getObject("version", Long.class);
-        Long processId = rs.getObject("process_id", Long.class);
         EquipmentProfile profile = new EquipmentProfile(
                 rs.getString("type_code"),
                 rs.getString("model"),
-                processId == null ? null : String.valueOf(processId),
                 rs.getString("installation_location"),
                 rs.getString("manufacturer"),
                 rs.getString("factory_serial_no"),
@@ -276,13 +272,6 @@ public class EquipmentRepository {
                 MAINTENANCE_DUE_DATE_SQL, LocalDate.class, equipmentId));
     }
 
-    /** 返回工序所属车间；工序不存在或已停用时为空。 */
-    public Optional<Long> processWorkshop(long processId) {
-        List<Long> rows = jdbc.query(PROCESS_WORKSHOP_SQL,
-                (rs, row) -> rs.getLong("workshop_id"), processId);
-        return rows.stream().findFirst();
-    }
-
     public boolean codeExists(String code) {
         Long count = jdbc.queryForObject(CODE_EXISTS_SQL, Long.class, code);
         return count != null && count > 0;
@@ -323,7 +312,6 @@ public class EquipmentRepository {
                 equipmentId,
                 profile.typeCode(),
                 profile.model(),
-                parseIdOrNull(profile.processId()),
                 profile.installationLocation(),
                 profile.manufacturer(),
                 profile.factorySerialNo(),
@@ -343,7 +331,6 @@ public class EquipmentRepository {
         return jdbc.update(UPDATE_PROFILE_SQL,
                 profile.typeCode(),
                 profile.model(),
-                parseIdOrNull(profile.processId()),
                 profile.installationLocation(),
                 profile.manufacturer(),
                 profile.factorySerialNo(),
@@ -364,13 +351,6 @@ public class EquipmentRepository {
         } catch (JsonProcessingException error) {
             throw new IllegalStateException("技术参数无法序列化。");
         }
-    }
-
-    private static Long parseIdOrNull(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        return Long.parseLong(value.trim());
     }
 
     private static String buildWhere(EquipmentQuery query, List<Object> args) {

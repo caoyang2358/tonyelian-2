@@ -8,6 +8,7 @@ import cn.copper.phase2.sensor.SensorModels.ParameterConfigResult;
 import cn.copper.phase2.sensor.SensorModels.RuleVersionView;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,11 +28,27 @@ import org.springframework.web.bind.annotation.RestController;
 public class SensorParameterController {
     private final SensorService service;
     private final SensorParameterWriteService writeService;
+    private final SensorParameterDeleteService deleteService;
 
     public SensorParameterController(SensorService service,
-                                     SensorParameterWriteService writeService) {
+                                     SensorParameterWriteService writeService,
+                                     SensorParameterDeleteService deleteService) {
         this.service = service;
         this.writeService = writeService;
+        this.deleteService = deleteService;
+    }
+
+    /** S1-P12：参数删除检查；仅报告关联，不清除任何历史。 */
+    @GetMapping("/{parameterId}/deletion-check")
+    public ApiResponse<SensorParameterDeleteService.DeletionCheck> deletionCheck(@PathVariable String parameterId) {
+        return ApiResponse.success(deleteService.check(parameterId));
+    }
+
+    /** S1-P13：删除误建且无历史/业务引用的参数，保留删除审计。 */
+    @DeleteMapping("/{parameterId}")
+    public ApiResponse<SensorParameterDeleteService.DeleteResult> delete(@PathVariable String parameterId,
+                                                                       @RequestBody JsonNode body) {
+        return ApiResponse.success(deleteService.delete(parameterId, body));
     }
 
     /**

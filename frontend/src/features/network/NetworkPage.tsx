@@ -394,7 +394,7 @@ function WorkshopLayout({workshopName, workshopId, equipment, openEquipment}: {
         <p>{sensorView.detail.purpose}</p>
         {sensorView.detail.parameters.map(parameter => {
           const latest = sensorView.readings[parameter.parameterId];
-          return <div key={parameter.parameterId}>{parameter.name} · {latest ? readingText(latest, parameter.decimalPlaces) : '最新值暂不可用'}</div>;
+          return <div key={parameter.parameterId}>参数 {parameter.name}（{parameter.parameterCode}） · {latest ? readingText(latest, parameter.decimalPlaces) : '正在读取最新值…'}</div>;
         })}
       </>}
       {selected.kind === 'SENSOR' && !sensorView.detail && layout.latestBySensorId?.[selected.objectId]?.map(value =>
@@ -496,14 +496,15 @@ function NodeRemovalDialog({node, name, workshopName, equipment, edgeCount, onCl
   </dialog>;
 }
 
-const monitorLabels: Record<string, string> = {ONLINE: '在线', STALE: '数据过期', DISABLED: '已停用', UNKNOWN: '暂无数据'};
+const monitorLabels: Record<string, string> = {ONLINE: '采集正常', STALE: '数据过期', DISABLED: '已停用', UNKNOWN: '尚无读数'};
 
 function readingText(value: Reading, places?: number) {
   const reading = (places === undefined ? value.value : formatReadingValue(value.value, places)) ?? value.valueText;
-  return [reading === null ? '待数据' : reading + ' ' + formatUnit(value.unitCode),
+  return [reading == null ? '尚无读数' : reading + ' ' + formatUnit(value.unitCode),
     value.collectTime && formatReadingTime(value.collectTime),
     value.qualityStatus && formatReadingQuality(value.qualityStatus),
-    limitLabels[value.limitStatus ?? ''] ?? value.limitStatus, monitorLabels[value.monitoringStatus] ?? value.monitoringStatus,
-    value.dataSource === 'DEV_DEMO_METADATA' ? '模拟数据' : value.dataSource]
+    reading == null ? null : limitLabels[value.limitStatus ?? ''] ?? value.limitStatus,
+    reading == null && value.monitoringStatus === 'UNKNOWN' ? null : monitorLabels[value.monitoringStatus] ?? value.monitoringStatus,
+    value.dataSource === 'DEV_DEMO_METADATA' ? '演示测点' : value.dataSource]
     .filter(Boolean).join(' · ');
 }

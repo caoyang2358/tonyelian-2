@@ -110,4 +110,7 @@ if (-not (Test-Path -LiteralPath $seedMarker)) {
     Write-Utf8File $seedMarker (@{ source = 'independent-development-fixture'; importedAt = [datetime]::UtcNow.ToString('o') } | ConvertTo-Json)
     Write-Host 'Imported the development-only phase-one schema snapshot and labeled demo equipment.'
 }
+$energySeed = [System.IO.File]::ReadAllText((Join-Path $ProjectRoot 'database/dev/003_demo_energy_meters.sql'))
+[void](Invoke-MySql $nativeAdminPath $energySeed 'copper_phase2_dev')
+Write-Host 'Demo energy master meters are ready. Backend startup generates cumulative readings from 2026-01-01.'
 Write-Host 'Development MySQL is ready at 127.0.0.1:13307/copper_phase2_dev. Password is stored only in ignored local configuration.'

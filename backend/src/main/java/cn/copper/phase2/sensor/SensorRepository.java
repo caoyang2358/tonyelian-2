@@ -26,6 +26,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -68,7 +69,7 @@ public class SensorRepository {
     static final String PARAMETER_SQL = """
             SELECT dp.parameter_id, dp.parameter_code, dp.parameter_name, dp.data_type,
                    dp.unit_code, dp.decimal_places, dp.sampling_frequency_seconds,
-                   dp.process_id, dp.enabled,
+                   dp.enabled,
                    rv.rule_version_id, rv.enabled AS rule_enabled,
                    rv.normal_lower, rv.normal_upper, rv.alarm_lower, rv.alarm_upper,
                    rv.unit_code AS rule_unit_code, rv.trigger_mode, rv.duration_seconds,
@@ -255,7 +256,6 @@ public class SensorRepository {
                 rs.getInt("decimal_places"),
                 rs.getObject("sampling_frequency_seconds") == null
                         ? null : rs.getInt("sampling_frequency_seconds"),
-                rs.getObject("process_id") == null ? null : String.valueOf(rs.getLong("process_id")),
                 rs.getBoolean("enabled"),
                 ruleVersionId == null ? null : String.valueOf(((Number) ruleVersionId).longValue()),
                 ruleVersionId != null && rs.getBoolean("rule_enabled"),
@@ -616,8 +616,8 @@ public class SensorRepository {
             PreparedStatement statement = connection.prepareStatement("""
                     INSERT INTO dim_sensor_parameter
                         (sensor_id, parameter_code, parameter_name, data_type, unit_code,
-                         decimal_places, sampling_frequency_seconds, enabled, process_id, display_order)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         decimal_places, sampling_frequency_seconds, enabled, display_order)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, Statement.RETURN_GENERATED_KEYS);
             statement.setLong(1, sensorId);
             statement.setString(2, request.parameterCode());
@@ -631,12 +631,7 @@ public class SensorRepository {
                 statement.setInt(7, request.samplingIntervalSeconds());
             }
             statement.setBoolean(8, request.enabled());
-            if (request.processId() == null) {
-                statement.setNull(9, java.sql.Types.BIGINT);
-            } else {
-                statement.setLong(9, request.processId());
-            }
-            statement.setInt(10, displayOrder);
+            statement.setInt(9, displayOrder);
             return statement;
         }, keys);
         Number key = keys.getKey();
@@ -734,7 +729,7 @@ public class SensorRepository {
     public record ParameterRow(long parameterId, long sensorId, String sensorCode,
                                String parameterCode, String name, String dataType,
                                String unitCode, int decimalPlaces, Integer samplingIntervalSeconds,
-                               Long processId, boolean enabled, long version) {
+                               boolean enabled, long version) {
     }
 
     /**
@@ -747,7 +742,7 @@ public class SensorRepository {
         List<ParameterRow> rows = jdbc.query("""
                 SELECT dp.parameter_id, dp.sensor_id, s.sensor_code, dp.parameter_code,
                        dp.parameter_name, dp.data_type, dp.unit_code, dp.decimal_places,
-                       dp.sampling_frequency_seconds, dp.process_id, dp.enabled,
+                       dp.sampling_frequency_seconds, dp.enabled,
                        COALESCE(pp.version, 0) AS parameter_version
                   FROM dim_sensor_parameter dp
                   JOIN dim_sensor s ON s.sensor_id = dp.sensor_id
@@ -765,7 +760,6 @@ public class SensorRepository {
                 rs.getInt("decimal_places"),
                 rs.getObject("sampling_frequency_seconds") == null
                         ? null : rs.getInt("sampling_frequency_seconds"),
-                rs.getObject("process_id") == null ? null : rs.getLong("process_id"),
                 rs.getBoolean("enabled"),
                 rs.getLong("parameter_version")),
                 parameterId);
@@ -811,7 +805,7 @@ public class SensorRepository {
         jdbc.update("""
                 UPDATE dim_sensor_parameter
                    SET parameter_name = ?, unit_code = ?, decimal_places = ?,
-                       sampling_frequency_seconds = ?, process_id = ?, enabled = ?
+                       sampling_frequency_seconds = ?, enabled = ?
                  WHERE parameter_id = ?
                 """, (PreparedStatementSetter) statement -> {
             statement.setString(1, request.name());
@@ -822,13 +816,8 @@ public class SensorRepository {
             } else {
                 statement.setInt(4, request.samplingIntervalSeconds());
             }
-            if (request.processId() == null) {
-                statement.setNull(5, java.sql.Types.BIGINT);
-            } else {
-                statement.setLong(5, request.processId());
-            }
-            statement.setBoolean(6, request.enabled());
-            statement.setLong(7, parameterId);
+            statement.setBoolean(5, request.enabled());
+            statement.setLong(6, parameterId);
         });
     }
 
@@ -846,7 +835,7 @@ public class SensorRepository {
         List<ParameterDetail> rows = jdbc.query("""
                 SELECT dp.parameter_id, dp.sensor_id, dp.parameter_code, dp.parameter_name,
                        dp.data_type, dp.unit_code, dp.decimal_places,
-                       dp.sampling_frequency_seconds, dp.process_id, dp.enabled,
+                       dp.sampling_frequency_seconds, dp.enabled,
                        COALESCE(pp.version, 0) AS parameter_version,
                        rv.rule_version_id, rv.normal_lower, rv.normal_upper,
                        rv.alarm_lower, rv.alarm_upper, rv.unit_code AS rule_unit_code,
@@ -881,7 +870,6 @@ public class SensorRepository {
                     rs.getInt("decimal_places"),
                     rs.getObject("sampling_frequency_seconds") == null
                             ? null : rs.getInt("sampling_frequency_seconds"),
-                    rs.getObject("process_id") == null ? null : String.valueOf(rs.getLong("process_id")),
                     rs.getBoolean("enabled"),
                     rule,
                     ruleVersionId == null ? null : String.valueOf(((Number) ruleVersionId).longValue()),
@@ -893,12 +881,6 @@ public class SensorRepository {
     public boolean unitExists(String unitCode) {
         Long count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM dim_unit WHERE unit_code = ?", Long.class, unitCode);
-        return count != null && count > 0;
-    }
-
-    public boolean processExists(long processId) {
-        Long count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM dim_process WHERE process_id = ?", Long.class, processId);
         return count != null && count > 0;
     }
 
@@ -952,7 +934,8 @@ public class SensorRepository {
         Long count = jdbc.queryForObject("""
                 SELECT (SELECT COUNT(*) FROM dws_energy_hour WHERE sensor_id = ?)
                      + (SELECT COUNT(*) FROM dws_energy_day  WHERE sensor_id = ?)
-                """, Long.class, sensorId, sensorId);
+                     + (SELECT COUNT(*) FROM p2_meter_reading WHERE sensor_id = ?)
+                """, Long.class, sensorId, sensorId, sensorId);
         return count == null ? 0L : count;
     }
 
@@ -967,8 +950,8 @@ public class SensorRepository {
     /**
      * 规则被改过的参数个数。
      *
-     * <p>新建参数时写的第一版规则是"初始配置"，可以随参数一起清理；
-     * 超过一版说明现场调过阈值，那些版本是预警事件的判据，不能跟着测点消失。</p>
+     * <p>只用于配置统计，不作为删除阻塞项。是否需要保留由实际采集与业务引用决定，
+     * 无业务历史时，全部配置版本随测点清理，并将完整快照写入删除留痕。</p>
      */
     public long countParametersWithRuleHistory(long sensorId) {
         Long count = jdbc.queryForObject("""
@@ -991,13 +974,26 @@ public class SensorRepository {
 
     /** 组网布局节点随测点删除：组网接口是整份布局保存，没有单独的节点删除入口。 */
     public int deleteNetworkNodes(long sensorId) {
+        jdbc.update("""
+                DELETE e FROM p2_network_edge e JOIN p2_network_node n
+                  ON n.workshop_id=e.workshop_id AND (e.from_node_id=n.node_id OR e.to_node_id=n.node_id)
+                 WHERE n.sensor_id=?
+                """, sensorId);
         return jdbc.update("DELETE FROM p2_network_node WHERE sensor_id = ?", sensorId);
+    }
+
+    public List<Map<String, Object>> ruleVersionSnapshots(long sensorId) {
+        return jdbc.queryForList("""
+                SELECT rv.* FROM p2_alert_rule_version rv JOIN dim_sensor_parameter p ON p.parameter_id=rv.parameter_id
+                 WHERE p.sensor_id=? ORDER BY rv.parameter_id,rv.rule_version
+                """, sensorId);
     }
 
     public int deleteRuleVersions(long sensorId) {
         return jdbc.update("""
                 DELETE FROM p2_alert_rule_version
                  WHERE parameter_id IN (SELECT parameter_id FROM dim_sensor_parameter WHERE sensor_id = ?)
+                 ORDER BY rule_version DESC
                 """, sensorId);
     }
 

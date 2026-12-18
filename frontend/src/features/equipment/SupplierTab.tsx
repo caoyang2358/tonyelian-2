@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { SupplierDetail, SupplierSummary } from '../../lib/api';
+import {Icon} from '../../components/Icon';
+import {RelationshipConfirmDialog} from './RelationshipConfirmDialog';
+import {useEquipmentResource} from './useEquipmentResource';
 import './equipment.css';
 
 /**
@@ -34,29 +37,23 @@ function text(value: string | null | undefined): string {
   return value == null || value === '' ? '—' : value;
 }
 
-export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; refreshToken: number}) {
-  const [rows, setRows] = useState<SupplierSummary[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export function SupplierTab({equipmentId, equipmentName, equipmentCode, refreshToken, onChanged}: {
+  equipmentId: string; equipmentName: string; equipmentCode: string; refreshToken: number; onChanged?: () => void;
+}) {
+  const [actionError, setActionError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState<SupplierDetail | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [unlinkTarget, setUnlinkTarget] = useState<SupplierSummary | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    api.suppliers({equipmentId, pageSize: 100}, controller.signal)
-      .then(result => { setRows(result.data.items); setError(null); })
-      .catch((failure: unknown) => {
-        if (failure instanceof Error && failure.name === 'AbortError') return;
-        setError(failure instanceof ApiError ? failure.message : '供应商列表读取失败。');
-      })
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, [equipmentId, refreshToken, reloadKey]);
+  const {data: rows, loading, error} = useEquipmentResource(['equipment-suppliers', equipmentId, refreshToken, reloadKey],
+    async signal => (await api.suppliers({equipmentId, pageSize: 100}, signal)).data.items,
+    {identity: ['equipment-suppliers', equipmentId]},
+  );
 
   function openCreate() {
     setEditing(null);
@@ -65,6 +62,7 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
   }
 
   async function openEdit(row: SupplierSummary) {
+    setActionError(null);
     try {
       const result = await api.supplierDetail(row.supplierId);
       const detail = result.data;
@@ -77,7 +75,7 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
       });
       setFormError(null);
     } catch (failure: unknown) {
-      setError(failure instanceof ApiError ? failure.message : '供应商详情读取失败。');
+      setActionError(failure instanceof ApiError ? failure.message : '供应商详情读取失败。');
     }
   }
 
@@ -112,6 +110,7 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
       setDraft(null);
       setEditing(null);
       setReloadKey(key => key + 1);
+      onChanged?.();
     } catch (failure: unknown) {
       if (failure instanceof ApiError && Object.keys(failure.fields).length > 0) {
         setFormError(Object.values(failure.fields)[0]);
@@ -124,25 +123,22 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
   }
 
   async function unbind(row: SupplierSummary) {
-    if (!window.confirm(`确定解除「${row.name}」与本设备的关联吗？供应商资料会保留。`)) return;
-    try {
-      const result = await api.supplierDetail(row.supplierId);
-      const detail = result.data;
-      await api.updateSupplier(row.supplierId, {
-        name: detail.name,
-        contactName: detail.contactName,
-        phone: detail.phone,
-        remark: detail.remark,
-        equipmentIds: detail.equipmentIds.filter(item => item !== equipmentId),
-      }, {
-        requestId: newRequestId(),
-        operatorName: rememberedOperator(),
-        expectedVersion: detail.version,
-      });
-      setReloadKey(key => key + 1);
-    } catch (failure: unknown) {
-      setError(failure instanceof ApiError ? failure.message : '解绑失败，请刷新后重试。');
-    }
+    const result = await api.supplierDetail(row.supplierId);
+    const detail = result.data;
+    await api.updateSupplier(row.supplierId, {
+      name: detail.name,
+      contactName: detail.contactName,
+      phone: detail.phone,
+      remark: detail.remark,
+      equipmentIds: detail.equipmentIds.filter(item => item !== equipmentId),
+    }, {
+      requestId: newRequestId(),
+      operatorName: rememberedOperator(),
+      expectedVersion: detail.version,
+    });
+    setNotice(`已解除「${row.name}」与本设备的关联。`);
+    setReloadKey(key => key + 1);
+    onChanged?.();
   }
 
   const busy = loading && rows === null;
@@ -153,7 +149,9 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
       <button type="button" className="eq-primary-button" onClick={openCreate}>关联供应商</button>
     </div>
 
-    {error && <div className="eq-notice"><span>!</span><div>{error}</div></div>}
+    {notice && <p className="eq-association-feedback" role="status"><Icon name="check" size={16} />{notice}</p>}
+    {error && <div className="eq-notice"><span>!</span><div>{error} 正在自动重试…</div></div>}
+    {actionError && <div className="eq-notice"><span>!</span><div>{actionError}</div></div>}
     {busy && <div className="eq-loading">正在读取供应商…</div>}
 
     {!busy && rows !== null && (rows.length === 0
@@ -168,12 +166,18 @@ export function SupplierTab({equipmentId, refreshToken}: {equipmentId: string; r
             {text(row.contactName)}<br />{text(row.phone)}
           </div>
           <div className="eq-supplier-actions">
-            <button type="button" className="eq-row-link" onClick={() => openEdit(row)}>编辑</button>
-            <button type="button" className="eq-row-link" onClick={() => unbind(row)}>解绑</button>
+            <button type="button" className="eq-relation-action" onClick={() => openEdit(row)}><Icon name="edit" size={14} />编辑</button>
+            <button type="button" className="eq-relation-action is-unlink"
+              onClick={() => { setNotice(null); setUnlinkTarget(row); }}><Icon name="unlink" size={14} />解除关联</button>
           </div>
         </li>)}
       </ul>)}
     <p className="eq-form-hint">供应商资料由设备管理共用；解绑仅取消与本设备的关联，不删除供应商资料。</p>
+
+    {unlinkTarget && <RelationshipConfirmDialog kind="supplier" name={unlinkTarget.name}
+      summary={[unlinkTarget.contactName, unlinkTarget.phone].filter(Boolean).join(' · ')}
+      equipmentName={equipmentName} equipmentCode={equipmentCode}
+      onConfirm={() => unbind(unlinkTarget)} onClose={() => setUnlinkTarget(null)} />}
 
     {draft && <div className="eq-overlay" role="presentation"
                  onMouseDown={event => { if (event.target === event.currentTarget && !saving) setDraft(null); }}>

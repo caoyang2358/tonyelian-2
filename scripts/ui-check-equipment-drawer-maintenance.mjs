@@ -62,20 +62,18 @@ const drawer = await evaluate(`(() => {
 })()`);
 const dueShot = await shot('equipment-drawer-maintenance-due');
 
-// 2) 打开新增设备弹窗，检查工序占位文案
+// 2) 打开新增设备弹窗，检查已移除工序归属字段
 await evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === '新增设备')?.click()`);
 await sleep(900);
 const form = await evaluate(`(() => {
-  const labels = [...document.querySelectorAll('.eq-dialog .eq-form-field')];
+  const labels = [...document.querySelectorAll('.eq-dialog-wrap .eq-form-field')];
   const processField = labels.find(l => l.querySelector('span')?.textContent.trim() === '所属工序');
-  const select = processField?.querySelector('select');
   return {
     workshop: labels.find(l => l.querySelector('span')?.textContent.trim() === '所属车间')?.querySelector('select')?.value,
-    processText: select?.selectedOptions?.[0]?.textContent.trim() ?? null,
-    disabled: select?.disabled ?? null,
+    processFieldAbsent: processField === undefined,
   };
 })()`);
-const formShot = await shot('equipment-form-process-empty');
+const formShot = await shot('equipment-form-without-process');
 
 console.log(JSON.stringify({drawer, form, errors}, null, 2));
 console.log(`截图：${dueShot} / ${formShot}`);

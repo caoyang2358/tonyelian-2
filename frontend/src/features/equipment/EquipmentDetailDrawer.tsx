@@ -1,13 +1,16 @@
 import { EquipmentGlyph } from '../../components/EquipmentGlyph';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
-import type { ChangeLogItem, EquipmentDetail, ReferenceData } from '../../lib/api';
+import type { EquipmentDetail, ReferenceData } from '../../lib/api';
 import { SupplierTab } from './SupplierTab';
 import { ContractTab } from './ContractTab';
 import { AttachmentTab } from './AttachmentTab';
 import { SensorsTab } from './SensorsTab';
 import { FIELD_LABELS, isPlaceholderPerson } from './fieldLabels';
 import { dueClass, dueHint } from './maintenanceDue';
+import { EquipmentDeleteDialog } from './EquipmentDeleteDialog';
+import type { EquipmentTab } from './EquipmentDeleteDialog';
+import {equipmentChanged, useEquipmentResource} from './useEquipmentResource';
 import './equipment.css';
 
 /** 与新增/编辑弹窗共用同一个记住的操作人，避免两处显示不一致。 */
@@ -61,12 +64,7 @@ function ProfileTab({detail, options}: {detail: EquipmentDetail; options: Refere
   const statusName = profile.managementStatus
     ? options?.equipmentManagementStatuses.find(item => item.code === profile.managementStatus)?.name ?? profile.managementStatus
     : null;
-  // 工序字典可能尚未登记（dim_process 为空），此时不要回退成裸 ID，否则页面会显示成「1」。
-  const processName = profile.processId
-    ? options?.processes.find(item => item.id === profile.processId)?.name ?? `未登记工序（ID ${profile.processId}）`
-    : null;
   const missing = detail.missingFields.map(field => FIELD_LABELS[field] ?? field);
-  const alreadyStopped = profile.managementStatus === 'STOPPED' || profile.managementStatus === 'SCRAPPED';
   return <>
     <section className="eq-section">
       <h3 className="eq-section-title">设备身份</h3>
@@ -122,7 +120,6 @@ function ProfileTab({detail, options}: {detail: EquipmentDetail; options: Refere
             </span>
           </dd>
         </div>
-        <Field label="所属工序" value={processName} unknown={!processName} />
       </dl>
     </section>
 
@@ -143,56 +140,24 @@ function ProfileTab({detail, options}: {detail: EquipmentDetail; options: Refere
       <span>!</span>
       <div><strong>档案待补充</strong><br />{missing.join('、')} 尚未填写，补齐后才能进入完整业务流程。</div>
     </div>}
-    {!detail.deletion.allowed && detail.deletion.blockers.length > 0 && <div className="eq-notice is-blocked">
-      <span>×</span>
-      <div><strong>不能删除，仍有业务关联</strong>
-        <ul>{detail.deletion.blockers.map(blocker => <li key={blocker.type}>{blocker.message}</li>)}</ul>
-        <div>{alreadyStopped
-          ? `该设备已是「${statusName}」，历史关联按原样保留、不再参与新业务；如需彻底移除，须先清理上述关联。`
-          : '如需停用，请改用编辑档案调整管理状态。'}</div>
-      </div>
-    </div>}
-
   </>;
 }
 
 function ChangesTab({equipmentId, refreshToken}: {equipmentId: string; refreshToken: number}) {
-  const [items, setItems] = useState<ChangeLogItem[]>([]);
-  const [total, setTotal] = useState<number | null>(null);
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true); setError(null); setPage(1);
-    api.equipmentChanges(equipmentId, 1, 20, controller.signal)
-      .then(result => {
-        if (controller.signal.aborted) return;
-        setItems(result.data.items); setTotal(result.data.total ?? result.data.items.length); setLoading(false);
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(cause instanceof Error ? cause.message : '变更记录读取失败。'); setLoading(false);
-      });
-    return () => controller.abort();
-  }, [equipmentId, refreshToken]);
-
-  const loadMore = () => {
-    const next = page + 1;
-    setMore(true);
-    api.equipmentChanges(equipmentId, next, 20)
-      .then(result => { setItems(previous => [...previous, ...result.data.items]); setPage(next); })
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : '变更记录读取失败。'))
-      .finally(() => setMore(false));
-  };
+  const {data, loading, error, refreshing: more} = useEquipmentResource(['equipment-changes', equipmentId, refreshToken, page], async signal => {
+    const pages = await Promise.all(Array.from({length: page}, (_, index) => api.equipmentChanges(equipmentId, index + 1, 20, signal)));
+    return {items: pages.flatMap(result => result.data.items), total: pages[0].data.total};
+  }, {identity: ['equipment-changes', equipmentId]});
+  const items = data?.items ?? [];
+  const total = data?.total ?? null;
 
   if (loading) return <div className="eq-loading"><span className="eq-spinner" />正在读取变更记录…</div>;
-  if (error) return <div className="eq-alert is-error">{error}</div>;
+  if (error && !data) return <div className="eq-alert is-error">{error} 正在自动重试…</div>;
   if (items.length === 0) return <p className="eq-form-hint">这台设备还没有变更记录。</p>;
 
   return <>
+    {error && <div className="eq-alert is-error">{error} 正在自动重试，暂时显示上次记录。</div>}
     <ul className="eq-timeline">{items.map(item => <li key={item.id} className={`is-${item.operation.toLowerCase()}`}>
       <div className="eq-timeline-head">
         <strong>{OPERATION_LABELS[item.operation] ?? item.operation}</strong>
@@ -209,7 +174,7 @@ function ChangesTab({equipmentId, refreshToken}: {equipmentId: string; refreshTo
         <pre>{JSON.stringify(item.after, null, 2)}</pre>
       </details>}
     </li>)}</ul>
-    {total !== null && items.length < total && <button type="button" className="eq-add-param" onClick={loadMore} disabled={more}>
+    {total !== null && items.length < total && <button type="button" className="eq-add-param" onClick={() => setPage(value => value + 1)} disabled={more}>
       {more ? '读取中…' : `加载更多（已显示 ${items.length} / ${total} 条）`}
     </button>}
   </>;
@@ -229,10 +194,9 @@ export interface DrawerProps {
 }
 
 export function EquipmentDetailDrawer({inline = false, equipmentId, options, refreshToken, onClose, onEdit, onDeleted, onSensorsChanged}: DrawerProps) {
-  const [detail, setDetail] = useState<EquipmentDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'profile' | 'sensors' | 'suppliers' | 'contracts' | 'attachments' | 'changes'>('profile');
+  const [tab, setTab] = useState<EquipmentTab>('profile');
+  const [linkedTabRevision, setLinkedTabRevision] = useState(0);
+  const [confirmChecking, setConfirmChecking] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [reason, setReason] = useState('');
   const [requestId, setRequestId] = useState(newRequestId);
@@ -240,21 +204,12 @@ export function EquipmentDetailDrawer({inline = false, equipmentId, options, ref
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteFields, setDeleteFields] = useState<Record<string, string>>({});
   const closeRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true); setError(null);
-    api.equipmentDetail(equipmentId, controller.signal)
-      .then(result => {
-        if (controller.signal.aborted) return;
-        setDetail(result.data); setLoading(false);
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(cause instanceof Error ? cause.message : '设备详情读取失败。'); setLoading(false);
-      });
-    return () => controller.abort();
-  }, [equipmentId, refreshToken]);
+  const deletionPending = useRef(false);
+  const {data: detail, loading, error, refreshing: checking, refresh: recheck} = useEquipmentResource(
+    ['equipment-detail', equipmentId, refreshToken, tab], async signal => (await api.equipmentDetail(equipmentId, signal)).data,
+    {identity: ['equipment-detail', equipmentId], enabled: !deleting},
+  );
+  useEffect(() => { if (!checking) setConfirmChecking(false); }, [checking]);
 
   useEffect(() => { closeRef.current?.focus(); }, []);
   useEffect(() => {
@@ -269,8 +224,8 @@ export function EquipmentDetailDrawer({inline = false, equipmentId, options, ref
     if (scrollbar > 0) body.style.paddingRight = `${scrollbar}px`;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      // 确认框开着时先退回抽屉，避免误关后丢失已填的删除原因。
-      if (confirming) { if (!deleting) setConfirming(false); return; }
+      // 原生删除弹窗自行处理 Escape，防止同时关闭设备详情。
+      if (confirming) return;
       onClose();
     };
     document.addEventListener('keydown', onKey);
@@ -282,10 +237,13 @@ export function EquipmentDetailDrawer({inline = false, equipmentId, options, ref
   }, [onClose, confirming, deleting, inline]);
 
   const openConfirm = () => {
+    if (!detail || deleting) return;
     setRequestId(newRequestId());
     setReason('');
     setDeleteError(null);
     setDeleteFields({});
+    setConfirmChecking(true);
+    recheck();
     setConfirming(true);
   };
 
@@ -297,22 +255,23 @@ export function EquipmentDetailDrawer({inline = false, equipmentId, options, ref
   };
 
   const submitDelete = () => {
-    if (!detail) return;
+    if (!detail || !detail.deletion.allowed || checking || error || deletionPending.current) return;
     const trimmed = reason.trim();
     if (!trimmed) { setDeleteFields({reason: '删除原因不得为空。'}); return; }
+    deletionPending.current = true;
     setDeleting(true); setDeleteError(null); setDeleteFields({});
     api.deleteEquipment(detail.id, {
       requestId, operatorName: rememberedOperator(),
       expectedVersion: detail.version, reason: trimmed,
     })
-      .then(() => { setDeleting(false); setConfirming(false); onDeleted(detail); })
+      .then(() => { deletionPending.current = false; setDeleting(false); setConfirming(false); onDeleted(detail); })
       .catch((cause: unknown) => {
-        setDeleting(false);
+        deletionPending.current = false; setDeleting(false);
         if (!(cause instanceof ApiError)) { setDeleteError('删除失败，请稍后重试。'); return; }
         if (cause.code === 'VERSION_CONFLICT') {
-          setDeleteError('这台设备在你操作期间被他人修改过，请关闭详情后重新打开再试。');
+          setDeleteError('设备资料已更新，正在重新检查；请取消后核对再操作。'); recheck();
         } else if (cause.code === 'RELATED_DATA_EXISTS') {
-          setDeleteError(cause.message);
+          setDeleteError(cause.message); recheck();
         } else if (Object.keys(cause.fields).length > 0) {
           setDeleteFields(cause.fields);
         } else {
@@ -341,58 +300,33 @@ export function EquipmentDetailDrawer({inline = false, equipmentId, options, ref
 
       <div className="eq-drawer-body">
         {loading && <div className="eq-loading"><span className="eq-spinner" />正在读取设备详情…</div>}
-        {!loading && error && <div className="eq-alert is-error">{error}</div>}
-        {!loading && !error && detail && (tab === 'profile'
+        {!loading && error && <div className="eq-alert is-error">{error} 正在自动重试{detail ? '，暂时显示上次资料。' : '…'}</div>}
+        {!loading && detail && (tab === 'profile'
           ? <ProfileTab detail={detail} options={options} />
           : tab === 'sensors'
-            ? <SensorsTab equipmentId={equipmentId} refreshToken={refreshToken} onChanged={onSensorsChanged} />
+            ? <SensorsTab equipmentId={equipmentId} refreshToken={refreshToken + linkedTabRevision} onChanged={() => { equipmentChanged(); onSensorsChanged?.(); }} />
             : tab === 'suppliers'
-              ? <SupplierTab equipmentId={equipmentId} refreshToken={refreshToken} />
+              ? <SupplierTab equipmentId={equipmentId} equipmentName={detail.name} equipmentCode={detail.code} refreshToken={refreshToken + linkedTabRevision} onChanged={equipmentChanged} />
               : tab === 'contracts'
-                ? <ContractTab equipmentId={equipmentId} refreshToken={refreshToken} />
+                ? <ContractTab equipmentId={equipmentId} equipmentName={detail.name} equipmentCode={detail.code} refreshToken={refreshToken + linkedTabRevision} onChanged={equipmentChanged} />
                 : tab === 'attachments'
-                  ? <AttachmentTab equipmentId={equipmentId} refreshToken={refreshToken} />
+                  ? <AttachmentTab equipmentId={equipmentId} equipmentName={detail.name} equipmentCode={detail.code} refreshToken={refreshToken + linkedTabRevision} onChanged={equipmentChanged} />
                   : <ChangesTab equipmentId={equipmentId} refreshToken={refreshToken} />)}
       </div>
 
       {detail && <div className="eq-drawer-foot">
         <button type="button" className="button" onClick={() => onEdit(detail)}>编辑档案</button>
         <button type="button" className="button" onClick={openConfirm}
-          disabled={!detail.deletion.allowed}
-          title={detail.deletion.allowed
-            ? '删除误建的重复档案'
-            : detail.deletion.blockers.map(item => item.message).join('；')}>删除设备</button>
+          disabled={deleting}
+          title="检查删除条件并删除误建设备档案">删除设备</button>
         <span className="eq-spacer" />
         <span className="eq-form-hint">当前版本 v{detail.version}</span>
       </div>}
 
-      {confirming && detail && <div className="eq-confirm" role="presentation"
-        onClick={event => { if (event.target === event.currentTarget && !deleting) setConfirming(false); }}>
-        <div className="eq-confirm-card" role="dialog" aria-modal="true" aria-labelledby="eq-confirm-title">
-          <h3 id="eq-confirm-title">确认删除这台设备？</h3>
-          <p className="eq-confirm-text">
-            <strong>{detail.code} · {detail.name}</strong><br />
-            删除后设备不再出现在列表中；变更记录保留，仍可按原身份追溯。此操作不可撤销。
-          </p>
-          <label className="eq-form-field">
-            <span>删除原因<em>*</em></span>
-            <input value={reason} disabled={deleting} maxLength={1000}
-              aria-invalid={Boolean(deleteFields.reason)}
-              placeholder="例如：重复建账，与 SMELT-FUR-01 重复"
-              onChange={event => changeReason(event.target.value)} />
-            {deleteFields.reason
-              ? <small className="eq-form-error">{deleteFields.reason}</small>
-              : <small className="eq-form-hint">删除原因会写入变更记录，供日后追溯。</small>}
-          </label>
-          {deleteError && <div className="eq-alert is-error">{deleteError}</div>}
-          <div className="eq-confirm-actions">
-            <button type="button" className="button" onClick={() => setConfirming(false)} disabled={deleting}>取消</button>
-            <button type="button" className="button is-danger" onClick={submitDelete} disabled={deleting}>
-              {deleting ? '删除中…' : '确认删除'}
-            </button>
-          </div>
-        </div>
-      </div>}
+      {confirming && detail && <EquipmentDeleteDialog detail={detail} checking={confirmChecking} syncing={checking} checkError={error}
+        deleting={deleting} reason={reason} deleteError={deleteError} reasonError={deleteFields.reason}
+        onReason={changeReason} onConfirm={submitDelete} onClose={() => setConfirming(false)}
+        onTab={next => { setConfirming(false); setTab(next); setLinkedTabRevision(value => value + 1); }} />}
     </aside>
   </div>;
 }

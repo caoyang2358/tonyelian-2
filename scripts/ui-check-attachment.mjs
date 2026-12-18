@@ -82,7 +82,7 @@ check('每条附件都有查看与下载入口',
   && links.some(l => l.text === '下载' && /download=true$/.test(l.href ?? '')),
   JSON.stringify(links.slice(0, 4)));
 
-check('说明不含删除入口', !bodyText.includes('删除附件') && !bodyText.includes('移除附件'), bodyText.slice(0, 200));
+check('附件提供删除入口与引用保护说明', bodyText.includes('删除') && bodyText.includes('引用'), bodyText.slice(0, 200));
 
 await evaluate(`[...document.querySelectorAll('.eq-supplier-actions button')].find(b => b.textContent.trim() === '替换')?.click()`);
 await sleep(600);

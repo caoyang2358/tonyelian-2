@@ -39,7 +39,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Stop-Dev.ps1 -Keep
 
 默认启动创建**独立的开发实例**：数据在 `.local/mysql-data/`，端口为 **13307**。不连接或修改一期的 3306 服务，不读取一期密码。中文目录在本机 MySQL 8.0 上存在兼容问题，因此脚本在用户 TEMP 下建立一个经过目标校验的 ASCII 路径联接；数据仍存于本工程 `.local`，停止后保留。TEMP 被清理后，下次启动会重建联接。
 
-开发库来自 [一期 MySQL 结构快照](database/dev/001_phase1_schema_snapshot.sql)，仅保留 12 张表的建表语句及外键；[种子数据](database/dev/002_demo_metadata_seed.sql)只有 2 个车间、8 台设备、10 个测点及单位/参数定义，标为开发演示资料。**没有现场读数、能源价格、订单、生产或库存数据**。来源文件及边界见 [开发库说明](database/dev/README.md)。这不代表已经连接并核验一期现用数据库。
+开发库来自 [一期 MySQL 结构快照](database/dev/001_phase1_schema_snapshot.sql)，保留 12 张表的建表语句及外键；[种子数据](database/dev/002_demo_metadata_seed.sql)提供车间、设备、测点及单位/参数定义，标为开发演示资料。[能源表计脚本](database/dev/003_demo_energy_meters.sql)为两个车间补齐电、水、煤气演示总表，已有总表直接复用。**不写入现场读数、能源价格、订单、生产或库存数据**。来源文件及边界见 [开发库说明](database/dev/README.md)。
+
+托管开发模式启动后，后端自动生成 **2026-01-01 00:00 至当前整点**的每小时模拟累计表码，再通过现有读数差统计用量。无合格产出的日期表码保持不变，用量为 0；例如 **2026-10-10** 无产出时不会再显示“未采到表读数”。**2025-12-31** 缺少起始表码，仍提示缺读数。能源价格缺失提醒保留。重启会补齐缺失读数，后台每小时同步；已有真实或手工读数的表计整块跳过。托管演示库启用计量覆盖配置，仅表示这套演示总表的覆盖范围。
+
+已有的独立开发库可手动执行 `database/dev/003_demo_energy_meters.sql`，再用新版本后端设置 `PHASE2_METER_READING_ENABLED=true`、`PHASE2_METER_READING_SIM_START=2026-01-01T00:00:00`、`PHASE2_ENERGY_COVERAGE_VERIFIED=true` 后启动。最后一个开关仅用于已确认覆盖范围的演示库。`Start-Dev.ps1 -ExternalDatabase` 会关闭模拟，不会自动向外部数据库灌入演示资料。
 
 根目录 `.env` 保存应用连接配置；`.local/database-admin.cnf` 保存本工程数据库管理员的随机密码。两者均被 Git 忽略，不要上传或转发。数据库客户端连接时，在自己电脑打开 `.env`，按其中 `DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD` 填写。每位成员生成自己的本地密码。应用账号在这个独立开发库内有建表权限，不能用于生产环境。
 

@@ -10,11 +10,16 @@ if ($ExternalDatabase) {
     Import-DevelopmentEnvironment
     # External databases are never initialized, seeded or migrated by this startup script.
     $env:PHASE2_DEMO_READINGS_ENABLED = 'false'
+    $env:PHASE2_METER_READING_ENABLED = 'false'
+    $env:PHASE2_ENERGY_COVERAGE_VERIFIED = 'false'
     $env:PHASE2_RUN_MIGRATIONS = 'false'
 } else {
     & "$PSScriptRoot/Initialize-Database.ps1"
     Import-DevelopmentEnvironment
     $env:PHASE2_RUN_MIGRATIONS = 'true'
+    $env:PHASE2_METER_READING_ENABLED = 'true'
+    $env:PHASE2_METER_READING_SIM_START = '2026-01-01T00:00:00'
+    $env:PHASE2_ENERGY_COVERAGE_VERIFIED = 'true'
 }
 $sessionPath = Join-Path $LocalRoot 'dev-session.json'
 $hasher = [System.Security.Cryptography.SHA256]::Create()
@@ -41,6 +46,32 @@ if (-not (Get-OwnedProcess 'backend')) {
     Save-OwnedProcess 'backend' $backendProcess $javaPath
 }
 Wait-Http 'http://127.0.0.1:18280/api/v1/health/ready'
+if (-not $ExternalDatabase) {
+    # Rule tables exist only after Flyway has completed in the backend.
+    $demoRules = [System.IO.File]::ReadAllText((Join-Path $ProjectRoot 'database/dev/004_demo_alert_rules.sql'))
+    [void](Invoke-MySql (Join-Path (Get-MySqlLocalAlias) 'database-admin.cnf') $demoRules 'copper_phase2_dev')
+    # HTTP readiness can precede ApplicationReadyEvent's first reading backfill.
+    # Wait for the demo data before reporting successful startup/opening the frontend.
+    $demoAdmin = Join-Path (Get-MySqlLocalAlias) 'database-admin.cnf'
+    $demoUntil = Invoke-MySql $demoAdmin "SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:00:00');" 'copper_phase2_dev'
+    $pendingSql = @"
+SELECT COUNT(*) FROM dim_sensor s
+JOIN dim_workshop w ON w.workshop_id = s.energy_workshop_id
+JOIN dim_energy_type t ON t.energy_type_id = s.energy_type_id AND t.enabled = 1
+WHERE w.workshop_code IN ('WS-ROD','WS-WIRE') AND s.enabled = 1
+  AND s.energy_scope_type = 'WORKSHOP' AND s.parent_energy_sensor_id IS NULL
+  AND t.energy_code IN ('ELECTRICITY','WATER','COAL_GAS')
+  AND NOT EXISTS (SELECT 1 FROM p2_meter_reading r WHERE r.sensor_id = s.sensor_id AND r.reading_source <> 'SIMULATED')
+  AND (NOT EXISTS (SELECT 1 FROM p2_meter_reading r WHERE r.sensor_id = s.sensor_id AND r.reading_at = '2026-01-01 00:00:00')
+    OR NOT EXISTS (SELECT 1 FROM p2_meter_reading r WHERE r.sensor_id = s.sensor_id AND r.reading_at >= '$demoUntil'));
+"@
+    $demoDeadline = [datetime]::UtcNow.AddSeconds(90)
+    while ((Invoke-MySql $demoAdmin $pendingSql 'copper_phase2_dev') -ne '0') {
+        if ([datetime]::UtcNow -gt $demoDeadline) { throw 'Demo energy backfill did not complete. Check .local/logs/backend.log and rebuild/restart an older backend.' }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Host 'Demo energy readings are ready from 2026-01-01 through the current completed hour.'
+}
 if (-not (Get-OwnedProcess 'frontend')) {
     if (Test-LocalPort 5174) { throw 'Frontend port 5174 is occupied by another process.' }
     $nodePath = (Get-Command node -ErrorAction Stop).Source

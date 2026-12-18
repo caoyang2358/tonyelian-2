@@ -1,17 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ApiError, api } from '../../lib/api';
 import type { AttachmentFileKind, AttachmentItem } from '../../lib/api';
 import { acceptOf, formatSize, localFileError, supportHintOf } from './attachmentLimits';
+import {RelationshipConfirmDialog} from './RelationshipConfirmDialog';
+import {Icon} from '../../components/Icon';
+import {useEquipmentResource} from './useEquipmentResource';
 import './equipment.css';
 
 /**
- * 设备详情里的"附件"页签（S1-F01—F05）。
+ * 设备详情里的"附件"页签（S1-F01—F06）。
  *
  * <p>附件归属靠 ownerType + ownerId 表达，所以这一页只关心"本设备的附件"；
  * 同一套接口也被合同、知识条目和维修单复用，不为某个模块单独开一套上传入口。</p>
  *
- * <p>页面上没有删除：契约 F01—F05 没有删除接口，误传的文件用"替换"覆盖内容，
- * 附件 ID 与既有引用（例如知识页引用的手册）保持不变。</p>
+ * <p>设备自有附件可经确认删除；知识与维修引用由服务端检查。</p>
  */
 
 /** 设备页只放档案配图、手册和合同文档；报修照片属于工单，不在设备档案里出现。 */
@@ -42,10 +44,9 @@ function formatTime(value: string | null): string {
   return date.toLocaleString('zh-CN', {hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
 }
 
-export function AttachmentTab({equipmentId, refreshToken}: {equipmentId: string; refreshToken: number}) {
-  const [rows, setRows] = useState<AttachmentItem[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export function AttachmentTab({equipmentId, equipmentName, equipmentCode, refreshToken, onChanged}: {
+  equipmentId: string; equipmentName: string; equipmentCode: string; refreshToken: number; onChanged?: () => void;
+}) {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [kind, setKind] = useState<AttachmentFileKind>('IMAGE');
@@ -58,19 +59,14 @@ export function AttachmentTab({equipmentId, refreshToken}: {equipmentId: string;
   const [replaceReason, setReplaceReason] = useState('');
   const [replaceError, setReplaceError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState<{item: AttachmentItem; requestId: string} | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    api.attachments({ownerType: 'EQUIPMENT', ownerId: equipmentId, pageSize: 100}, controller.signal)
-      .then(result => { setRows(result.data.items); setError(null); })
-      .catch((failure: unknown) => {
-        if (failure instanceof Error && failure.name === 'AbortError') return;
-        setError(failure instanceof ApiError ? failure.message : '附件列表读取失败。');
-      })
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, [equipmentId, refreshToken, reloadKey]);
+  const {data: rows, loading, error} = useEquipmentResource(
+    ['equipment-attachments', equipmentId, refreshToken, reloadKey],
+    async signal => (await api.attachments({ownerType: 'EQUIPMENT', ownerId: equipmentId, pageSize: 100}, signal)).data.items,
+    {identity: ['equipment-attachments', equipmentId]},
+  );
 
   async function upload(file: File) {
     const invalid = localFileError(file);
@@ -82,6 +78,7 @@ export function AttachmentTab({equipmentId, refreshToken}: {equipmentId: string;
         ownerType: 'EQUIPMENT', ownerId: equipmentId, fileKind: kind,
       });
       setReloadKey(key => key + 1);
+      onChanged?.();
     } catch (failure: unknown) {
       if (failure instanceof ApiError && Object.keys(failure.fields).length > 0) {
         setFormError(Object.values(failure.fields)[0]);
@@ -122,6 +119,7 @@ export function AttachmentTab({equipmentId, refreshToken}: {equipmentId: string;
       });
       setReplacing(null);
       setReloadKey(key => key + 1);
+      onChanged?.();
     } catch (failure: unknown) {
       if (failure instanceof ApiError && failure.code === 'VERSION_CONFLICT') {
         setReplaceError('这份附件在你操作期间已被他人替换，请关闭后重新打开再试。');
@@ -153,8 +151,13 @@ export function AttachmentTab({equipmentId, refreshToken}: {equipmentId: string;
       </div>
     </div>
 
+    <p className="eq-form-hint eq-att-format-hint">
+      {`当前类别「${KIND_LABELS[kind]}」${supportHintOf([kind])}`}
+    </p>
+
     {formError && <p className="eq-form-error">{formError}</p>}
-    {error && <div className="eq-notice"><span>!</span><div>{error}</div></div>}
+    {notice && <p className="eq-association-feedback" role="status"><Icon name="check" size={16} />{notice}</p>}
+    {error && <div className="eq-notice"><span>!</span><div>{error} 正在自动重试…</div></div>}
     {busy && <div className="eq-loading">正在读取附件…</div>}
 
     {!busy && rows !== null && (rows.length === 0
@@ -172,23 +175,37 @@ export function AttachmentTab({equipmentId, refreshToken}: {equipmentId: string;
             <a className="eq-row-link" href={api.attachmentUrl(row.attachmentId)} target="_blank" rel="noreferrer">查看</a>
             <a className="eq-row-link" href={api.attachmentUrl(row.attachmentId, true)}>下载</a>
             <button type="button" className="eq-row-link" onClick={() => openReplace(row)}>替换</button>
+            <button type="button" className="eq-relation-action is-unlink"
+              onClick={() => { setNotice(null); setDeleting({item: row, requestId: newRequestId()}); }}>
+              <Icon name="trash" size={14} />删除
+            </button>
           </div>
         </li>)}
       </ul>)}
     <div className="eq-hint-stack">
       <p className="eq-form-hint">
-        {`当前类别「${KIND_LABELS[kind]}」${supportHintOf([kind])}`}
-      </p>
-      <p className="eq-form-hint">
         换格式请先切换上方类别：Word、Excel 属于「文档资料」，扫描件建议选「设备配图」。
       </p>
       <p className="eq-form-hint">
-        附件不提供删除。传错了请用「替换」更新内容，已被知识页引用的手册会继续指向同一附件。
+        不再需要的附件可删除；已被知识库或维修记录引用的文件，请先解除引用，或用「替换」更新内容。
       </p>
       <p className="eq-form-hint">
         合同签署件请到「维保合同」页签按合同上传，一份合同覆盖多台设备也只存一份。
       </p>
     </div>
+
+    {deleting && <RelationshipConfirmDialog kind="attachment" name={deleting.item.originalName}
+      summary={`${KIND_LABELS[deleting.item.fileKind]} · ${formatSize(deleting.item.size)} · v${deleting.item.version}`}
+      equipmentName={equipmentName} equipmentCode={equipmentCode} onClose={() => setDeleting(null)}
+      onConfirm={async () => {
+        await api.deleteAttachment(deleting.item.attachmentId, {
+          requestId: deleting.requestId, operatorName: rememberedOperator(),
+          expectedVersion: deleting.item.version, reason: '设备附件管理：确认删除不再需要的附件',
+        });
+        setNotice(`已删除「${deleting.item.originalName}」。`);
+        setReloadKey(key => key + 1);
+        onChanged?.();
+      }} />}
 
     {replacing && <div className="eq-overlay" role="presentation"
                       onMouseDown={event => { if (event.target === event.currentTarget && !saving) setReplacing(null); }}>
@@ -203,11 +220,10 @@ export function AttachmentTab({equipmentId, refreshToken}: {equipmentId: string;
               <span>新文件<em>*</em></span>
               <input type="file" accept={acceptOf(replacing.fileKind)}
                      onChange={event => { setReplaceFile(event.target.files?.[0] ?? null); setReplaceError(null); }} />
-              {replaceFile
-                ? <small className="eq-form-hint">{replaceFile.name} · {formatSize(replaceFile.size)}</small>
-                : <small className="eq-form-hint">
-                    {`只能换成同一类别的文件，${supportHintOf([replacing.fileKind])}附件与引用关系不变，只更新内容与版本。`}
-                  </small>}
+              <small className="eq-form-hint">
+                {`只能换成同一类别的文件，${supportHintOf([replacing.fileKind])}`}
+              </small>
+              {replaceFile && <small className="eq-form-hint">{replaceFile.name} · {formatSize(replaceFile.size)}</small>}
             </label>
           </div>
           <div className="eq-form-row is-full">

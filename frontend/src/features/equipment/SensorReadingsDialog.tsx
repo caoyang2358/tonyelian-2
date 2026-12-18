@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ApiError, api } from '../../lib/api';
+import { api } from '../../lib/api';
 import type { PageResult, SensorHistoryRecord, SensorRuleVersion } from '../../lib/api';
 import { formatReadingQuality, formatReadingTime as formatTime, formatReadingValue, formatUnit } from '../../lib/reading';
 import { nowIso } from '../../lib/dataClock';
+import {useEquipmentResource} from './useEquipmentResource';
 import './equipment.css';
 
 /**
@@ -44,30 +45,20 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
   const [mode, setMode] = useState<Mode>('history');
   const [range, setRange] = useState(defaultRange);
   const [page, setPage] = useState(1);
-  const [history, setHistory] = useState<PageResult<SensorHistoryRecord> | null>(null);
-  const [rules, setRules] = useState<PageResult<SensorRuleVersion> | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [customRange, setCustomRange] = useState(false);
 
   useEffect(() => { setPage(1); }, [mode]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-    const request = mode === 'history'
-      ? api.sensorHistory(parameterId, {from: range.from, to: range.to, page, pageSize: 20}, controller.signal)
-          .then(result => setHistory(result.data))
-      : api.sensorRuleVersions(parameterId, page, 20, controller.signal)
-          .then(result => setRules(result.data));
-    request
-      .catch((failure: unknown) => {
-        if (failure instanceof Error && failure.name === 'AbortError') return;
-        setError(failure instanceof ApiError ? failure.message : '读取失败，请稍后重试。');
-      })
-      .finally(() => setLoading(false));
-    return () => controller.abort();
-  }, [parameterId, mode, page, range.from, range.to]);
+  const {data, loading, error} = useEquipmentResource(
+    ['equipment-sensor-records', parameterId, mode, page, range.from, range.to, customRange], async signal => {
+      if (mode === 'rules') return {mode, range: null, result: (await api.sensorRuleVersions(parameterId, page, 20, signal)).data};
+      const activeRange = customRange ? range : defaultRange();
+      return {mode, range: activeRange, result: (await api.sensorHistory(parameterId, {...activeRange, page, pageSize: 20}, signal)).data};
+    },
+  );
+  const history = data?.mode === 'history' ? data.result as PageResult<SensorHistoryRecord> : null;
+  const rules = data?.mode === 'rules' ? data.result as PageResult<SensorRuleVersion> : null;
+  const displayRange = customRange ? range : data?.range ?? range;
 
   const current = mode === 'history' ? history : rules;
   const totalPages = current ? Math.max(1, Math.ceil((current.total ?? 0) / (current.pageSize ?? 20))) : 1;
@@ -91,22 +82,22 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
         {mode === 'history' && <div className="eq-sensor-range">
           <label className="eq-form-field">
             <span>起始</span>
-            <input type="datetime-local" value={range.from}
-                   onChange={event => setRange({...range, from: event.target.value})} />
+            <input type="datetime-local" value={displayRange.from}
+                   onChange={event => { setCustomRange(true); setPage(1); setRange({...displayRange, from: event.target.value}); }} />
           </label>
           <label className="eq-form-field">
             <span>截止（不含）</span>
-            <input type="datetime-local" value={range.to}
-                   onChange={event => setRange({...range, to: event.target.value})} />
+            <input type="datetime-local" value={displayRange.to}
+                   onChange={event => { setCustomRange(true); setPage(1); setRange({...displayRange, to: event.target.value}); }} />
           </label>
           <small className="eq-form-hint">单次查询区间不超过 92 天，超出会被服务端拒绝。</small>
         </div>}
 
-        {error && <div className="eq-notice"><span>!</span><div>{error}</div></div>}
+        {error && <div className="eq-notice"><span>!</span><div>{error} 正在自动重试…</div></div>}
         {loading && <p className="eq-form-hint">正在读取…</p>}
 
-        {!loading && !error && mode === 'history' && history && (history.items.length === 0
-          ? <p className="eq-param-empty">该区间暂无采集记录。参数存在但尚无读数时按「待数据」显示，不代表测点故障。</p>
+        {!loading && mode === 'history' && history && (history.items.length === 0
+          ? <p className="eq-param-empty">该区间尚无原始采集记录，请核对采集接入及查询时间。</p>
           : <ul className="eq-sensor-records">
             {history.items.map(record => <li key={record.recordId} className="eq-sensor-record">
               <span className="eq-sensor-record-time">{formatTime(record.collectTime)}</span>
@@ -122,14 +113,14 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
             </li>)}
           </ul>)}
 
-        {!loading && !error && mode === 'rules' && rules && (rules.items.length === 0
-          ? <p className="eq-param-empty">该参数暂无规则版本。阈值未配置时按「待配置」显示，不填默认值。</p>
+        {!loading && mode === 'rules' && rules && (rules.items.length === 0
+          ? <p className="eq-param-empty">尚未配置告警规则。可在参数的「告警规则」中设置。</p>
           : <ul className="eq-sensor-records">
             {rules.items.map(version => <li key={version.ruleVersionId} className="eq-sensor-rule">
               <div className="eq-sensor-rule-head">
                 <strong>v{version.ruleVersion}</strong>
                 <span className={version.rule.enabled ? 'eq-badge' : 'eq-badge is-muted'}>
-                  {version.rule.enabled ? '生效' : '已停用'}
+                  {version.rule.enabled ? '该版启用' : '该版停用'}
                 </span>
                 <small>{formatTime(version.effectiveAt)} · {version.operatorName}</small>
               </div>
@@ -137,7 +128,7 @@ export function SensorReadingsDialog({parameterId, title, unitCode, decimalPlace
                 <span>正常 [{version.rule.normalLower ?? '—'}, {version.rule.normalUpper ?? '—'}]</span>
                 <span>报警 [{version.rule.alarmLower ?? '—'}, {version.rule.alarmUpper ?? '—'}]</span>
                 <span>
-                  {version.rule.triggerMode === 'IMMEDIATE' ? '关键：立即提醒'
+                  {version.rule.triggerMode === 'IMMEDIATE' ? '立即触发'
                     : version.rule.triggerMode === 'SUSTAINED' ? `持续 ${version.rule.durationSeconds ?? 0} 秒`
                     : '触发方式未配'}
                 </span>

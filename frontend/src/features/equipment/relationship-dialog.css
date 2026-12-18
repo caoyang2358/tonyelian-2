@@ -1,0 +1,67 @@
+.eq-relation-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid #e1e7ef;
+  border-radius: 18px;
+  background: #fff;
+  color: #26384c;
+  font-family: inherit;
+  box-shadow: 0 24px 80px #14283d30, 0 4px 16px #14283d14;
+}
+.eq-relation-dialog::backdrop { background: #14243866; backdrop-filter: blur(3px); }
+.eq-relation-panel { overflow: hidden; }
+.eq-relation-heading { display: flex; align-items: center; gap: 14px; padding: 28px 28px 0; }
+.eq-relation-symbol {
+  display: grid; place-items: center; flex: none; width: 48px; height: 48px;
+  border: 1px solid #eee0cd; border-radius: 14px; background: #fbf5eb; color: #a37638;
+}
+.eq-relation-eyebrow { display: block; margin-bottom: 5px; color: #7b899a; font-size: 11px; letter-spacing: 1px; }
+.eq-relation-heading h2 { margin: 0; font-size: 21px; font-weight: 650; line-height: 1.4; letter-spacing: -.4px; color: #25384f; }
+.eq-relation-close {
+  display: grid; place-items: center; align-self: flex-start; margin: -8px -8px 0 auto;
+  width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: transparent;
+  color: #8794a3; cursor: pointer;
+}
+.eq-relation-close:hover:not(:disabled) { background: #f0f3f7; color: #34485f; }
+.eq-relation-content { padding: 20px 28px 24px; }
+.eq-relation-description { margin: 0 0 18px; color: #65758a; font-size: 13px; line-height: 1.75; }
+.eq-relation-details { margin: 0; border: 1px solid #e2e8ef; border-radius: 11px; overflow: hidden; background: #f8fafc; }
+.eq-relation-details > div { padding: 16px 18px; }
+.eq-relation-details > div + div { border-top: 1px solid #e6ebf1; background: #fff; }
+.eq-relation-details dt { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; color: #8492a3; font-size: 11px; }
+.eq-relation-details dd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; margin: 0; min-width: 0; }
+.eq-relation-details strong { font-size: 14px; font-weight: 600; line-height: 1.65; overflow-wrap: anywhere; }
+.eq-relation-code { color: #75869b; font-size: 11px; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.eq-relation-summary { flex-basis: 100%; font-size: 12px; color: #7f8d9f; line-height: 1.6; overflow-wrap: anywhere; }
+.eq-relation-note { display: flex; align-items: flex-start; gap: 9px; margin-top: 18px; color: #6d8094; }
+.eq-relation-note > svg { flex: none; margin-top: 2px; color: #8b9aab; }
+.eq-relation-note p { margin: 0; font-size: 12px; line-height: 1.8; }
+.eq-relation-note p span { display: block; color: #93a0af; }
+.eq-relation-error { display: flex; align-items: flex-start; gap: 8px; margin: 16px 0 0; padding: 11px 12px; border-radius: 8px; background: #fff3f1; color: #a15148; font-size: 12px; line-height: 1.6; }
+.eq-relation-error > svg { flex: none; margin-top: 1px; }
+.eq-relation-footer { display: flex; justify-content: flex-end; gap: 10px; padding: 18px 28px; border-top: 1px solid #e9edf2; background: #fafbfd; }
+.eq-relation-cancel, .eq-relation-confirm {
+  display: inline-flex; justify-content: center; align-items: center; gap: 7px;
+  min-height: 39px; padding: 0 18px; margin: 0; border: 1px solid #dce3ec; border-radius: 8px;
+  font: inherit; font-size: 13px; font-weight: 500; line-height: 1.4; cursor: pointer;
+}
+.eq-relation-cancel { min-width: 80px; background: #fff; color: #5b6d82; }
+.eq-relation-cancel:hover:not(:disabled) { background: #f1f5f9; border-color: #c3cfdd; }
+.eq-relation-confirm { min-width: 136px; border-color: #a75b4d; background: #a75b4d; color: #fff; box-shadow: 0 2px 3px #994f4215; }
+.eq-relation-confirm:hover:not(:disabled) { background: #934b40; border-color: #934b40; }
+.eq-relation-dialog button:focus-visible { outline: 3px solid #8aaccd; outline-offset: 3px; }
+.eq-relation-dialog button:disabled { opacity: .55; cursor: wait; }
+.eq-relation-spinner { width: 13px; height: 13px; border: 2px solid #ffffff55; border-top-color: #fff; border-radius: 50%; animation: eq-relation-spin .8s linear infinite; }
+@keyframes eq-relation-spin { to { transform: rotate(360deg); } }
+@media (max-width: 540px) {
+  .eq-relation-heading { padding: 24px 20px 0; gap: 11px; }
+  .eq-relation-heading h2 { font-size: 19px; }
+  .eq-relation-content { padding: 18px 20px 22px; }
+  .eq-relation-details > div { padding: 14px; }
+  .eq-relation-footer { padding: 16px 20px; }
+  .eq-relation-confirm { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .eq-relation-spinner { animation: none; } }

@@ -53,7 +53,7 @@ const createdParameter = await api('POST', `/sensors/${sensorId}/parameters`, {
   requestId: crypto.randomUUID(), operatorName: '界面验收', reason: null,
   parameterCode: 'PRESSURE', name: '出口压力', dataType: 'DECIMAL',
   unitCode: 'Pa', decimalPlaces: 2, samplingIntervalSeconds: 60,
-  processId: null, enabled: true,
+  enabled: true,
   rule: {
     normalLower: '0', normalUpper: '100', alarmLower: '-10', alarmUpper: '150',
     unitCode: 'Pa', triggerMode: 'SUSTAINED', durationSeconds: 30, enabled: true,

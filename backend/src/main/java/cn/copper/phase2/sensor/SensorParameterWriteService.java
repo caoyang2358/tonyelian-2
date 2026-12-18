@@ -68,7 +68,7 @@ public class SensorParameterWriteService {
      */
     private static final List<String> REQUIRED = List.of(
             "requestId", "operatorName", "parameterCode", "name", "dataType",
-            "unitCode", "decimalPlaces", "samplingIntervalSeconds", "processId", "enabled", "rule");
+            "unitCode", "decimalPlaces", "samplingIntervalSeconds", "enabled", "rule");
 
     /**
      * 规则对象的必填字段。
@@ -89,7 +89,7 @@ public class SensorParameterWriteService {
      */
     private static final List<String> CONFIG_REQUIRED = List.of(
             "requestId", "operatorName", "expectedVersion", "name", "unitCode",
-            "decimalPlaces", "samplingIntervalSeconds", "processId", "enabled", "rule");
+            "decimalPlaces", "samplingIntervalSeconds", "enabled", "rule");
 
     private final SensorRepository repository;
     private final ChangeLogRepository changeLog;
@@ -158,13 +158,10 @@ public class SensorParameterWriteService {
                 rule.triggerMode(), rule.durationSeconds(), rule.enabled());
     }
 
-    /** 单位和工序引用必须真实存在；不存在时按字段错误返回，不让外键异常冒成 500。 */
+    /** 单位引用必须真实存在；不存在时按字段错误返回，不让外键异常冒成 500。 */
     private void assertReferences(ParameterWriteRequest request) {
         if (request.unitCode() != null && !repository.unitExists(request.unitCode())) {
             throw BusinessException.invalid("unitCode", "单位 " + request.unitCode() + " 不存在。");
-        }
-        if (request.processId() != null && !repository.processExists(request.processId())) {
-            throw BusinessException.invalid("processId", "工序 " + request.processId() + " 不存在。");
         }
     }
 
@@ -202,12 +199,18 @@ public class SensorParameterWriteService {
         if (current.version() != request.expectedVersion()) {
             throw BusinessException.versionConflict(request.expectedVersion(), current.version());
         }
-        assertReferences(request.unitCode(), request.processId());
+        assertReferences(request.unitCode());
 
         // 规则单位先按"继承参数单位"的同一套口径定稿，再拿定稿结果去比对；
         // 否则只改参数单位时，会比出一版"单位变了但规则没变"的假差异。
-        RuleSnapshot rule = inheritUnit(request.rule(), request.unitCode());
         Optional<CurrentRule> previous = repository.currentRule(parameterId);
+        RuleSnapshot rule = request.rule() == null ? previous.map(CurrentRule::rule).orElse(null)
+                : inheritUnit(request.rule(), request.unitCode());
+        // 基础信息修改单位时同步已有规则的量纲，并按判断依据变化留新版本。
+        if (request.rule() == null && rule != null && !Objects.equals(current.unitCode(), request.unitCode())) {
+            rule = new RuleSnapshot(rule.normalLower(), rule.normalUpper(), rule.alarmLower(), rule.alarmUpper(),
+                    request.unitCode(), rule.triggerMode(), rule.durationSeconds(), rule.enabled());
+        }
         boolean ruleChanged = !sameRule(previous.map(CurrentRule::rule).orElse(null), rule);
 
         repository.updateParameterConfig(parameterId, request);
@@ -245,10 +248,9 @@ public class SensorParameterWriteService {
                 request.name(), current.dataType(), request.unitCode(),
                 request.decimalPlaces() == null ? 2 : request.decimalPlaces(),
                 request.samplingIntervalSeconds(),
-                request.processId() == null ? null : String.valueOf(request.processId()),
                 request.enabled(), rule, current.version() + 1,
                 previousRuleVersionId, ruleVersionId, affectedEventIds,
-                effectNote(ruleChanged, ruleVersionId, affectedEventIds, rule.enabled(), request.enabled()));
+                effectNote(ruleChanged, ruleVersionId, affectedEventIds, rule != null && rule.enabled(), request.enabled()));
     }
 
     /**
@@ -284,7 +286,9 @@ public class SensorParameterWriteService {
                                      List<String> affectedEventIds,
                                      boolean ruleEnabled, boolean parameterEnabled) {
         StringBuilder note = new StringBuilder();
-        if (ruleChanged) {
+        if (ruleVersionId == null) {
+            note.append("参数配置已保存，尚未配置告警规则。");
+        } else if (ruleChanged) {
             note.append("判断依据已变化，已生成新的规则版本 ").append(ruleVersionId)
                     .append("，旧版本保留可查；");
             if (affectedEventIds.isEmpty()) {
@@ -300,7 +304,7 @@ public class SensorParameterWriteService {
         }
         if (!parameterEnabled) {
             note.append("参数已停用：不再产生读数判断，历史读数与规则版本均保留。");
-        } else if (!ruleEnabled) {
+        } else if (ruleVersionId != null && !ruleEnabled) {
             note.append("规则已停用：阈值保留，但不再触发异常。");
         }
         return note.toString();
@@ -314,7 +318,6 @@ public class SensorParameterWriteService {
         snapshot.put("unitCode", current.unitCode());
         snapshot.put("decimalPlaces", current.decimalPlaces());
         snapshot.put("samplingIntervalSeconds", current.samplingIntervalSeconds());
-        snapshot.put("processId", current.processId() == null ? null : String.valueOf(current.processId()));
         snapshot.put("enabled", current.enabled());
         snapshot.put("ruleVersionId", rule == null ? null : String.valueOf(rule.ruleVersionId()));
         snapshot.put("rule", rule == null ? null : rule.rule());
@@ -330,19 +333,15 @@ public class SensorParameterWriteService {
         snapshot.put("unitCode", request.unitCode());
         snapshot.put("decimalPlaces", request.decimalPlaces() == null ? 2 : request.decimalPlaces());
         snapshot.put("samplingIntervalSeconds", request.samplingIntervalSeconds());
-        snapshot.put("processId", request.processId() == null ? null : String.valueOf(request.processId()));
         snapshot.put("enabled", request.enabled());
         snapshot.put("ruleVersionId", ruleVersionId);
         snapshot.put("rule", rule);
         return snapshot;
     }
 
-    private void assertReferences(String unitCode, Long processId) {
+    private void assertReferences(String unitCode) {
         if (unitCode != null && !repository.unitExists(unitCode)) {
             throw BusinessException.invalid("unitCode", "单位 " + unitCode + " 不存在。");
-        }
-        if (processId != null && !repository.processExists(processId)) {
-            throw BusinessException.invalid("processId", "工序 " + processId + " 不存在。");
         }
     }
 
@@ -374,7 +373,6 @@ public class SensorParameterWriteService {
         String unitCode = text(body.get("unitCode"));
         Long decimalPlaces = number(body.get("decimalPlaces"));
         Long samplingInterval = number(body.get("samplingIntervalSeconds"));
-        Long processId = number(body.get("processId"));
         Long expectedVersion = number(body.get("expectedVersion"));
         Boolean enabled = bool(body.get("enabled"));
 
@@ -406,20 +404,12 @@ public class SensorParameterWriteService {
         if (samplingInterval != null && samplingInterval <= 0) {
             errors.put("samplingIntervalSeconds", "采样周期必须是正整数，或显式传 null 表示不设周期。");
         }
-        if (processId != null && processId <= 0) {
-            errors.put("processId", "工序 ID 必须是正整数，或显式传 null 表示不归属工序。");
-        }
         if (enabled == null) {
             errors.put("enabled", "必须明确给出启用状态。");
         }
 
-        // 配置更新必须给出规则。允许传 null 就等于允许"把规则删掉"，可规则快照只能追加、
-        // 不能覆盖，读回时仍会取到最后一版——页面会显示一份实际已不生效的规则。
-        // 不想要规则时把 rule.enabled 设为 false，语义与数据都说得通。
+        // null 表示仅保存基础配置，保留当前规则；停用规则须提交 enabled=false 的快照。
         JsonNode ruleNode = body.get("rule");
-        if (ruleNode == null || ruleNode.isNull()) {
-            errors.put("rule", "配置更新必须给出规则；不再需要规则时请把 rule.enabled 设为 false。");
-        }
         RuleSnapshot rule = parseRule(ruleNode, unitCode, errors);
 
         if (!errors.isEmpty()) {
@@ -429,7 +419,7 @@ public class SensorParameterWriteService {
                 name, unitCode,
                 decimalPlaces == null ? null : decimalPlaces.intValue(),
                 samplingInterval == null ? null : samplingInterval.intValue(),
-                processId, enabled, rule);
+                enabled, rule);
     }
 
     private static ParameterWriteRequest parse(JsonNode body) {
@@ -456,7 +446,6 @@ public class SensorParameterWriteService {
         String unitCode = text(body.get("unitCode"));
         Long decimalPlaces = number(body.get("decimalPlaces"));
         Long samplingInterval = number(body.get("samplingIntervalSeconds"));
-        Long processId = number(body.get("processId"));
         Boolean enabled = bool(body.get("enabled"));
 
         if (requestId == null) {
@@ -495,9 +484,6 @@ public class SensorParameterWriteService {
         if (samplingInterval != null && samplingInterval <= 0) {
             errors.put("samplingIntervalSeconds", "采样周期必须是正整数，或显式传 null 表示不设周期。");
         }
-        if (processId != null && processId <= 0) {
-            errors.put("processId", "工序 ID 必须是正整数，或显式传 null 表示不归属工序。");
-        }
         if (enabled == null) {
             errors.put("enabled", "必须明确给出启用状态。");
         }
@@ -511,7 +497,7 @@ public class SensorParameterWriteService {
                 parameterCode, name, dataType, unitCode,
                 decimalPlaces == null ? null : decimalPlaces.intValue(),
                 samplingInterval == null ? null : samplingInterval.intValue(),
-                processId, enabled, rule);
+                enabled, rule);
     }
 
     /**
@@ -547,12 +533,18 @@ public class SensorParameterWriteService {
         if (ruleUnit != null && ruleUnit.length() > UNIT_MAX) {
             errors.put("rule.unitCode", "规则单位编码不得超过 " + UNIT_MAX + " 个字符。");
         }
-        if (triggerMode != null && !SensorModels.TRIGGER_MODES.contains(triggerMode)) {
+        if (triggerMode == null || !SensorModels.TRIGGER_MODES.contains(triggerMode)) {
             errors.put("rule.triggerMode",
                     "触发模式只能是 " + String.join("、", SensorModels.TRIGGER_MODES) + "。");
         }
         if (enabled == null) {
             errors.put("rule.enabled", "必须明确给出规则的启用状态。");
+        }
+        if (Boolean.TRUE.equals(enabled) && alarmLower == null && alarmUpper == null) {
+            errors.put("rule.alarmUpper", "启用告警时，请至少填写一个报警限值。");
+        }
+        if (duration != null && duration > Integer.MAX_VALUE) {
+            errors.put("rule.durationSeconds", "持续异常秒数超出支持范围。");
         }
 
         assertOrder(normalLower, normalUpper, "rule.normalLower", "rule.normalUpper", errors);
@@ -622,7 +614,6 @@ public class SensorParameterWriteService {
         snapshot.put("unitCode", request.unitCode());
         snapshot.put("decimalPlaces", request.decimalPlaces());
         snapshot.put("samplingIntervalSeconds", request.samplingIntervalSeconds());
-        snapshot.put("processId", request.processId() == null ? null : String.valueOf(request.processId()));
         snapshot.put("enabled", request.enabled());
         snapshot.put("rule", request.rule());
         return snapshot;

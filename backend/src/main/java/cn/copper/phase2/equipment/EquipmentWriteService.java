@@ -42,7 +42,7 @@ public class EquipmentWriteService {
             "workshopId", "responsiblePerson", "enabled", "profile");
 
     private static final List<String> PROFILE_REQUIRED = List.of(
-            "typeCode", "model", "processId", "installationLocation", "manufacturer",
+            "typeCode", "model", "installationLocation", "manufacturer",
             "factorySerialNo", "purchasedOn", "commissionedOn", "expectedLifeYears",
             "warrantyExpiresOn", "managementStatus", "technicalParameters");
 
@@ -66,7 +66,7 @@ public class EquipmentWriteService {
     public EquipmentDetail create(JsonNode body) {
         EquipmentWriteRequest request = normalize(parse(body, false));
         validator.validate(request, false);
-        validateWorkshopAndProcess(request);
+        validateWorkshop(request);
         return idempotency.execute(request.requestId(), "EQUIPMENT_CREATE", request,
                 EquipmentDetail.class, () -> doCreate(request));
     }
@@ -76,7 +76,7 @@ public class EquipmentWriteService {
         long id = EquipmentService.parseEquipmentId(equipmentId);
         EquipmentWriteRequest request = normalize(parse(body, true));
         validator.validate(request, true);
-        validateWorkshopAndProcess(request);
+        validateWorkshop(request);
         return idempotency.execute(request.requestId(), "EQUIPMENT_UPDATE:" + id, request,
                 EquipmentDetail.class, () -> doUpdate(id, request));
     }
@@ -192,7 +192,6 @@ public class EquipmentWriteService {
         EquipmentProfile normalizedProfile = new EquipmentProfile(
                 EquipmentValidator.trimToNull(profile.typeCode()),
                 EquipmentValidator.trimToNull(profile.model()),
-                EquipmentValidator.trimToNull(profile.processId()),
                 EquipmentValidator.trimToNull(profile.installationLocation()),
                 EquipmentValidator.trimToNull(profile.manufacturer()),
                 EquipmentValidator.trimToNull(profile.factorySerialNo()),
@@ -215,8 +214,8 @@ public class EquipmentWriteService {
                 normalizedProfile);
     }
 
-    /** 车间须存在且可用；工序须存在、可用，且属于所选车间。 */
-    private void validateWorkshopAndProcess(EquipmentWriteRequest request) {
+    /** 车间须存在且可用。 */
+    private void validateWorkshop(EquipmentWriteRequest request) {
         long workshopId;
         try {
             workshopId = Long.parseLong(request.workshopId());
@@ -225,21 +224,6 @@ public class EquipmentWriteService {
         }
         if (!repository.workshopUsable(workshopId)) {
             throw BusinessException.invalid("workshopId", "所选车间不存在或已停用。");
-        }
-        String processId = request.profile().processId();
-        if (processId == null) {
-            return;
-        }
-        long parsedProcessId;
-        try {
-            parsedProcessId = Long.parseLong(processId);
-        } catch (NumberFormatException error) {
-            throw BusinessException.invalid("profile.processId", "工序 ID 必须是正整数。");
-        }
-        Long owner = repository.processWorkshop(parsedProcessId)
-                .orElseThrow(() -> BusinessException.invalid("profile.processId", "所选工序不存在或已停用。"));
-        if (owner != workshopId) {
-            throw BusinessException.invalid("profile.processId", "所选工序不属于该车间。");
         }
     }
 

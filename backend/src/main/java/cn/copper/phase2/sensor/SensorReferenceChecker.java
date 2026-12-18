@@ -12,12 +12,12 @@ import java.util.List;
  * <p>详情里的 {@code deletion} 与删除接口共用这一份实现，避免"页面说能删、接口说不能删"。
  * 每一类都直接读库当前事实，不接受前端传来的"无关联"声明。</p>
  *
- * <p>六类关联分两种处理，边界写在代码里而不是文档里：</p>
+ * <p>历史事实与自有配置分两种处理：</p>
  * <ul>
- *   <li><b>阻塞</b>：原始采集记录、预警事件、监测统计、能耗统计、下级测点、改过规则的参数。
+ *   <li><b>阻塞</b>：原始采集记录、预警事件、监测统计、抄表/能耗统计、下级测点。
  *       这些要么是采集侧事实、要么是别的模块的统计产物，随测点删掉会让历史无法解释。</li>
- *   <li><b>随删</b>：组网布局节点、参数定义与初始规则版本、测点自有扩展档案。
- *       它们只属于这个测点，组网侧又没有单独删节点的入口，留着就是孤儿。</li>
+ *   <li><b>随删</b>：组网布局节点及连线、参数定义、未被业务引用的全部规则版本、测点自有扩展档案。
+ *       配置快照写入删除留痕，不能仅因修改过阈值就永久锁住误建测点。</li>
  * </ul>
  *
  * <p>原始采集记录按 {@code sensor_code} 统计：原始表没有外键，这是两张表之间唯一的连接键，
@@ -60,8 +60,7 @@ public class SensorReferenceChecker {
         long energy = repository.countEnergy(sensorId);
         if (energy > 0) {
             blockers.add(new DeletionBlocker("ENERGY", energy,
-                    "该测点已有 " + energy + " 条能耗统计记录，删除会改变历史能耗口径，"
-                            + "需先在能耗模块处理。"));
+                    "该测点已有 " + energy + " 条抄表或能耗统计记录，删除会改变历史能耗口径，请保留测点并停用。"));
         }
 
         long children = repository.countChildSensors(sensorId);
@@ -69,13 +68,6 @@ public class SensorReferenceChecker {
             blockers.add(new DeletionBlocker("CHILD_SENSOR", children,
                     "该测点是 " + children + " 个下级测点的父节点，删除会让能源树断链；"
                             + "请先调整下级测点的归属。"));
-        }
-
-        long ruleHistory = repository.countParametersWithRuleHistory(sensorId);
-        if (ruleHistory > 0) {
-            blockers.add(new DeletionBlocker("PARAMETER_HISTORY", ruleHistory,
-                    "该测点有 " + ruleHistory + " 个参数的报警规则被修改过，历史版本是既有预警的判据，"
-                            + "不能随测点一起删除。"));
         }
 
         return List.copyOf(blockers);
